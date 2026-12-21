@@ -170,7 +170,10 @@ mod win {
 mod mac {
     use objc2::rc::Retained;
     use objc2::{MainThreadMarker, MainThreadOnly};
-    use objc2_app_kit::{NSApplication, NSBackingStoreType, NSView, NSWindow, NSWindowOrderingMode, NSWindowStyleMask};
+    use objc2_app_kit::{
+        NSApplication, NSBackingStoreType, NSView, NSWindow, NSWindowOrderingMode,
+        NSWindowStyleMask,
+    };
     use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
     use std::sync::Mutex;
 
