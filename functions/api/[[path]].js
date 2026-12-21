@@ -77,6 +77,7 @@ async function route(request, env, path, user) {
     if (id && !sub && method === "DELETE") return deleteSong(env, user, id);
     if (id && sub === "file" && method === "GET") return getSongFile(env, user, id);
     if (id && sub === "file" && method === "PUT") return putSongFile(request, env, user, id);
+    if (id && sub === "duplicate" && method === "POST") return duplicateSong(env, user, id);
   }
   if (head === "shares") {
     if (!id && method === "GET") return listShares(request, env, user);
@@ -440,6 +441,22 @@ async function putSongFile(request, env, user, id) {
   );
   await env.DB.batch(statements);
   return json({ song: await readableSong(env, user, id) });
+}
+
+// A copy of a song the user can read: theirs, next to the original when that is in their own folder, else at the top.
+async function duplicateSong(env, user, id) {
+  const song = await readableSong(env, user, id);
+  const folder = song.owner_id === user.id ? song.folder_id : null;
+  const copy = newId();
+  const t = now();
+  const name = `${song.name} (copia)`.slice(0, 100);
+  await env.DB.batch([
+    env.DB.prepare(
+      "INSERT INTO songs (id, owner_id, folder_id, name, ext, size, color, created, updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    ).bind(copy, user.id, folder, name, song.ext, song.size, (song.color + 1) % 8, t, t),
+    env.DB.prepare("INSERT INTO song_chunks (song_id, idx, data) SELECT ?, idx, data FROM song_chunks WHERE song_id = ?").bind(copy, id),
+  ]);
+  return json({ song: await readableSong(env, user, copy) }, 201);
 }
 
 // ---- Sharing ----
