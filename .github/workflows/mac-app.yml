@@ -1,0 +1,28 @@
+# The macOS app (Apple Silicon), built on every push to the mac-build branch and kept as a workflow artifact:
+# YC Studio on a Mac, with VST3, VST2 and CLAP plugins. Unsigned: macOS asks once (System Settings > Privacy &
+# Security > Open Anyway).
+name: Mac app
+on:
+  push:
+    branches: [mac-build]
+  workflow_dispatch:
+jobs:
+  mac:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: mac-app
+      - run: cargo build --release --locked --target aarch64-apple-darwin --bins
+      - name: Package
+        shell: bash
+        run: bash tools/package-desktop.sh ycstudio-mac target/aarch64-apple-darwin/release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ycstudio-mac
+          path: ycstudio-mac-no-sounds.tar.gz
+          retention-days: 30
