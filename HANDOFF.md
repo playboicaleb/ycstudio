@@ -29,6 +29,22 @@ must save to the cloud with its sound (song_sounds). Offer the same in the deskt
 (`src/app/cloud.rs`, `toolbar_ui`).
 
 ### 6. Freeze
+Suggested design (simplest that works on the phone with no web changes): "bounce in place".
+- Desktop channel menu: "Congelar (Freeze)". Render that one channel with its plugins and inserts to a WAV, bar 1 to
+  the song's end: `render::Render` with `RenderSpec { solo: Some(channel), master_effects: false, .. }`, driven like
+  `project_files::export::Job` does for stems (`Split::Flp` already renders each channel to a WAV; reuse its encoder
+  path). Plugins render offline through `crate::plugins::rendering`. Run it in time slices like the Save dialog's
+  render so the UI stays responsive, with a progress overlay.
+- Keep the WAV in the user folder (`My Recordings/Freeze/<song> - <channel>.wav`, via `files.keep_saved` or
+  `write_user_file`) and add a new AudioClip channel named "<channel> (congelado)" right after the original, with the
+  WAV as one clip at bar 1 (see `app/file_drop.rs` `place_clips` / `file_drag::send`). Mute the original channel
+  (keep its plugin and state untouched). The cloud save uploads the WAV as a song sound, so the web plays it.
+- "Descongelar": remove the frozen channel and unmute the original. "Re-congelar" = both.
+- Out of date: store a hash of the original channel's clips + plugin state in the frozen channel's label or a song
+  field; show a small "desactualizado" mark when it differs.
+- On the web nothing new is needed: the frozen channel is a normal audio channel; the muted plugin channel is
+  silent there anyway.
+Original request:
 Third-party plugins only run on the desktop; the web swaps them out. Add "Freeze" to a channel's menu on desktop:
 render the channel with its plugins (and its mixer insert chain if the plugins sit there) to a WAV from bar 1 to the
 song's end, with the existing offline render code (see the FLP "Include rendered audio" option in
