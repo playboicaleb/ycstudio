@@ -111,6 +111,40 @@ fn a_plugin_from_the_cloud_comes_whole_and_gets_a_channel() {
     assert_eq!(rig.app.song.channels.len(), 2, "once");
 }
 
+/// An imitated corrector from the cloud: its preset is read at once, for the Autotune's picker, and opens on a voice's
+/// channel.
+#[test]
+fn an_imitated_corrector_from_the_cloud_gets_a_voice_channel() {
+    use honeydew_audio::autotune::{AUTOTUNE, RETUNE};
+    let mut module = crate::song::ModuleInstance::new(AUTOTUNE, 0);
+    module.params[RETUNE] = 0.4;
+    let preset = "\u{1}plugins/Auto (@ana)/Auto.flmpst";
+    let mem = MemFiles::default();
+    {
+        let mut cloud = mem.0.borrow_mut();
+        let bytes = crate::flm::write_preset(&module).unwrap();
+        cloud.cloud.insert(preset.into(), bytes);
+        (cloud.cloud).insert(format!("\u{1}use/{preset}"), b"not a file".to_vec());
+    }
+    let mut rig = Rig::new();
+    rig.app.files = ProjectFiles::with_provider(Box::new(mem.clone()));
+    rig.app.song = Song::default();
+    mem.list_cloud();
+    rig.frame(vec![]);
+    assert_eq!(mem.0.borrow().fetches, [preset]);
+    mem.deliver();
+    rig.frame(vec![]);
+    rig.frame(vec![]);
+    let files = &rig.app.files;
+    let path = (files.captured_presets().unwrap()).join("Auto (@ana)/Auto.flmpst");
+    assert!(files.read_user_file(&path).is_ok_and(|b| !b.is_empty()));
+    assert_eq!(rig.app.song.channels.len(), 2);
+    let channel = &rig.app.song.channels[1];
+    assert!(channel.kind == ChannelKind::AudioClip && channel.name == "Auto");
+    let ours = &channel.rack.modules[0];
+    assert_eq!((ours.type_id, ours.params[RETUNE]), (AUTOTUNE, 0.4));
+}
+
 /// A sound is recorded by itself once: what tells one from another is where its instrument's knobs are, not its notes
 /// or its strip.
 #[cfg(desktop)]
