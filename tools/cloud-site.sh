@@ -16,11 +16,17 @@ for f in "$dist"/*; do
     *) cp -r "$f" "$site/" ;;
     esac
 done
+# deploy/_headers caches every .js for good, but a snippet keeps its path when its content changes: an import map gives
+# each one a URL with its content's hash.
+imports=$(cd "$site" && find snippets -name '*.js' | sort | while read -r f; do
+    printf '"./%s":"./%s?v=%s",' "$f" "$f" "$(sha256sum "$f" | cut -c1-12)"
+done)
+map="<script type=\"importmap\">{\"imports\":{${imports%,}}}</script>"
 # The editor: the cloud hook inline, right after the charset, (deploy/_headers caches every .js for good) before the build's own scripts.
-awk -v lib=cloud/site/yc-lib.js -v hook=cloud/site/studio-cloud.js '
+awk -v lib=cloud/site/yc-lib.js -v hook=cloud/site/studio-cloud.js -v map="$map" '
     { sub(/<title>Honeydew<\/title>/, "<title>YC Studio</title>") }
     /<meta charset/ && !done {
-        print; print "    <script>"
+        print; print "    " map; print "    <script>"
         while ((getline line < lib) > 0) print line
         while ((getline line < hook) > 0) print line
         print "    </script>"; done = 1; next
