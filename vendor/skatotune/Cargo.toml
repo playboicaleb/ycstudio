@@ -1,0 +1,21 @@
+# Skatotune's audio crates (https://github.com/sdunifon/skatotune, commit b214e6f, ISC), without its plugin and
+# benches. Their sources are unmodified; the manifests lost their dev-dependencies and benches.
+[workspace]
+resolver = "3"
+members = ["skato_core", "skato_detect", "skato_control", "skato_shift", "skato_engine"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "ISC"
+rust-version = "1.91"
+publish = false
+
+[workspace.dependencies]
+skato_core = { path = "skato_core" }
+skato_detect = { path = "skato_detect" }
+skato_control = { path = "skato_control" }
+skato_shift = { path = "skato_shift" }
+rtrb = "0.4.0"
+realfft = "3.5.0"
+rustfft = "6.4.1"

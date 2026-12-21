@@ -16,6 +16,8 @@ pub mod flac_writer;
 pub mod gm_waveshapes;
 pub mod gmsynth;
 pub mod half_time;
+// YC Studio
+pub mod autotune;
 pub mod input;
 pub mod instrument;
 pub mod lemon;
@@ -111,6 +113,7 @@ pub fn effect_info(id: u16) -> Option<EffectInfo> {
         de_esser::DE_ESSER => ("De-esser", de_esser::PARAMS),
         denoise::DENOISE => ("Denoise", denoise::PARAMS),
         half_time::HALF_TIME => ("Half Time", half_time::PARAMS),
+        autotune::AUTOTUNE => ("Autotune", autotune::PARAMS),
         _ => return None,
     };
     Some(EffectInfo {
@@ -547,6 +550,13 @@ impl AudioEffect {
                     Processor::Denoise(Box::new(state)),
                 )
             }
+            autotune::AUTOTUNE => {
+                let state = autotune::AutotuneState::new(&autotune::DEFAULTS, sample_rate);
+                (
+                    autotune::DEFAULTS.to_vec(),
+                    Processor::Autotune(Box::new(state)),
+                )
+            }
             half_time::HALF_TIME => {
                 let state = half_time::HalfTimeState::new(&half_time::DEFAULTS, sample_rate);
                 (
@@ -624,6 +634,7 @@ impl AudioEffect {
             Processor::Pitcher2(state) => state.latency_samples(),
             Processor::LemonLimiter(state) => state.latency(),
             Processor::Denoise(state) => state.latency(),
+            Processor::Autotune(state) => state.latency(),
             _ => 0,
         }
     }
@@ -881,6 +892,9 @@ impl AudioEffect {
         // takes the tempo, which a synced stop pressed as it comes back times its ramp by.
         if runs {
             self.processor.prepare_block(context, left.len());
+            if let Processor::Autotune(state) = &mut self.processor {
+                state.prepare_block(left, right);
+            }
         } else if let Processor::TapeStop(state) = &mut self.processor {
             state.prepare_block(context.tempo_bpm);
         }
@@ -1020,6 +1034,7 @@ enum Processor {
     DeEsser(Box<de_esser::DeEsserState>),
     Denoise(Box<denoise::DenoiseState>),
     HalfTime(Box<half_time::HalfTimeState>),
+    Autotune(Box<autotune::AutotuneState>),
     Monitor,
 }
 
@@ -1066,6 +1081,7 @@ impl Processor {
             Self::DeEsser(state) => state.refresh(params, sample_rate),
             Self::Denoise(state) => state.refresh(params, sample_rate),
             Self::HalfTime(state) => state.refresh(params, sample_rate),
+            Self::Autotune(state) => state.refresh(params, sample_rate),
             Self::Monitor => {}
         }
     }
@@ -1146,6 +1162,7 @@ impl Processor {
             Self::DeEsser(state) => state.process_frame(l, r),
             Self::Denoise(state) => state.process_frame(l, r),
             Self::HalfTime(state) => state.process_frame(l, r),
+            Self::Autotune(state) => state.process_frame(l, r),
             Self::Monitor => (l, r),
         }
     }
@@ -1207,6 +1224,7 @@ impl Processor {
             Self::DeEsser(state) => state.reset(),
             Self::Denoise(state) => state.reset(),
             Self::HalfTime(state) => state.reset(),
+            Self::Autotune(state) => state.reset(),
             Self::Monitor => {}
         }
     }

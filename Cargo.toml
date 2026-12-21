@@ -187,6 +187,28 @@ opt-level = 3
 [profile.dev.package.zvidlib-vorbis-encoder]
 opt-level = 3
 
+# Skatotune's engine (Autotune) searches the pitch by FFT: slow at opt-level 0 too.
+[profile.dev.package.skato_core]
+opt-level = 3
+
+[profile.dev.package.skato_detect]
+opt-level = 3
+
+[profile.dev.package.skato_control]
+opt-level = 3
+
+[profile.dev.package.skato_shift]
+opt-level = 3
+
+[profile.dev.package.skato_engine]
+opt-level = 3
+
+[profile.dev.package.rustfft]
+opt-level = 3
+
+[profile.dev.package.realfft]
+opt-level = 3
+
 # Signalsmith Stretch's C++ (clip stretching, #210) at -O0 is many times slower; dev builds and tests optimise it too.
 [profile.dev.package.signalsmith-stretch]
 opt-level = 3

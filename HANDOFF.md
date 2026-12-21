@@ -17,6 +17,8 @@ Update this file after each task (DONE + commit hash). The full task description
 6. DONE (see git log: "Freeze") `src/song/freeze.rs` + `src/app/freeze.rs`: "Congelar (Freeze)" in the desktop track
    menu. Ogg in `My Recordings/Freeze`, own chunk `HDFz` in the .flm. Not yet tried on the owner's Mac with a real
    VST. Plugins on the master are not in the render.
+6b. DONE (see git log: "Autotune") `crates/audio/src/autotune.rs`, module 1009: Skatotune's engine in
+   `vendor/skatotune`. Not yet compared with the owner's Auto-Tune Pro on a real voice.
 7. DONE (see git log: "Mac self-update") `src/app/mac_update.rs` + `YC-Studio-Mac.txt` in the release. Not yet tested
    on a real Mac: check that a build installed in /Applications updates itself to the next run.
 9. DONE (2026-12-21, web) Phone recording: louder microphone, takes aligned by the browser's clocks

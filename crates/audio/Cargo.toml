@@ -21,6 +21,9 @@ rusty_mp3 = { path = "../../vendor/rusty_mp3", version = "=1.0.0" }
 zvidlib-vorbis-encoder = "=0.5.0"
 ogg = "=0.8.0"
 # Lemon Studio's reverb and limiter (`lemon.rs`), vendored with its plugin hosts (vendor/lemon-studio, GPL-3.0-or-later).
+# Autotune (`autotune.rs`): Skatotune's engine (ISC), vendored. Notice in THIRD_PARTY_NOTICES.md.
+skato_core = { path = "../../vendor/skatotune/skato_core" }
+skato_engine = { path = "../../vendor/skatotune/skato_engine" }
 os-engine = { path = "../../vendor/lemon-studio/os-engine" }
 # Android's AAudio performance mode is no `realtime` feature but a run-time choice of the vendored cpal's
 # (`device::set_low_latency`, vendor/cpal): Sound mode Stable or Low latency (0.5.6).
