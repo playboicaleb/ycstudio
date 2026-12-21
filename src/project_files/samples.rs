@@ -24,7 +24,7 @@ use crate::ui::main_menu::{SONGS_FOLDER, SongEntry, SongLibrary};
 pub const SAMPLES_FOLDER: &str = "My Samples";
 pub const RECORDINGS_FOLDER: &str = "My Recordings";
 /// The audio files a drum pad takes, without the dot, matched without case.
-pub const SAMPLE_EXTS: [&str; 4] = ["wav", "flac", "mp3", "ogg"];
+pub const SAMPLE_EXTS: [&str; 5] = ["wav", "flac", "mp3", "ogg", "m4a"];
 /// The user folder MIDI files go to.
 pub const MIDI_FOLDER: &str = "My MIDI";
 /// The user folders instruments (DirectWave programs, `.dwp`) and audio renders go to.
@@ -427,11 +427,18 @@ mod tests {
         let mut files = ProjectFiles::with_provider(Box::new(MemFiles::default()));
         let user = files.user_dir().unwrap().to_owned();
         let samples = user.join(SAMPLES_FOLDER);
-        let audio = ["Kick 01.wav", "Loop.FLAC", "Vox.mp3", "Pad.ogg"].map(|n| samples.join(n));
+        let audio = [
+            "Kick 01.wav",
+            "Loop.FLAC",
+            "Vox.mp3",
+            "Pad.ogg",
+            "Voice.m4a",
+        ]
+        .map(|n| samples.join(n));
         let take = user.join(RECORDINGS_FOLDER).join("Take.wav");
         let other = [
             samples.join("Song.flm"),
-            samples.join("Voice.m4a"),
+            samples.join("Voice.aac"),
             user.join("Kick.wav"),
             user.join("My Presets/Reverb/Hall.flmpst"),
         ];

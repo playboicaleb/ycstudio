@@ -3,7 +3,7 @@
 //! `decode` runs on the app thread. It sniffs the magic and never trusts a file name: 3612 of the bundled `.wav`
 //! assets are FLAC streams. Sniffing loads the same files as picking a reader by extension with a WAV → MP3 → FLAC →
 //! OGG fallback would, given that each reader accepts only its own magic, after leading ID3v2 tags: `RIFF…WAVE`, then
-//! `fLaC`, then `OggS` (Vorbis or FLAC inside), and MP3, which
+//! `fLaC`, then `OggS` (Vorbis or FLAC inside), an MP4 `ftyp` box (AAC, `.m4a`), and MP3, which
 //! has no reliable magic, takes everything else. A RIFF the WAV reader rejects goes on to MP3 (MP3 in WAV). WAV chunks,
 //! FLAC's `FLSM` metadata block and Ogg pages (RFC 3533) are parsed by hand; FLAC, MP3 and Vorbis
 //! packets go to symphonia. Samples stay f32 at the native rate, never normalised. Input is hostile: every length is
@@ -206,6 +206,10 @@ fn decode_run(bytes: &[u8], run: &mut Run<'_>) -> Result<SampleData, DecodeError
         },
         (Some(b"fLaC"), _) => guarded("FLAC decoder panicked", || decode_flac(bytes, run)),
         (Some(b"OggS"), _) => guarded("Ogg decoder panicked", || decode_ogg(bytes, run)),
+        // An MP4 file (`.m4a`, as BandLab exports a track) opens with its `ftyp` box.
+        (_, _) if bytes.get(4..8) == Some(b"ftyp") => {
+            guarded("M4A decoder panicked", || decode_m4a(bytes, run))
+        }
         // MP3 has no magic, so it is the catch-all: its reader skips junk up to the first frame that a similar frame
         // follows.
         _ => mp3(run),
@@ -534,6 +538,38 @@ fn decode_mp3(bytes: &[u8], run: &mut Run<'_>) -> Result<SampleData, DecodeError
     )
 }
 
+/// AAC in an MP4 container (`.m4a`): the tracks BandLab exports. Other codecs inside MP4 (ALAC, Opus) are not built
+/// and are `Unsupported`. symphonia 0.5 reads no edit list, so the encoder's priming (1024 to 2112 frames, 23 to 48 ms)
+/// stays at the start: tracks exported together keep their alignment with each other, but sit that much late against
+/// a WAV export of the same song.
+fn decode_m4a(bytes: &[u8], run: &mut Run<'_>) -> Result<SampleData, DecodeError> {
+    use symphonia::default::{codecs::AacDecoder, formats::IsoMp4Reader};
+    decode_stream::<IsoMp4Reader, AacDecoder>(
+        bytes.to_vec(),
+        &FormatOptions::default(),
+        0,
+        DecodeError::Unsupported,
+        run,
+    )
+}
+
+/// The channel configuration of an MPEG-4 AudioSpecificConfig (ISO/IEC 14496-3 1.6.2.1): a 5-bit object type (31
+/// escapes to 6 more bits), a 4-bit sampling frequency index (15 escapes to a 24-bit rate), then 4 bits of channels.
+/// `None` for a config too short to hold them, or 0 (the channels are in a program config element).
+fn asc_channels(asc: &[u8]) -> Option<u32> {
+    let bits = asc.iter().fold(0u128, |acc, &b| acc << 8 | u128::from(b));
+    let len = 8 * asc.len().min(16);
+    let read = |at: usize, n: usize| {
+        (at + n <= len).then(|| (bits >> (len - at - n)) as u32 & ((1 << n) - 1))
+    };
+    let mut at = 5;
+    if read(0, 5)? == 31 {
+        at += 6;
+    }
+    at += if read(at, 4)? == 15 { 4 + 24 } else { 4 };
+    read(at, 4).filter(|&n| n > 0)
+}
+
 /// Layer III frames in a row that MP3 decoding needs before it trusts a sync word, unless a shorter run ends the file.
 // MP3 is the catch-all, and non-audio files often hold one or two header-like words
 // but almost never four chained frames; real MP3s always start with them.
@@ -599,10 +635,16 @@ fn decode_stream<R: FormatReader, D: Decoder>(
     let mut reader = R::try_new(source, options).map_err(|_| bad)?;
     let params = reader.default_track().ok_or(bad)?.codec_params.clone();
     let sample_rate = params.sample_rate.filter(|&rate| rate > 0).ok_or(bad)?;
-    let stereo = params
-        .channels
-        .is_some_and(|channels| channels.count() >= 2);
     let mut decoder = D::try_new(&params, &DecoderOptions::default()).map_err(|_| bad)?;
+    // An MP4 track names no channels: AAC keeps them in its AudioSpecificConfig, the track's extra data.
+    let stereo = match params.channels {
+        Some(channels) => channels.count() >= 2,
+        None => params
+            .extra_data
+            .as_deref()
+            .and_then(asc_channels)
+            .is_some_and(|n| n >= 2),
+    };
     let frames = params.n_frames.and_then(|n| usize::try_from(n).ok());
     run.whole = (frames.filter(|&n| n > 0), bytes);
     let packets = std::iter::from_fn(|| reader.next_packet().ok());

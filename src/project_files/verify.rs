@@ -179,7 +179,7 @@ fn check(
     };
     let failed = |e: &dyn fmt::Display| Outcome::Failed(e.to_string());
     match ext.as_str() {
-        "wav" | "flac" | "mp3" | "ogg" => match honeydew_audio::sample::decode(&bytes) {
+        "wav" | "flac" | "mp3" | "ogg" | "m4a" => match honeydew_audio::sample::decode(&bytes) {
             Ok(_) => Outcome::Ok,
             Err(e) => Outcome::Failed(format!("{e:?}")),
         },
