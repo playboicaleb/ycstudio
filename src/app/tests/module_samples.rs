@@ -769,7 +769,7 @@ fn import_in_the_module_sample_picker_keeps_an_audio_file_in_my_samples() {
     rig.app.navigate(Nav::Open(loop_picker()));
     picker_row(&mut rig, 0);
     rig.frame(vec![]);
-    assert!(rig.color_of("Search").is_some() && rig.color_of("Import").is_none());
+    assert!(rig.color_of("Search").is_some() && rig.color_of("Import").is_some());
 }
 
 /// Adds a clip of one note of its own to the Slicer's channel as the playlist's `+Clip` does (`clips::add_clip`, no

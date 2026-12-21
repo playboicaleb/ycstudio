@@ -208,6 +208,8 @@ impl Pick {
                 "mp3",
                 "ogg",
                 "m4a",
+                "aif",
+                "aiff",
                 SF2_EXT,
                 SFZ_EXT,
                 PRESET_EXT,
@@ -220,7 +222,7 @@ impl Pick {
             Pick::Sample => &SAMPLE_EXTS,
             Pick::Midi => FileKind::Midi.extensions(),
             Pick::Theme => &["json"],
-            Pick::Program => &["wav", "flac", "mp3", "ogg", "m4a", DWP_EXT, SFZ_EXT],
+            Pick::Program => &["wav", "flac", "mp3", "ogg", "m4a", "aif", "aiff", DWP_EXT, SFZ_EXT],
         }
     }
 }

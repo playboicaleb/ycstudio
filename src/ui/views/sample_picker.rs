@@ -385,7 +385,13 @@ fn pick(
     match action {
         Some(PickerAction::Import) => {
             if let Some(user) = files.user_dir() {
-                files.import_audio(user.join(SAMPLES_FOLDER));
+                let destination = state
+                    .picker
+                    .as_ref()
+                    .and_then(PresetPicker::current_user_subfolder)
+                    .map(Path::to_owned)
+                    .unwrap_or_else(|| user.join(SAMPLES_FOLDER));
+                files.import_audio(destination);
             }
         }
         Some(PickerAction::Close) => {

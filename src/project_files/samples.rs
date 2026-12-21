@@ -24,7 +24,7 @@ use crate::ui::main_menu::{SONGS_FOLDER, SongEntry, SongLibrary};
 pub const SAMPLES_FOLDER: &str = "My Samples";
 pub const RECORDINGS_FOLDER: &str = "My Recordings";
 /// The audio files a drum pad takes, without the dot, matched without case.
-pub const SAMPLE_EXTS: [&str; 5] = ["wav", "flac", "mp3", "ogg", "m4a"];
+pub const SAMPLE_EXTS: [&str; 7] = ["wav", "flac", "mp3", "ogg", "m4a", "aif", "aiff"];
 /// The user folder MIDI files go to.
 pub const MIDI_FOLDER: &str = "My MIDI";
 /// The user folders instruments (DirectWave programs, `.dwp`) and audio renders go to.
@@ -81,7 +81,7 @@ impl ProjectFiles {
     /// The pickers that list audio files offer `Import`: where this session keeps the files (the web) or the app's
     /// private storage holds them (Android), as nothing else puts audio there. The desktop's pickers list its folders.
     pub fn imports_audio(&self) -> bool {
-        self.copies || cfg!(mobile)
+        self.user_dir().is_some()
     }
 
     /// `Import` in a picker that lists audio files: asks for one (the web's `<input type="file">`), which

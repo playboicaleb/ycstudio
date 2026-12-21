@@ -204,6 +204,16 @@ fn decode_run(bytes: &[u8], run: &mut Run<'_>) -> Result<SampleData, DecodeError
             }
             result => result,
         },
+        (Some(b"FORM"), Some(b"AIFF" | b"AIFC")) => guarded("AIFF decoder panicked", || {
+            use symphonia::default::{codecs::PcmDecoder, formats::AiffReader};
+            decode_stream::<AiffReader, PcmDecoder>(
+                bytes.to_vec(),
+                &FormatOptions::default(),
+                0,
+                DecodeError::Unsupported,
+                run,
+            )
+        }),
         (Some(b"fLaC"), _) => guarded("FLAC decoder panicked", || decode_flac(bytes, run)),
         (Some(b"OggS"), _) => guarded("Ogg decoder panicked", || decode_ogg(bytes, run)),
         // An MP4 file (`.m4a`, as BandLab exports a track) opens with its `ftyp` box.

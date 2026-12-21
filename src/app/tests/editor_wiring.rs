@@ -3672,14 +3672,14 @@ mod samples {
             rig.kit().slots[1].file.path,
             user("My Samples/Kick 01 (1).wav")
         );
-        // The desktop's picker has no `Import`.
+        // Desktop offers the native Import dialog too.
         rig.app.files =
             ProjectFiles::on_disk(&std::env::temp_dir().join("honeydew-u09-no-such-folder"));
         // It opens at the pad's sample's folder, which this user folder lacks.
         row_item(&mut rig, STEPS, 1, (0, 0));
         rig.frame(vec![]);
         rig.frame(vec![]);
-        assert!(rig.color_of("Search").is_some() && rig.color_of("Import").is_none());
+        assert!(rig.color_of("Search").is_some() && rig.color_of("Import").is_some());
     }
 }
 
