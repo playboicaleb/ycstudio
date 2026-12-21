@@ -1117,7 +1117,7 @@ fn rack_menu(drums: bool, empty: bool) -> Vec<PopupItem<RackItem>> {
         (ClearRack, "Clear Rack"),
         (MinimizeAll, "Minimize all"),
         (MaximizeAll, "Maximize all"),
-        (AiPreset, "AI Vocal Presets"),
+        (AiPreset, "Presets de voz"),
     ]
     .into_iter()
     .filter(|&(item, _)| drums || item != LoadDrumset)

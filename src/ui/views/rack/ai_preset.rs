@@ -6,14 +6,24 @@ use std::fmt::Write as _;
 use eframe::egui;
 use serde::Deserialize;
 
+use super::voice_presets;
 use crate::params::{self, ModuleSpec, ParamKind};
 use crate::song::{Channel, ModuleInstance};
 use crate::ui::{modules_browser::InsertAt, rack};
 
+const KEYS: [&str; 12] = [
+    "Do", "Do#", "Re", "Re#", "Mi", "Fa", "Fa#", "Sol", "Sol#", "La", "La#", "Si",
+];
+
 fn effects() -> impl Iterator<Item = &'static ModuleSpec> {
     params::modules()
-        .filter(|s| matches!(s.id, 3 | 7 | 8 | 11 | 16 | 18 | 27 | 28 | 32 | 35 | 36 | 45))
-        .chain([&params::DE_ESSER, &params::DYNAMIC_EQ])
+        .filter(|s| {
+            matches!(
+                s.id,
+                3 | 6 | 7 | 8 | 11 | 15 | 16 | 18 | 27 | 28 | 32 | 35 | 36 | 45
+            )
+        })
+        .chain([&params::DE_ESSER, &params::DYNAMIC_EQ, &params::AUTOTUNE])
         .chain(&params::LEMON_MODULES)
 }
 
@@ -99,6 +109,9 @@ fn parse(input: &str) -> Result<Vec<ModuleInstance>, String> {
 
 pub(super) struct Dialog {
     channel: i32,
+    /// The song's key and scale for the presets that tune.
+    key: usize,
+    minor: bool,
     request: String,
     json: String,
     feedback: String,
@@ -109,6 +122,8 @@ impl Dialog {
     pub(super) fn new(channel: i32) -> Self {
         Self {
             channel,
+            key: 0,
+            minor: true,
             request: String::new(),
             json: String::new(),
             feedback: String::new(),
@@ -122,11 +137,13 @@ impl Dialog {
         }
         let mut applied = false;
         let mut close = false;
-        let response = egui::Modal::new("ai_vocal_presets".into()).show(ctx, |ui| {
+        let response = egui::Modal::new("voice presets".into()).show(ctx, |ui| {
             ui.set_width((ctx.content_rect().width() - 36.).clamp(120., 420.));
             egui::ScrollArea::vertical().max_height((ctx.content_rect().height() - 48.).max(80.)).show(ui, |ui| {
-                ui.heading("AI Vocal Presets");
+                ui.heading("Presets de voz");
                 ui.label(format!("Pista: {}", ch.name));
+                applied |= self.ready_made(ui, ch);
+                ui.collapsing("Hacer uno con ChatGPT o Claude", |ui| {
                 ui.label("Describe el sonido que quieres");
                 ui.text_edit_singleline(&mut self.request);
                 if ui.button("Copiar solicitud para ChatGPT o Claude").clicked() {
@@ -155,12 +172,58 @@ impl Dialog {
                     if ui.button("Añadir al final del rack").clicked() {
                         rack::paste(ch, &self.preview, InsertAt::End);
                         applied = true;
+                        self.preview.clear();
+                        self.feedback = "Añadido".into();
                     }
                 }
+                });
                 close = ui.button("Cerrar").clicked();
             });
         });
-        (applied || close || response.should_close(), applied)
+        (close || response.should_close(), applied)
+    }
+
+    /// The ready-made ones: a tap puts one on the voice in place of the last. Returns whether the rack changed.
+    fn ready_made(&mut self, ui: &mut egui::Ui, ch: &mut Channel) -> bool {
+        let mut changed = false;
+        ui.horizontal(|ui| {
+            ui.label("Tono de la canción");
+            egui::ComboBox::from_id_salt("voice key")
+                .selected_text(KEYS[self.key])
+                .width(48.)
+                .show_ui(ui, |ui| {
+                    for (i, name) in KEYS.iter().enumerate() {
+                        changed |= ui.selectable_value(&mut self.key, i, *name).changed();
+                    }
+                });
+            changed |= ui
+                .selectable_value(&mut self.minor, true, "Menor")
+                .changed();
+            changed |= ui
+                .selectable_value(&mut self.minor, false, "Mayor")
+                .changed();
+        });
+        let current = voice_presets::current(ch).map(str::to_owned);
+        let mut pick = current.clone().filter(|_| changed);
+        for preset in &voice_presets::PRESETS {
+            let on = current.as_deref() == Some(preset.name);
+            let text = format!("{}\n{}", preset.name, preset.about);
+            let size = egui::vec2(ui.available_width(), 44.);
+            if ui
+                .add(egui::Button::new(text).selected(on).min_size(size))
+                .clicked()
+            {
+                pick = Some(preset.name.into());
+            }
+        }
+        let none = egui::Button::new("Quitar el preset");
+        if ui.add_enabled(current.is_some(), none).clicked() {
+            return voice_presets::clear(ch);
+        }
+        match pick.and_then(|name| voice_presets::PRESETS.iter().find(|p| p.name == name)) {
+            Some(preset) => voice_presets::apply(ch, preset, self.key, self.minor),
+            None => false,
+        }
     }
 }
 

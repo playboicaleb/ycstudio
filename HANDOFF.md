@@ -24,6 +24,18 @@ Update this file after each task (DONE + commit hash). The full task description
 9. DONE (2026-12-21, web) Phone recording: louder microphone, takes aligned by the browser's clocks
    (`InputRing::stamp`/`latency`, `recLatencyTrimMs` from Calibrate); Safari's stopped audio resumes; "Importar desde
    un link de Drive" (`driveScan` in the library page, `drive/` in the API). To confirm on the owner's iPhone.
+6c. DONE Cloud on each user's Google Drive (`cloud/functions/_google.js`, `cloud/README.md`). Secrets GOOGLE_CLIENT_ID and
+   GOOGLE_CLIENT_SECRET are in Cloudflare Pages. `cloud/schema.sql` must be applied to the D1 database before a deploy
+   that adds tables (all `CREATE TABLE IF NOT EXISTS`). TODO (owner): fill Google's Branding page with the site,
+   /privacidad.html and /terminos.html, then "Publicar app"; until then test users only, reconnecting every 7 days.
+6d. DONE Plugins section: an instrument plugin recorded key by key (`src/song/capture.rs`, `src/app/capture.rs`), by itself
+   while used or from "Imitar plugin de PC"; "Imitar autotune" on a third-party effect's card (`src/app/imitate.rs`,
+   `crates/audio/src/autotune_fit.rs`); "+ Instalar"; requests from friends. No list of known plugins and no licence
+   checks: the owner settled that.
+6e. DONE Voice presets, one tap (`src/ui/views/rack/voice_presets.rs`).
+6f. TODO, next update: harmonies and doubler (Quackapella's `quack-dsp`, GPL-3), a copy made of several effects (EQ,
+   saturation, doubler in the search), "Buscar parecido": the recorded sound most like an audio, for a .flp whose plugin
+   is missing.
 8. TODO Merge `mac-build` into `cloud-library`, deploy the web, check the site and the Mac download.
 
 ## Task details

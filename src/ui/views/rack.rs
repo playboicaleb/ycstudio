@@ -3,6 +3,7 @@
 //! layer, below the Modules browser's `Order::Middle` backdrop.
 
 mod ai_preset;
+mod voice_presets;
 
 use eframe::egui::{self, UiBuilder};
 
