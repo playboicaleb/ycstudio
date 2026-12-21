@@ -65,6 +65,8 @@ mod mac_update;
 pub(crate) mod live;
 // Audio files dropped on the app.
 mod file_drop;
+// YC Studio: the track menu's freeze.
+mod freeze;
 // The desktop's sound library: its install and the notice at start.
 #[cfg(all(not(target_arch = "wasm32"), not(mobile)))]
 mod sounds;
@@ -303,6 +305,8 @@ pub struct HoneydewApp {
     gated: Vec<(f64, usize, u8)>,
     /// Audio files dropped on the app, decoding (`app/file_drop.rs`).
     importing: Option<file_drop::Importing>,
+    /// A track menu freeze under way.
+    freezing: Option<freeze::Freezing>,
     #[cfg(all(not(target_arch = "wasm32"), not(mobile)))]
     control: Option<control::Bridge>,
     /// `Install sound library…` running (`app/sounds.rs`).
@@ -394,6 +398,7 @@ impl Default for HoneydewApp {
             fresh: Vec::new(),
             gated: Vec::new(),
             importing: None,
+            freezing: None,
             #[cfg(all(not(target_arch = "wasm32"), not(mobile)))]
             control: None,
             #[cfg(all(not(target_arch = "wasm32"), not(mobile)))]
@@ -872,6 +877,7 @@ impl HoneydewApp {
         };
         // The title, play loop, save stamp and view state are no edits: the current ones stay.
         song.keep_unedited(&self.song);
+        crate::song::freeze::carry_mutes(&self.song, &mut song);
         // Channels and tracks the step brought back or took away move what is kept for the others.
         let shifts = tracks::lane_shifts(&self.song, &song);
         // Each track's current clip is view state: it stays, wherever the step moved the track.
@@ -2930,6 +2936,7 @@ impl HoneydewApp {
         self.start_up(ctx);
         self.bundle_wait(ctx, tick);
         self.file_drop(ctx, &metrics, tick);
+        self.freeze_landed(ctx, tick);
         self.quit(ctx);
         self.flash(ctx, &metrics);
         if self.current_channel() != was_current {
@@ -3060,6 +3067,7 @@ mod tests {
     mod export;
     mod factory_templates;
     mod floating_row;
+    mod freeze;
     mod instruments_picker;
     mod keyboard_state;
     mod keymap_actions;

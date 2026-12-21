@@ -160,6 +160,14 @@ impl ProjectFiles {
         Some(kept)
     }
 
+    /// A frozen channel's render ([`crate::song::freeze`]), kept as `name` in `My Recordings/Freeze` of the user folder,
+    /// which a song can name. Returns where it is kept; a failure shows its message and gives `None`.
+    pub(crate) fn keep_frozen(&mut self, name: &Path, bytes: Vec<u8>) -> Option<PathBuf> {
+        let user = self.user_dir().unwrap_or(Path::new(""));
+        let dir = user.join(RECORDINGS_FOLDER).join("Freeze");
+        self.keep_audio(&dir, name, bytes)
+    }
+
     /// An audio file dropped on the window (the web hands its bytes, the desktop its path), kept in the user's
     /// [`SAMPLES_FOLDER`] as `Import` keeps a picked one ([`Self::keep_audio`]), so that songs refer to the copy. Returns
     /// where it is kept; a file that does not read shows [`IMPORT_FAILED`] and gives `None`.

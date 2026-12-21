@@ -6,6 +6,7 @@ mod channel;
 pub mod chords;
 mod drum_kit;
 mod file;
+pub mod freeze;
 mod lane;
 pub mod plugin;
 pub mod points;
@@ -343,6 +344,8 @@ impl Song {
         copy.file.guid = random_guid(id);
         // Its names are its own: the base name embeds the id.
         copy.file.names = Raw::default();
+        // A frozen channel's copy is an audio channel of its own.
+        copy.file.frozen = None;
         copy.id = id;
         if copy.bus_id >= 1 {
             copy.bus_id = self.next_bus();

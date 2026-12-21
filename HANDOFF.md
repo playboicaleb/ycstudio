@@ -1,5 +1,8 @@
 # Task status
 
+**The big update ("update masiva") is developed on the branch `update-masiva` and goes out all at once: do not push it
+to `mac-build` or `cloud-library` (both publish by themselves) until the owner's whole list is done.**
+
 Update this file after each task (DONE + commit hash). The full task descriptions are below the list.
 
 0. DONE Two lib tests updated for the ruler zoom buttons (the ruler and its playhead disc now end where the buttons
@@ -11,7 +14,9 @@ Update this file after each task (DONE + commit hash). The full task description
 4. DONE Plugin editor windows attached to the app and sized for Retina (920de30, 5024e8e). Owner says they work.
 5. DONE (see git log: "Canción desde un beat") "Canción desde un beat" (web + desktop "+ Nuevo"). Web flow not yet
    tested end to end on an iPhone.
-6. TODO Freeze tracks with third-party plugins so the phone can hear them.
+6. DONE (see git log: "Freeze") `src/song/freeze.rs` + `src/app/freeze.rs`: "Congelar (Freeze)" in the desktop track
+   menu. Ogg in `My Recordings/Freeze`, own chunk `HDFz` in the .flm. Not yet tried on the owner's Mac with a real
+   VST. Plugins on the master are not in the render.
 7. DONE (see git log: "Mac self-update") `src/app/mac_update.rs` + `YC-Studio-Mac.txt` in the release. Not yet tested
    on a real Mac: check that a build installed in /Applications updates itself to the next run.
 9. DONE (2026-12-21, web) Phone recording: louder microphone, takes aligned by the browser's clocks

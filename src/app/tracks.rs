@@ -384,6 +384,8 @@ impl HoneydewApp {
                     self.song_edited(SongEdit::Param, tick);
                 }
             }
+            TrackOp::Freeze => self.freeze(channel),
+            TrackOp::Unfreeze => self.unfreeze(channel, tick),
             // View state the audio never reads, as a hidden track's: an undo step with no rebuild (#83).
             TrackOp::ToggleCollapsed => {
                 if let Some(l) = ch.lanes.get_mut(lane) {

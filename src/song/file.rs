@@ -312,6 +312,8 @@ pub struct ChannelFileState {
     /// Honeydew's own `HDMd`: the targets of its rack's Modulators, one each. Kept here, outside the rack, so that each
     /// target edit is an undo step (no undo step covers the rack).
     pub modulations: Vec<Modulation>,
+    /// YC Studio's own `HDFz`: the freeze this channel plays ([`super::freeze`]).
+    pub frozen: Option<super::freeze::Frozen>,
 }
 
 /// A Modulator's target (Honeydew's own, `honeydew_audio::modulator`): the param its signal moves, any automatable
@@ -375,6 +377,7 @@ impl Default for ChannelFileState {
             midi_input: MidiInput::default(),
             midi_sends: Vec::new(),
             modulations: Vec::new(),
+            frozen: None,
         }
     }
 }

@@ -25,6 +25,7 @@ use super::chunk::{
 };
 use crate::params;
 use crate::song::Section;
+use crate::song::freeze::Frozen;
 use crate::song::plugin::{self, PluginParam, PluginRef};
 use crate::song::points::{Shape, ShapeKind};
 use crate::song::{
@@ -977,6 +978,20 @@ impl Reader {
                                 target: AutomationTarget { instance_id, param },
                             });
                         }
+                    }
+                }
+                // YC Studio's own freeze (`flm::write`).
+                b"HDFz" => {
+                    let mut reader = child.reader();
+                    if let (Ok(source), Ok(strip), Ok(hash)) =
+                        (reader.i32(), reader.u32(), reader.u64())
+                    {
+                        let strip = strip != 0;
+                        channel.file.frozen = Some(Frozen {
+                            source,
+                            strip,
+                            hash,
+                        });
                     }
                 }
                 _ => self.unknown(&child, &mut channel.file.channel_unknown_chunks)?,

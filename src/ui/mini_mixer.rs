@@ -30,8 +30,8 @@ use crate::icons::{draw_icon, icon_edge};
 use crate::metrics::{FontSize, Metrics};
 use crate::midi::links;
 use crate::params::CHANNEL_PARAMS;
-use crate::song::{AutomationTarget, ChannelKind, LaneKind, Song};
-use crate::theme::channel_color;
+use crate::song::{AutomationTarget, ChannelKind, LaneKind, Song, freeze};
+use crate::theme::{RECORD_COLOR, channel_color};
 use crate::ui::UiCtx;
 use crate::ui::ctrl_menu::Touch;
 use crate::ui::layout::{Node, NodeId, Size, layout};
@@ -74,6 +74,9 @@ const PRESSED_GROWTH: f32 = 1.05;
 const METER_INSET: f32 = 0.5;
 const METER_BOTTOM: f32 = 0.25;
 const METER_SHARE: f32 = 1.0 / 8.0;
+
+/// The name of a frozen channel whose source changed since ([`freeze::stale`]).
+const OUT_OF_DATE: &str = "Congelado viejo";
 
 /// What a header row is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -234,6 +237,11 @@ pub fn show(
             if ch.lanes.len() > 1 && ch.zipped {
                 painter.add(subtracks_triangle(cell, icon_ink, m));
             }
+            // YC Studio: a frozen channel out of date.
+            if freeze::stale(song, row.channel) {
+                let (center, radius) = armed_dot(cell, m);
+                painter.circle_filled(center, 1.5 * radius, RECORD_COLOR.to_color32());
+            }
             if !col.expanded {
                 for bar in collapsed_meters(cell, peaks, m) {
                     painter.rect_filled(bar, 0.0, icon_ink);
@@ -246,6 +254,7 @@ pub fn show(
         let ch = &song.channels[row.channel];
         let name = match kind {
             RowKind::Sub => ch.lanes[row.lane].label.as_str(),
+            _ if freeze::stale(song, row.channel) => OUT_OF_DATE,
             _ => display_name(&ch.name, ch.kind),
         };
         let mut label = rect.shrink2(vec2(m.u(LABEL_INSET), m.t()));

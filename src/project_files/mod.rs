@@ -390,7 +390,7 @@ pub struct ProjectFiles {
     /// The Save dialog to open, with the file name it proposes, until [`Self::take_overlay`] hands it over.
     dialog: Option<String>,
     /// A message to show, until [`Self::take_overlay`] hands it over.
-    message: Option<Vec<String>>,
+    pub(crate) message: Option<Vec<String>>,
     /// A project saved by a newer version, waiting for `Yes` / `Cancel` in the [`NEWER_TAG`] message.
     pending: Option<(PathBuf, Vec<u8>)>,
     /// What replaces the song once the [`DISCARD_TAG`] message is answered `Discard changes` or `Save`.
