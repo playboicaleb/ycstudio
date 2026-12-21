@@ -530,6 +530,10 @@ impl Default for ProjectFiles {
     }
 }
 
+/// A song's file plus the sound files it plays, keyed by name, ready for the cloud.
+#[cfg(desktop)]
+pub(crate) type CloudSnapshot = (Vec<u8>, std::collections::BTreeMap<String, Vec<u8>>);
+
 impl ProjectFiles {
     /// With `provider`, and an in-memory library that keeps a copy of every song opened or saved (as on the web).
     pub fn with_provider(provider: Box<dyn FileProvider>) -> Self {
@@ -1228,10 +1232,7 @@ impl ProjectFiles {
     }
 
     #[cfg(desktop)]
-    pub(crate) fn cloud_snapshot(
-        &self,
-        song: &Song,
-    ) -> Result<(Vec<u8>, std::collections::BTreeMap<String, Vec<u8>>), String> {
+    pub(crate) fn cloud_snapshot(&self, song: &Song) -> Result<CloudSnapshot, String> {
         if !song
             .channels
             .iter()
