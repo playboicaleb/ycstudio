@@ -143,6 +143,7 @@
 <input type="file" id="file" class="hidden" accept=".flm,.flp,.mid,.midi,.zip" />
 <!-- No accept filter: iPhone greys out audio types it does not know. -->
 <input type="file" id="beat-file" class="hidden" />
+<input type="file" id="install-file" class="hidden" accept=".sf2,.zip,.sfz" />
 <input type="file" id="note-file" class="hidden" accept="audio/*,.wav,.flac,.mp3,.ogg,.m4a,.aif,.aiff" />
 <input type="file" id="sound-files" class="hidden" multiple accept="audio/*,.wav,.flac,.mp3,.ogg,.m4a,.aif,.aiff,.zip" />
 
@@ -201,6 +202,7 @@
     $("file").removeAttribute("accept");
     $("sound-files").removeAttribute("accept");
     $("note-file").removeAttribute("accept");
+    $("install-file").removeAttribute("accept");
   }
 
   // ---- Preview player: one sound at a time ----
@@ -605,6 +607,7 @@
     const { pcs, viewers } = state.data;
     sheet("Imitar plugin", (box, close) => {
       for (const pc of pcs) item(box, `💻  De la PC de @${pc.username}`, () => { close(); pcSheet(pc); });
+      item(box, "⬇️  Instalar un instrumento", () => { close(); installSheet(); });
       item(box, "🎤  Desde un audio", () => { close(); $("note-file").click(); });
       const note = document.createElement("p");
       note.className = "note pad";
@@ -709,13 +712,63 @@
     });
   }
 
+  function installSheet() {
+    sheet("Instalar un instrumento", (box, close) => {
+      const note = document.createElement("p");
+      note.className = "note pad";
+      note.textContent =
+        "Escoge un .sf2, o un .zip con un .sfz y sus sonidos. Los VST no corren en el celular: instálalos en la Mac, en Plugins, y grábalos para tocarlos aquí.";
+      box.append(note);
+      item(box, "📁  Escoger archivo", () => { close(); $("install-file").click(); });
+      item(box, "Cancelar", close);
+    });
+  }
+  $("install-file").addEventListener("change", async () => {
+    const file = $("install-file").files[0];
+    $("install-file").value = "";
+    if (!file) return;
+    try {
+      const found = await ycLib.instruments(file);
+      if (found.length === 1) return install(found[0]);
+      sheet("¿Cuál instalas?", (box, close) => {
+        const items = document.createElement("div");
+        items.className = "pick";
+        for (const one of found) item(items, one.name, () => { close(); install(one); });
+        box.append(items);
+        item(box, "Cancelar", close);
+      });
+    } catch (err) {
+      toast(err.message, 5000);
+    }
+  });
+  function install(found) {
+    ask("Nombre del instrumento", found.name, async (typed) => {
+      const name = instrumentName(typed);
+      const files = await found.files(name);
+      const hashed = [];
+      for (const f of files) hashed.push({ ...f, hash: await ycLib.sha256(f.bytes) });
+      let shown = -10;
+      await ycLib.uploadBlobs(hashed, (done, total) => {
+        const percent = Math.floor((100 * done) / total);
+        if (percent >= shown + 10) toast(`Subiendo ${(shown = percent)}%`, 1200);
+      });
+      await api("plugins", { json: { name, source: "Instalado", files: hashed.map(({ path, hash }) => ({ path, hash })) } });
+      toast(`${name} instalado ✓`);
+      load();
+    });
+  }
+  function instrumentName(typed) {
+    const name = typed.replace(/[\/\\:*?"<>|\u0000-\u001f]/g, " ").replace(/^[.\s]+/, "").trim().slice(0, 80);
+    if (!name) throw new Error("Falta el nombre");
+    return name;
+  }
+
   $("note-file").addEventListener("change", () => {
     const file = $("note-file").files[0];
     $("note-file").value = "";
     if (!file) return;
     ask("Nombre del instrumento", ycLib.stem(file.name), async (typed) => {
-      const name = typed.replace(/[\/\\:*?"<>|\u0000-\u001f]/g, " ").replace(/^[.\s]+/, "").trim().slice(0, 80);
-      if (!name) throw new Error("Falta el nombre");
+      const name = instrumentName(typed);
       const ctx = new (window.OfflineAudioContext || window.webkitOfflineAudioContext)(2, 1, 44100);
       let audio;
       try {

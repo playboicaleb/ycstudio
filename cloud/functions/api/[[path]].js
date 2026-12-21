@@ -1173,6 +1173,8 @@ async function allSounds(env, user) {
 // ---- Plugins: instruments recorded key by key ----
 
 const PLUGIN_FILES = 1000;
+// The file that is the instrument: an SFZ, or a SoundFont someone installed.
+const MAIN = /^[^/]+\.(sfz|sf2)$/i;
 
 // The user's own, then what is shared with them.
 async function pluginRows(env, user) {
@@ -1211,7 +1213,7 @@ async function pluginLibrary(env, user) {
   return json({ plugins, viewers: viewers.results, pcs: pcs.results, requests: requests.results });
 }
 
-// Every plugin's files for the editor: { folder, main, files: [{ path, hash }] }, `main` its SFZ.
+// Every plugin's files for the editor: { folder, main, files: [{ path, hash }] }, `main` its SFZ or SoundFont.
 async function pluginFiles(env, user) {
   const plugins = await pluginRows(env, user);
   const files = new Map(plugins.map((p) => [p.id, []]));
@@ -1221,10 +1223,10 @@ async function pluginFiles(env, user) {
     const rows = await env.DB.prepare(`SELECT folder_id, name, hash FROM sounds WHERE folder_id IN (${part.map(() => "?").join(",")})`).bind(...part).all();
     for (const f of rows.results) files.get(f.folder_id).push({ path: f.name.replaceAll(":", "/"), hash: f.hash });
   }
-  return plugins.map((p) => ({ id: p.id, folder: p.folder, main: files.get(p.id).find((f) => /\.sfz$/i.test(f.path))?.path, files: files.get(p.id) })).filter((p) => p.main);
+  return plugins.map((p) => ({ id: p.id, folder: p.folder, main: files.get(p.id).find((f) => MAIN.test(f.path))?.path, files: files.get(p.id) })).filter((p) => p.main);
 }
 
-// Keeps an instrument whose files are uploaded: `files` are { path, hash }, the SFZ at the top and its samples beside
+// Keeps an instrument whose files are uploaded: `files` are { path, hash }, the SFZ (or SoundFont) at the top and its samples beside
 // it or in a folder. Made for a request of a friend's, it is shared with them and the request is done.
 async function createPlugin(request, env, user) {
   const { name, source, percent, files, request: asked } = await body(request);
@@ -1234,7 +1236,7 @@ async function createPlugin(request, env, user) {
     const parts = String(f?.path ?? "").split("/");
     if (!HASH.test(f?.hash ?? "") || parts.length > 2 || !parts.every((p) => part.test(p) && !p.startsWith("."))) fail(400, "Datos no válidos");
   }
-  if (files.filter((f) => /^[^/]+\.sfz$/i.test(f.path)).length !== 1) fail(400, "Datos no válidos");
+  if (files.filter((f) => MAIN.test(f.path)).length !== 1) fail(400, "Datos no válidos");
   if (percent != null && !(Number.isInteger(percent) && percent >= 0 && percent <= 100)) fail(400, "Datos no válidos");
   const { missing } = await (await missingBlobs(new Request("http://x", { method: "POST", body: JSON.stringify({ hashes: files.map((f) => f.hash) }) }), env)).json();
   if (missing.length) fail(409, "Faltan sonidos por subir");

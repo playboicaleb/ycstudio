@@ -307,5 +307,82 @@ const ycLib = (() => {
     };
   }
 
-  return { noteInstrument, AUDIO, PROJECTS, ext, base, stem, sha256, readZip, writeZip, uploadBlobs, getBlob, each };
+  // The instruments a picked file holds: a .sf2 itself, or each .sfz and .sf2 of a .zip. `files(name)` gives an
+  // instrument's files, under `name`, as `plugins` keeps them.
+  async function instruments(file) {
+    if (ext(file.name) === "sf2") {
+      const read = async () => new Uint8Array(await file.arrayBuffer());
+      return [{ name: stem(file.name), files: async (name) => [{ path: `${name}.sf2`, bytes: await read() }] }];
+    }
+    if (ext(file.name) === "sfz") throw new Error("El .sfz solo no trae los sonidos. Sube el .zip completo.");
+    if (ext(file.name) !== "zip") throw new Error("Usa un .sf2, o un .zip con el .sfz y sus sonidos. Un VST se instala en la Mac.");
+    const all = await readZip(await file.arrayBuffer());
+    const found = all.filter((f) => ["sfz", "sf2"].includes(ext(f.path)));
+    if (!found.length) throw new Error("Ese .zip no trae ningún .sf2 ni .sfz. Un VST se instala en la Mac.");
+    return found.map((main) => ({
+      name: stem(base(main.path)),
+      files: async (name) => (ext(main.path) === "sf2" ? [{ path: `${name}.sf2`, bytes: await main.read() }] : sfzFiles(name, all, main)),
+    }));
+  }
+
+  // The SFZ `main` of `all` (a ZIP's files) with its samples in one folder `name` beside it: its `#include`s read in,
+  // its sample paths rewritten.
+  async function sfzFiles(name, all, main) {
+    const byPath = new Map(all.map((f) => [f.path.toLowerCase(), f]));
+    const root = main.path.split("/").slice(0, -1);
+    const find = (path) => {
+      const parts = [...root];
+      for (const p of path.replaceAll("\\", "/").split("/")) {
+        if (p === "..") parts.pop();
+        else if (p && p !== ".") parts.push(p);
+      }
+      return byPath.get(parts.join("/").toLowerCase());
+    };
+    const text = async (file, depth = 0) => {
+      const lines = new TextDecoder().decode(await file.read()).replace(/^\ufeff/, "").replace(/\/\*[^]*?\*\//g, " ").split(/\r\n?|\n/);
+      const out = [];
+      for (const line of lines) {
+        const include = /^\s*#include\s*"([^"]+)"/.exec(line);
+        const file = include && depth < 8 && find(include[1]);
+        out.push(file ? await text(file, depth + 1) : include ? "" : line.replace(/\/\/.*$/, ""));
+      }
+      return out.join("\n");
+    };
+    const defines = [];
+    const plain = (value) => defines.reduce((v, [from, to]) => v.replaceAll(from, to), value);
+    const kept = new Map(); // a sample's file → its new path
+    let folder = "";
+    let missing = 0;
+    const lines = (await text(main)).split("\n").map((line) => {
+      const define = /^\s*#define\s+(\$\S+)\s+(\S+)/.exec(line);
+      if (define) {
+        defines.push([define[1], define[2]]);
+        defines.sort((a, b) => b[0].length - a[0].length);
+        return line;
+      }
+      // A path runs to the end of its line, the next opcode or the next header: it may hold spaces.
+      return line.replace(/\b(default_path|sample)=(.*?)(?=\s+[\w$]+=|\s*<|\s*$)/g, (whole, opcode, value) => {
+        const path = plain(value.trim());
+        if (opcode === "default_path") {
+          folder = path;
+          return "";
+        }
+        if (path.startsWith("*")) return whole;
+        const file = find(folder + path);
+        if (!file) {
+          missing++;
+          return whole;
+        }
+        if (!kept.has(file)) kept.set(file, `${name}/${kept.size + 1}.${ext(file.path)}`);
+        return `sample=${kept.get(file)}`;
+      });
+    });
+    if (missing && !kept.size) throw new Error("Ese .sfz no trae sus sonidos en el .zip");
+    if (kept.size > 999) throw new Error("Ese instrumento trae más de 999 sonidos, es muy grande para el celular");
+    const files = [{ path: `${name}.sfz`, bytes: new TextEncoder().encode(lines.join("\n")) }];
+    for (const [file, path] of kept) files.push({ path, bytes: await file.read() });
+    return files;
+  }
+
+  return { instruments, noteInstrument, AUDIO, PROJECTS, ext, base, stem, sha256, readZip, writeZip, uploadBlobs, getBlob, each };
 })();

@@ -52,6 +52,8 @@ enum Action {
     Save,
     /// The installed plugin with this uid on a new track, to be recorded: for a friend's request, if any.
     Imitate(String, Option<Request>),
+    /// "+ Instalar": a picked plugin file goes to the user's plugin folder.
+    Install,
 }
 
 /// `Imitar plugin de PC`: a plugin on a track of its own while the user looks for the sound to record.
@@ -400,6 +402,7 @@ impl HoneydewApp {
             Some(Action::Beat) => self.song_from_beat(ctx),
             Some(Action::Editor) => self.cloud.home = false,
             Some(Action::Save) => self.cloud_save(ctx, true),
+            Some(Action::Install) => self.install_plugin(),
             Some(Action::Imitate(uid, request)) => self.imitate(ctx, &uid, request),
             None => {}
         }
@@ -587,6 +590,9 @@ impl HoneydewApp {
                         });
                     }
                     if ui.button("⟳").on_hover_text("Actualizar").clicked() {
+                        if self.cloud.tab == Tab::Plugins {
+                            plugins::rescan_folders(&self.settings.plugin_folders, false);
+                        }
                         let folder = self.cloud.folder.clone();
                         self.cloud.list(ctx, folder);
                     }
@@ -719,6 +725,13 @@ impl HoneydewApp {
         ui.horizontal(|ui| {
             if ui.button("Imitar plugin de PC").clicked() {
                 self.cloud.picking = Some(String::new());
+            }
+            if ui
+                .button("+ Instalar")
+                .on_hover_text("Un VST3, VST o CLAP que descargaste, o su instalador")
+                .clicked()
+            {
+                action = Some(Action::Install);
             }
             if ui
                 .checkbox(&mut self.settings.record_plugins, "Grabar mientras uso")
@@ -864,6 +877,35 @@ impl HoneydewApp {
         }
         let whose = at.request.map_or(Whose::Menu, |r| Whose::Friend(r.id));
         self.capture(index, whose);
+    }
+
+    /// "+ Instalar": copies the picked plugin to the user's plugin folder and looks for it; an installer opens with the
+    /// system's.
+    fn install_plugin(&mut self) {
+        let dialog = rfd::FileDialog::new().set_title("Elige el plugin");
+        // A bundle is a folder to a Mac that does not know its format yet.
+        #[cfg(target_os = "macos")]
+        let picked = dialog.pick_file_or_folder();
+        #[cfg(not(target_os = "macos"))]
+        let picked = dialog.pick_file();
+        let Some(path) = picked else { return };
+        #[cfg(target_os = "macos")]
+        if (path.extension())
+            .is_some_and(|e| e.eq_ignore_ascii_case("pkg") || e.eq_ignore_ascii_case("dmg"))
+        {
+            self.cloud.status = match std::process::Command::new("open").arg(&path).spawn() {
+                Ok(_) => "Sigue el instalador y al terminar toca Actualizar".into(),
+                Err(err) => err.to_string(),
+            };
+            return;
+        }
+        self.cloud.status = match plugins::scan::install(&path, &plugins::scan::home) {
+            Ok(names) => {
+                plugins::rescan_folders(&self.settings.plugin_folders, false);
+                format!("Instalado: {}", names.join(", "))
+            }
+            Err(err) => err,
+        };
     }
 
     /// A new song holding a picked beat on a new audio track at bar 1, saved to the cloud by the autosave.

@@ -250,6 +250,11 @@ test("a recorded plugin is shared, listed for the editor, and answers a friend's
   };
   await make();
   await make();
+  const font = noise(90, 3);
+  await ok(await ana("PUT", `blobs/${sha(font)}`, font));
+  const { plugin } = await ok(await ana("POST", "plugins", { name: "Keys", source: "Instalado", files: [{ path: "Keys.sf2", hash: sha(font) }] }));
+  assert.equal((await ok(await ana("GET", "sounds/all"))).plugins.find((p) => p.id === plugin.id).main, "Keys.sf2");
+  await ok(await ana("DELETE", `sound-folders/${plugin.id}`));
   const library = await ok(await ana("GET", "plugins"));
   assert.deepEqual(library.plugins.map((p) => [p.folder, p.source, p.percent]), [["Pad", "Serum", 97], ["Pad (2)", "Serum", 97]]);
   const all = await ok(await ana("GET", "sounds/all"));
@@ -306,4 +311,24 @@ test("a note becomes an instrument in tune, looped when it holds", () => {
   const hiss = Float32Array.from({ length: 44100 }, () => ((seed = (seed * 16807) % 2147483647) / 2147483647) - 0.5);
   assert.throws(() => lib.noteInstrument("x", [hiss], 44100), /nota clara/);
   assert.throws(() => lib.noteInstrument("x", [new Float32Array(1000)], 44100), /silencio/);
+});
+
+test("a .zip with an SFZ installs: its includes read in, its samples in one folder", async () => {
+  const lib = new Function(`${readFileSync(new URL("./site/yc-lib.js", import.meta.url), "utf8")}; return ycLib;`)();
+  const text = new TextEncoder();
+  const zip = lib.writeZip([
+    { path: "Pack/Presets/Soft Keys.sfz", bytes: text.encode('#define $DIR ../Samples\n<control> default_path=$DIR/\n#include "map/keys.inc"\n<region> sample=*sine key=1') },
+    { path: "Pack/Presets/map/keys.inc", bytes: text.encode("// comment\r\n<region> sample=Soft C4.WAV key=60 <region> key=62 sample=soft c4.wav\r\n") },
+    { path: "Pack/Samples/Soft C4.wav", bytes: noise(40, 1) },
+    { path: "Pack/Samples/unused.wav", bytes: noise(40, 2) },
+  ]);
+  const [found, ...more] = await lib.instruments(new File([zip], "Pack.zip"));
+  assert.deepEqual([found.name, more.length], ["Soft Keys", 0]);
+  const files = await found.files("Teclas");
+  assert.deepEqual(files.map((f) => f.path), ["Teclas.sfz", "Teclas/1.wav"]);
+  const sfz = new TextDecoder().decode(files[0].bytes);
+  assert.match(sfz, /<region> sample=Teclas\/1\.wav key=60 <region> key=62 sample=Teclas\/1\.wav/);
+  assert.match(sfz, /sample=\*sine key=1/);
+  assert.doesNotMatch(sfz, /default_path|include/);
+  await assert.rejects(lib.instruments(new File([zip], "Serum.vst3")), /Mac/);
 });
