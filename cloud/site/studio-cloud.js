@@ -244,24 +244,43 @@
     };
   }
   let checking = false;
+  let stuck = false; // the last taps did not start the audio
   const later = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const runs = async (ctx) => {
     const before = ctx.currentTime;
-    await later(400);
-    return ctx.state === "closed" || ctx.currentTime !== before;
+    // A phone can take a second to start its audio.
+    for (let i = 0; i < 5; i++) {
+      await later(300);
+      if (ctx.state === "closed" || ctx.currentTime !== before) return true;
+    }
+    return false;
   };
   async function wakeAudio() {
     const all = live();
+    // A call, or another app, holds the phone's audio: a session that mixes with it may still sound. Not while the
+    // microphone is open, which needs its own (web_input.js), and only here, inside the tap.
+    if (stuck && navigator.audioSession && navigator.audioSession.type !== "play-and-record") {
+      try {
+        navigator.audioSession.type = "ambient";
+      } catch {}
+    }
     all.forEach(wake);
     if (checking || !all.length) return;
     checking = true;
     try {
       for (const ctx of all) {
-        if (await runs(ctx)) continue;
+        if (await runs(ctx)) {
+          if (stuck) setStatus("Audio listo ✓");
+          stuck = false;
+          continue;
+        }
         // "running" with its clock still: only a suspend and resume restarts it.
         if (ctx.state === "running") await Promise.race([ctx.suspend().catch(() => {}), later(500)]);
-        wake(ctx);
-        if (!(await runs(ctx)) && !document.hidden) setStatus(`Audio detenido (${ctx.state}): toca otra vez`, true);
+        // Whatever its state says: a suspend still under way would land after a resume left out.
+        ctx.resume().catch(() => {});
+        if ((await runs(ctx)) || document.hidden) continue;
+        setStatus(stuck ? "Sin audio: cuelga la llamada y recarga" : "Sin audio: toca otra vez", true);
+        stuck = true;
       }
     } finally {
       checking = false;
