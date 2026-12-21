@@ -132,3 +132,23 @@ CREATE TABLE IF NOT EXISTS drive_import_items (
   PRIMARY KEY (import_id, idx)
 );
 CREATE INDEX IF NOT EXISTS drive_import_items_next ON drive_import_items(import_id, status, lease, idx);
+
+-- A user's own Google Drive as the store of their sounds (functions/_google.js). Tokens are kept encrypted.
+CREATE TABLE IF NOT EXISTS google_accounts (
+  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  refresh_token TEXT NOT NULL,
+  access_token TEXT NOT NULL,
+  expires INTEGER NOT NULL,
+  folder_id TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'on', -- on, off (kept to read, new sounds go to D1), full, lost (to connect again)
+  created INTEGER NOT NULL
+);
+-- The parts of a blob kept in a Drive; any other part is in blob_chunks.
+CREATE TABLE IF NOT EXISTS drive_chunks (
+  hash TEXT NOT NULL REFERENCES blobs(hash) ON DELETE CASCADE,
+  idx INTEGER NOT NULL,
+  size INTEGER NOT NULL,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  file_id TEXT NOT NULL,
+  PRIMARY KEY (hash, idx)
+);

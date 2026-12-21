@@ -39,5 +39,6 @@ awk -v lib=cloud/site/yc-lib.js '
     /<!-- yc-lib -->/ { print "<script>"; while ((getline line < lib) > 0) print line; print "</script>"; next }
     { print }' cloud/site/index.html >"$site/index.html"
 grep -q 'const ycLib' "$site/index.html"
+cp cloud/site/privacidad.html cloud/site/terminos.html "$site/"
 cp -r cloud/functions "$site/functions"
 touch "$site/.nojekyll"

@@ -51,6 +51,8 @@
   .btn { background: var(--accent); color: #fff; border: 0; border-radius: 10px; padding: 12px 16px; font-weight: 700; width: 100%; margin-top: 8px; }
   .btn.ghost { background: var(--line); color: var(--text); }
   .note { color: var(--dim); font-size: 13px; }
+  .legal { text-align: center; font-size: 13px; color: var(--dim); }
+  .legal a { color: inherit; }
   .err { color: #ff8a8a; font-size: 14px; min-height: 1.2em; }
   .login { max-width: 380px; margin: 0 auto; padding: 60px 22px; }
   .login h1 { font-size: 34px; margin-bottom: 4px; }
@@ -106,6 +108,7 @@
     <button class="btn" id="login-go">Entrar</button>
   </form>
   <button class="switch" id="login-switch">¿No tienes cuenta? Crear una</button>
+  <p class="legal"><a href="privacidad.html">Privacidad</a> · <a href="terminos.html">Términos</a></p>
 </section>
 
 <main id="app" class="hidden">
@@ -292,7 +295,7 @@
       card.querySelector("i").style.width = `${pct}%`;
       card.querySelector(".row b").textContent = `${pct}%`;
       card.querySelector(".row span").textContent =
-        now.state === "full" ? "La nube está llena. Borra algo y toca Seguir." : `${now.done} de ${now.total} sonidos · ${BACKGROUND_IMPORTS ? "puedes salirte" : "si sales, sigue al volver"}`;
+        now.state === "full" ? "La nube está llena. Conecta tu Google Drive (toca tu usuario) y toca Seguir." : `${now.done} de ${now.total} sonidos · ${BACKGROUND_IMPORTS ? "puedes salirte" : "si sales, sigue al volver"}`;
       button.textContent = now.state === "full" ? "Seguir" : "Detener";
     };
     importing.set(job.id, update);
@@ -1315,6 +1318,7 @@
   });
   $("me").addEventListener("click", () =>
     sheet(`@${state.user.username}`, (box, close) => {
+      item(box, "Google Drive", () => { close(); driveSheet(); });
       item(box, "Cerrar sesión", async () => {
         await api("logout", { method: "POST" });
         location.href = "./";
@@ -1324,11 +1328,100 @@
   );
   addEventListener("pageshow", (e) => e.persisted && state.user && load());
 
+  // ---- The user's own Drive as the store of their sounds ----
+  const gigas = (n) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.round(n / 1e6)} MB`);
+  async function driveSheet() {
+    let at;
+    try {
+      at = await api("google");
+    } catch (err) {
+      return toast(err.message);
+    }
+    const connected = at.state && at.state !== "lost";
+    sheet("Tu Google Drive", (box, close) => {
+      const body = document.createElement("div");
+      body.className = "body";
+      const p = document.createElement("p");
+      const room = at.room && (at.room.limit ? `Te quedan ${gigas(Math.max(0, at.room.limit - at.room.used))} libres.` : "Tienes espacio sin límite.");
+      p.textContent = !at.available
+        ? "Google Drive todavía no está configurado en YC Studio."
+        : at.state === "lost"
+          ? "Se perdió la conexión con tu Drive. Conéctalo otra vez para seguir escuchando los sonidos que guardaste ahí."
+          : at.state === "full"
+            ? `Tu Drive está lleno: los sonidos nuevos se guardan en la nube de YC Studio. ${room || ""}`
+            : at.state === "off"
+              ? "Los sonidos nuevos se guardan en la nube de YC Studio. Los que ya están en tu Drive siguen ahí."
+              : at.state === "on"
+                ? `Tus sonidos nuevos se guardan en tu Drive. ${room || ""}`
+                : "Guarda tus sonidos en tu propio Drive y usa tu espacio. YC Studio solo ve los archivos que crea ahí, nada más.";
+      body.append(p);
+      box.append(body);
+      if (at.available && !connected) item(box, at.state ? "Volver a conectar" : "Conectar mi Drive", () => (location.href = "api/google/connect"));
+      if (at.state === "on" && at.left.parts) item(box, `Mover mis sonidos al Drive (${gigas(at.left.bytes)})`, () => { close(); moveToDrive(at.left.bytes); });
+      if (connected) {
+        const on = at.state === "on";
+        item(box, on ? "Dejar de guardar en Drive" : "Guardar en Drive otra vez", async () => {
+          close();
+          try {
+            await api("google", { method: "PATCH", json: { on: !on } });
+            toast(on ? "Los sonidos nuevos irán a la nube de YC Studio" : "Los sonidos nuevos irán a tu Drive ✓");
+          } catch (err) {
+            toast(err.message);
+          }
+        });
+      }
+      item(box, "Cerrar", close);
+    });
+  }
+
+  // The server moves them a part at a time while this page asks for it; stopping leaves the rest where it is.
+  function moveToDrive(total) {
+    let stopped = false;
+    sheet("Moviendo tus sonidos al Drive", (box, close) => {
+      box.insertAdjacentHTML("beforeend", '<div class="progress"><div class="bar"><i></i></div><div class="row"><span></span><b></b></div></div>');
+      item(box, "Detener", () => { stopped = true; close(); });
+      let moved = 0;
+      (async () => {
+        for (let misses = 0; !stopped; ) {
+          try {
+            const next = await api("google/move", { method: "POST" });
+            misses = 0;
+            if (next.done) {
+              close();
+              return toast("Tus sonidos están en tu Drive ✓", 5000);
+            }
+            moved += next.moved;
+            const pct = Math.min(100, Math.floor((100 * moved) / (total || 1)));
+            box.querySelector("i").style.width = `${pct}%`;
+            box.querySelector(".row b").textContent = `${pct}%`;
+            box.querySelector(".row span").textContent = `${gigas(moved)} de ${gigas(total)} · no cierres la página`;
+          } catch (err) {
+            if (++misses > 4 || err.message.startsWith("Conecta")) {
+              close();
+              return toast(err.message, 6000);
+            }
+            await new Promise((r) => setTimeout(r, 1500 * 2 ** misses));
+          }
+        }
+      })();
+    });
+  }
+
+  // Back from Google's page.
+  const driveAnswer = new URLSearchParams(location.search).get("drive");
+  if (driveAnswer) history.replaceState(null, "", "./");
+  function driveAnswered() {
+    if (driveAnswer === "ok") driveSheet();
+    else if (driveAnswer === "scope") toast("Faltó marcar el permiso de Drive. Inténtalo otra vez y marca la casilla.", 7000);
+    else if (driveAnswer) toast("No se conectó tu Drive. Inténtalo otra vez.", 6000);
+  }
+
   api("me")
     .then(({ user }) => {
       if (!user) return showLogin();
       state.user = user;
       start();
+      driveAnswered();
     })
     .catch(() => showLogin());
 })();

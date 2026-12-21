@@ -1,0 +1,238 @@
+// The API's sounds in a user's Google Drive, against an SQLite database and a stand-in for Google.
+// `node --test cloud/test.mjs` (Node 22.5 or later).
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { beforeEach, test } from "node:test";
+import { pathToFileURL } from "node:url";
+
+const here = new URL(".", import.meta.url).pathname;
+// The functions are .js modules for Pages; Node reads them so only under a package that says it.
+const dir = mkdtempSync(join(tmpdir(), "yc-api-"));
+mkdirSync(join(dir, "api"));
+writeFileSync(join(dir, "package.json"), '{"type":"module"}');
+copyFileSync(join(here, "functions/_google.js"), join(dir, "_google.js"));
+copyFileSync(join(here, "functions/api/[[path]].js"), join(dir, "api/path.js"));
+const { onRequest } = await import(pathToFileURL(join(dir, "api/path.js")));
+
+const sha = (b) => createHash("sha256").update(b).digest("hex");
+
+function d1() {
+  const db = new DatabaseSync(":memory:");
+  db.exec("PRAGMA foreign_keys = ON");
+  db.exec(readFileSync(join(here, "schema.sql"), "utf8"));
+  const statement = (sql, args = []) => {
+    const run = () => {
+      const s = db.prepare(sql);
+      const results = s.columns().length ? s.all(...args) : (s.run(...args), []);
+      return { results, meta: {} };
+    };
+    return { bind: (...a) => statement(sql, a), all: async () => run(), run: async () => run(), first: async () => run().results[0] ?? null, now: run };
+  };
+  return {
+    db,
+    prepare: statement,
+    batch: async (list) => {
+      db.exec("BEGIN");
+      try {
+        const out = list.map((s) => s.now());
+        db.exec("COMMIT");
+        return out;
+      } catch (err) {
+        db.exec("ROLLBACK");
+        throw err;
+      }
+    },
+  };
+}
+
+let env, google;
+beforeEach(() => {
+  env = { DB: d1(), GOOGLE_CLIENT_ID: "id", GOOGLE_CLIENT_SECRET: "secret" };
+  google = { files: new Map(), folders: 0, refresh: 0, down: false, revoked: false, corrupt: false };
+});
+
+globalThis.fetch = async (input, init = {}) => {
+  const url = new URL(input);
+  const answer = (body, status = 200) => new Response(JSON.stringify(body), { status });
+  if (url.host === "oauth2.googleapis.com") {
+    if (init.body.get("grant_type") === "refresh_token") {
+      google.refresh++;
+      if (google.revoked) return answer({ error: "invalid_grant" }, 400);
+    }
+    return answer({ access_token: "a", refresh_token: "r", expires_in: 3600, scope: google.scope ?? "https://www.googleapis.com/auth/drive.file" });
+  }
+  if (url.host === "drive.usercontent.google.com") {
+    const [from, to] = /(\d+)-(\d+)/.exec(init.headers.range).slice(1).map(Number);
+    const part = SHARED.subarray(from, to + 1);
+    return new Response(part, { status: 206, headers: { "content-disposition": "attachment", "content-range": `bytes ${from}-${from + part.length - 1}/${SHARED.length}` } });
+  }
+  assert.equal(url.host, "www.googleapis.com");
+  assert.equal(init.headers.authorization, "Bearer a");
+  if (google.down) return answer({ error: "down" }, 500);
+  if (url.pathname.startsWith("/upload/")) {
+    const raw = Buffer.from(await init.body.arrayBuffer());
+    const boundary = /boundary=(.*)/.exec(init.headers["content-type"])[1];
+    const start = raw.indexOf("\r\n\r\n", raw.indexOf("octet-stream\r\n\r\n", raw.indexOf(`--${boundary}`, 5))) + 4;
+    const bytes = raw.subarray(start, raw.lastIndexOf(`\r\n--${boundary}--`));
+    const id = `file${google.files.size}`;
+    google.files.set(id, bytes);
+    return answer({ id, sha256Checksum: google.corrupt ? "0" : sha(bytes) });
+  }
+  if (url.pathname.endsWith("/about")) return answer({ storageQuota: { usage: "5", limit: "15" } });
+  if (url.searchParams.get("alt") === "media") {
+    const bytes = google.files.get(url.pathname.split("/").pop());
+    return bytes ? new Response(bytes) : answer({}, 404);
+  }
+  if (init.method === "POST") return answer({ id: `folder${++google.folders}` });
+  return answer({ files: google.folders ? [{ id: "folder1" }] : [] });
+};
+
+function client() {
+  let cookie = "";
+  return async (method, path, body, headers = {}) => {
+    const raw = body instanceof Uint8Array;
+    const url = `https://yc.test/api/${path}`;
+    const request = new Request(url, { method, headers: { cookie, ...headers }, body: raw ? body : body && JSON.stringify(body) });
+    const res = await onRequest({ request, env, params: { path: new URL(url).pathname.split("/").slice(2) } });
+    if (res.headers.get("set-cookie")) cookie = res.headers.get("set-cookie").split(";")[0];
+    return res;
+  };
+}
+const ok = async (res) => {
+  assert.ok(res.status < 400, `${res.status} ${await res.clone().text()}`);
+  return res.json();
+};
+async function signUp(username) {
+  const call = client();
+  await ok(await call("POST", "signup", { username, password: "12345678" }));
+  return call;
+}
+async function connect(call) {
+  const to = new URL((await call("GET", "google/connect")).headers.get("location"));
+  const back = await call("GET", `google/callback?code=c&state=${to.searchParams.get("state")}`);
+  return new URL(back.headers.get("location")).search;
+}
+const noise = (n, seed) => Uint8Array.from({ length: n }, (_, i) => (i * 31 + seed + (i >> 8)) & 255);
+
+const SHARED = noise(1_200_000, 8); // what a shared Drive link holds
+
+async function upload(call, bytes, name = "kick.wav") {
+  const hash = sha(bytes);
+  if (bytes.length <= 1e6) await ok(await call("PUT", `blobs/${hash}`, bytes));
+  else {
+    const parts = Math.ceil(bytes.length / 1e6);
+    for (let i = 0; i < parts; i++) {
+      const part = bytes.subarray(i * 1e6, (i + 1) * 1e6);
+      await ok(await call("PUT", `blobs/${hash}/${i}`, part, { "x-part-sha256": sha(part) }));
+    }
+    await ok(await call("POST", `blobs/${hash}/done`, { size: bytes.length, parts }));
+  }
+  await ok(await call("POST", "sounds", { name, hash }));
+  return hash;
+}
+const count = (table) => env.DB.db.prepare(`SELECT count(*) n FROM ${table}`).get().n;
+const download = async (call, hash) => {
+  const res = await call("GET", `blobs/${hash}`);
+  return res.ok ? sha(new Uint8Array(await res.arrayBuffer())) : res.status;
+};
+
+test("new sounds go to the Drive and come back, for a friend too", async () => {
+  const call = await signUp("ana");
+  assert.equal(await connect(call), "?drive=ok");
+  const small = await upload(call, noise(1000, 1));
+  const big = await upload(call, noise(2_300_000, 2));
+  assert.deepEqual([count("blob_chunks"), count("drive_chunks"), google.files.size], [0, 4, 4]);
+  const friend = await signUp("beto");
+  assert.equal(await download(friend, small), small);
+  assert.equal(await download(friend, big), big);
+  const part = await friend("GET", `blobs/${big}/2`);
+  assert.equal((await part.arrayBuffer()).byteLength, 300_000);
+  const at = await ok(await call("GET", "google"));
+  assert.deepEqual([at.state, at.room], ["on", { used: 5, limit: 15 }]);
+});
+
+test("tokens are not in the database as they are, and an answer to another session is refused", async () => {
+  const call = await signUp("ana");
+  const other = await signUp("beto");
+  const to = new URL((await other("GET", "google/connect")).headers.get("location"));
+  const res = await call("GET", `google/callback?code=c&state=${to.searchParams.get("state")}`);
+  assert.match(res.headers.get("location"), /drive=no$/);
+  google.scope = "openid";
+  assert.equal(await connect(call), "?drive=scope");
+  assert.equal(count("google_accounts"), 0);
+  google.scope = undefined;
+  await connect(call);
+  const row = env.DB.db.prepare("SELECT * FROM google_accounts").get();
+  assert.ok(row.refresh_token.length > 20 && row.access_token.length > 20);
+});
+
+test("sounds move from the database, and only once Google holds them", async () => {
+  const call = await signUp("ana");
+  const big = await upload(call, noise(1_500_000, 3));
+  const other = await signUp("beto");
+  const theirs = await upload(other, noise(500, 9));
+  assert.equal((await call("POST", "google/move")).status, 409);
+  await connect(call);
+  google.corrupt = true;
+  assert.equal((await call("POST", "google/move")).status, 503);
+  assert.equal(count("blob_chunks"), 3);
+  google.corrupt = false;
+  for (let i = 0; i < 2; i++) assert.equal((await ok(await call("POST", "google/move"))).done, false);
+  assert.equal((await ok(await call("POST", "google/move"))).done, true);
+  assert.deepEqual([count("blob_chunks"), count("drive_chunks")], [1, 2], "another user's stay");
+  assert.equal(await download(call, big), big);
+  assert.equal(await download(call, theirs), theirs);
+});
+
+test("without Google a sound still saves; a lost connection says so and comes back", async () => {
+  const call = await signUp("ana");
+  await connect(call);
+  const kept = await upload(call, noise(100, 4));
+  google.down = true;
+  const fallback = await upload(call, noise(100, 5));
+  assert.equal(count("blob_chunks"), 1);
+  assert.equal(await download(call, fallback), fallback);
+  assert.equal(await download(call, kept), 503);
+  google.down = false;
+  env.DB.db.exec("UPDATE google_accounts SET expires = 0");
+  google.revoked = true;
+  assert.equal(await download(call, kept), 404);
+  assert.equal((await ok(await call("GET", "google"))).state, "lost");
+  google.revoked = false;
+  await connect(call);
+  assert.equal(await download(call, kept), kept);
+  assert.equal(google.folders, 1, "the same folder again");
+  await ok(await call("PATCH", "google", { on: false }));
+  await upload(call, noise(100, 6));
+  assert.equal(count("blob_chunks"), 2);
+});
+
+test("without the secrets nothing changes", async () => {
+  delete env.GOOGLE_CLIENT_SECRET;
+  const call = await signUp("ana");
+  assert.deepEqual(await ok(await call("GET", "google")), { available: false });
+  const hash = await upload(call, noise(100, 7));
+  assert.equal(await download(call, hash), hash);
+});
+
+test("a shared folder's sounds are copied into the user's Drive, past a full database", async () => {
+  const call = await signUp("ana");
+  await connect(call);
+  const { prepare } = env.DB;
+  env.DB.prepare = (sql) => {
+    const made = prepare(sql);
+    if (!sql.includes("SET lease = ?1")) return made;
+    return { bind: (...a) => ({ all: async () => ({ ...(await made.bind(...a).all()), meta: { size_after: 499_000_000 } }) }) };
+  };
+  const made = await ok(await call("POST", "drive-imports", { name: "Kit", files: [{ id: "abcdefghijkl", name: "loop.wav", dir: "" }] }));
+  for (let i = 0; i < 2; i++) await ok(await call("POST", `drive-imports/${made.import.id}/step`));
+  const { sounds } = await ok(await call("GET", "sounds/all"));
+  assert.deepEqual([count("blob_chunks"), count("drive_chunks"), count("sounds")], [0, 2, 1]);
+  assert.ok(sounds);
+  const { hash } = env.DB.db.prepare("SELECT hash FROM sounds").get();
+  assert.equal(await download(call, hash), sha(SHARED));
+});

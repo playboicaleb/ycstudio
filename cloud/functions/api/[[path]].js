@@ -2,6 +2,8 @@
 // a session is an HttpOnly cookie. Everything is private to its owner; `shares` opens one song or one folder (with
 // everything inside it) to one other user, to read or to edit.
 
+import * as google from "../_google.js";
+
 const SESSION_DAYS = 60;
 const CHUNK = 1_000_000; // bytes per song_chunks row, under D1's 2 MB per row
 const MAX_SONG = 64 * 1024 * 1024;
@@ -65,7 +67,15 @@ async function route(request, env, path, user) {
   if (head === "me" && method === "GET") return json({ user: user && { id: user.id, username: user.username } });
   // The background Worker goes on with an import by its token, without a session.
   if (head === "drive-imports" && id && sub === "step" && method === "POST") return driveStep(request, env, user, id);
+  // Google sends the browser back here, which needs a page and not an error's JSON.
+  if (head === "google" && id === "callback" && method === "GET") return googleCallback(request, env, user);
   if (!user) fail(401, "Inicia sesión");
+  if (head === "google") {
+    if (!id && method === "GET") return googleStatus(env, user);
+    if (!id && method === "PATCH") return switchGoogle(request, env, user);
+    if (id === "connect" && method === "GET") return googleConnect(request, env);
+    if (id === "move" && method === "POST") return moveToDrive(env, user);
+  }
   if (head === "drive-imports") {
     if (!id && method === "GET") return driveImports(env, user);
     if (!id && method === "POST") return createDriveImport(request, env, user);
@@ -96,11 +106,11 @@ async function route(request, env, path, user) {
   if (head === "blobs") {
     if (id === "missing" && method === "POST") return missingBlobs(request, env);
     if (id && !sub && method === "GET") return getBlob(env, id);
-    if (id && !sub && method === "PUT") return putBlob(request, env, id);
+    if (id && !sub && method === "PUT") return putBlob(request, env, user, id);
     if (id && sub === "info" && method === "GET") return blobInfo(env, id);
     if (id && sub === "done" && method === "POST") return finishBlob(request, env, id);
     if (id && /^\d+$/.test(sub ?? "") && method === "GET") return getBlobPart(env, id, Number(sub));
-    if (id && /^\d+$/.test(sub ?? "") && method === "PUT") return putBlobPart(request, env, id, Number(sub));
+    if (id && /^\d+$/.test(sub ?? "") && method === "PUT") return putBlobPart(request, env, user, id, Number(sub));
   }
   if (head === "songs" && id && sub === "sounds" && method === "PUT") return putSongSounds(request, env, user, id);
   if (head === "sounds") {
@@ -753,7 +763,8 @@ async function driveStep(request, env, user, id) {
   // All taken by other steps, or waiting to be tried again.
   if (!item) return reply({ wait: true });
   const mine = [id, item.idx];
-  if (claimed.meta?.size_after > STORE_LIMIT) {
+  const drive = await storesInDrive(env, job.owner_id);
+  if (!drive && claimed.meta?.size_after > STORE_LIMIT) {
     await env.DB.batch([
       env.DB.prepare("UPDATE drive_imports SET state = 'full' WHERE id = ?").bind(id),
       env.DB.prepare("UPDATE drive_import_items SET lease = 0 WHERE import_id = ? AND idx = ?").bind(...mine),
@@ -814,17 +825,19 @@ async function driveStep(request, env, user, id) {
   const have = await env.DB.prepare("SELECT ready FROM blobs WHERE hash = ?").bind(hash).first();
   const last = have?.ready || item.part === parts - 1;
   const statements = [];
-  if (!have?.ready)
-    statements.push(
-      env.DB.prepare("INSERT OR IGNORE INTO blobs (hash, size, created, ready) VALUES (?, ?, ?, 0)").bind(hash, size, t),
-      env.DB.prepare("INSERT OR REPLACE INTO blob_chunks (hash, idx, data) VALUES (?, ?, ?)").bind(hash, item.part, bytes),
-    );
+  if (!have?.ready) {
+    // Never into the database past its limit: with the Drive away for a while, the part is tried again.
+    const full = claimed.meta?.size_after > STORE_LIMIT;
+    const stored = await storePart(env, drive, hash, item.part, bytes, !full);
+    if (!stored) return again();
+    statements.push(env.DB.prepare("INSERT OR IGNORE INTO blobs (hash, size, created, ready) VALUES (?, ?, ?, 0)").bind(hash, size, t), stored);
+  }
   if (!last)
     statements.push(env.DB.prepare("UPDATE drive_import_items SET part = ?, tries = 0, lease = 0 WHERE import_id = ? AND idx = ? AND status = 0").bind(item.part + 1, ...mine));
   else {
     if (!have?.ready) {
       // Every part must be of this version: a file changed on Drive half way starts again.
-      const others = await env.DB.prepare("SELECT count(*) n FROM blob_chunks WHERE hash = ? AND idx < ?").bind(hash, parts - 1).first();
+      const others = await env.DB.prepare(`SELECT count(*) n FROM (${PARTS}) WHERE idx < ?2`).bind(hash, parts - 1).first();
       if (others.n !== parts - 1) {
         await env.DB.prepare("UPDATE drive_import_items SET part = 0 WHERE import_id = ? AND idx = ?").bind(...mine).run();
         return again();
@@ -845,11 +858,82 @@ async function driveStep(request, env, user, id) {
   return reply();
 }
 
+// ---- The user's own Drive ----
+
+async function googleStatus(env, user) {
+  if (!google.configured(env)) return json({ available: false });
+  const row = await google.account(env, user.id);
+  const left = await env.DB.prepare(`SELECT count(*) AS parts, coalesce(sum(length(data)), 0) AS bytes FROM blob_chunks WHERE ${MINE}`).bind(user.id).first();
+  const room = row && row.state !== "lost" ? await google.room(env, row) : null;
+  return json({ available: true, state: row?.state ?? null, room, left });
+}
+
+async function googleConnect(request, env) {
+  if (!google.configured(env)) fail(503, "Google Drive todavía no está configurado");
+  return Response.redirect(await google.connectUrl(env, request, sessionToken(request)), 302);
+}
+
+async function googleCallback(request, env, user) {
+  const how = !user || !google.configured(env) ? "no" : await google.connect(env, request, sessionToken(request), user).catch((err) => (console.error(err), "error"));
+  return Response.redirect(`${new URL(request.url).origin}/?drive=${how}`, 302);
+}
+
+// Whether new sounds go to the Drive. The connection stays either way: the sounds already there are read through it.
+async function switchGoogle(request, env, user) {
+  const { on } = await body(request);
+  await env.DB.prepare("UPDATE google_accounts SET state = ? WHERE user_id = ? AND state != 'lost'").bind(on ? "on" : "off", user.id).run();
+  return googleStatus(env, user);
+}
+
+// The parts in the database of finished sounds that the user ?1 owns, in their library or in a song.
+const MINE = `hash IN (SELECT hash FROM blobs WHERE ready = 1) AND hash IN
+  (SELECT hash FROM sounds WHERE owner_id = ?1 UNION SELECT hash FROM song_sounds WHERE song_id IN (SELECT id FROM songs WHERE owner_id = ?1))`;
+
+// Moves one part of the user's sounds from the database to their Drive, which the page asks for until none is left. It
+// goes from the database only once Google holds the same bytes.
+async function moveToDrive(env, user) {
+  const drive = await storesInDrive(env, user.id);
+  if (!drive) fail(409, "Conecta tu Google Drive primero");
+  const part = await env.DB.prepare(`SELECT hash, idx, data FROM blob_chunks WHERE ${MINE} LIMIT 1`).bind(user.id).first();
+  if (!part) return json({ done: true });
+  const stored = await storePart(env, drive, part.hash, part.idx, new Uint8Array(part.data), false);
+  if (!stored) fail(503, "Google Drive no aceptó un sonido. Inténtalo en un momento.");
+  await env.DB.batch([stored, env.DB.prepare("DELETE FROM blob_chunks WHERE hash = ? AND idx = ?").bind(part.hash, part.idx)]);
+  return json({ done: false, moved: part.data.byteLength ?? part.data.length });
+}
+
 // ---- Sound files (blobs) ----
 // Named by their SHA-256: a client that holds a hash is one that was given the file (a song or a sound it may read).
 
 const HASH = /^[0-9a-f]{64}$/;
 const MAX_BLOB = 64 * 1024 * 1024;
+// The parts of the blob ?1, wherever each one is kept.
+const PARTS = "SELECT idx, length(data) AS size FROM blob_chunks WHERE hash = ?1 UNION SELECT idx, size FROM drive_chunks WHERE hash = ?1";
+
+// Where new sounds of the user go: their Drive's account, or null for the database.
+async function storesInDrive(env, userId) {
+  const row = await google.account(env, userId);
+  return row?.state === "on" ? row : null;
+}
+
+// The statement that keeps part `idx` of a blob: in the Drive `drive`, whose file is made here, else (or when Google
+// refuses it) in the database. Null when it may not go to the database (`orDatabase` false).
+async function storePart(env, drive, hash, idx, bytes, orDatabase = true) {
+  const file = drive && (await google.putPart(env, drive, hash, idx, bytes).catch(() => null));
+  if (file) return env.DB.prepare("INSERT OR REPLACE INTO drive_chunks (hash, idx, size, user_id, file_id) VALUES (?, ?, ?, ?, ?)").bind(hash, idx, bytes.length, drive.user_id, file);
+  return orDatabase ? env.DB.prepare("INSERT OR REPLACE INTO blob_chunks (hash, idx, data) VALUES (?, ?, ?)").bind(hash, idx, bytes) : null;
+}
+
+// Part `idx` of a blob, as a response's body.
+async function readPart(env, hash, idx) {
+  const kept = await env.DB.prepare("SELECT data FROM blob_chunks WHERE hash = ? AND idx = ?").bind(hash, idx).first();
+  if (kept) return new Uint8Array(kept.data);
+  const part = await env.DB.prepare("SELECT user_id, file_id FROM drive_chunks WHERE hash = ? AND idx = ?").bind(hash, idx).first();
+  if (!part) fail(404, "No existe");
+  const res = await google.getPart(env, part).catch(() => fail(503, "Google Drive está ocupado. Inténtalo en unos segundos."));
+  if (!res) fail(404, "Este sonido está en un Google Drive que ya no está conectado, o fue borrado de ahí");
+  return res.body;
+}
 
 async function missingBlobs(request, env) {
   const { hashes } = await body(request);
@@ -863,7 +947,7 @@ async function missingBlobs(request, env) {
   return json({ missing: [...new Set(hashes)].filter((h) => !have.has(h)) });
 }
 
-async function putBlob(request, env, hash) {
+async function putBlob(request, env, user, hash) {
   if (!HASH.test(hash)) fail(400, "Datos no válidos");
   const bytes = new Uint8Array(await request.arrayBuffer());
   if (bytes.length > MAX_BLOB) fail(413, "El sonido es demasiado grande");
@@ -872,8 +956,9 @@ async function putBlob(request, env, hash) {
   if (await env.DB.prepare("SELECT 1 FROM blobs WHERE hash = ?").bind(hash).first()) return json({ ok: true });
   // One batch, one transaction: the row and all its chunks, or nothing.
   const statements = [env.DB.prepare("INSERT OR IGNORE INTO blobs (hash, size, created) VALUES (?, ?, ?)").bind(hash, bytes.length, now())];
+  const drive = await storesInDrive(env, user.id);
   for (let i = 0, idx = 0; i < bytes.length || idx === 0; i += CHUNK, idx++) {
-    statements.push(env.DB.prepare("INSERT OR REPLACE INTO blob_chunks (hash, idx, data) VALUES (?, ?, ?)").bind(hash, idx, bytes.subarray(i, i + CHUNK)));
+    statements.push(await storePart(env, drive, hash, idx, bytes.subarray(i, i + CHUNK)));
   }
   await env.DB.batch(statements);
   return json({ ok: true }, 201);
@@ -883,7 +968,7 @@ async function putBlob(request, env, hash) {
 // little CPU time per request, and hashing or copying a whole 15 MB file in one request runs out of it.
 // Each part is checked against its own SHA-256. The whole file's hash is the client's word, as with
 // any content-addressed store that is not re-read: a small, trusted group shares this one.
-async function putBlobPart(request, env, hash, idx) {
+async function putBlobPart(request, env, user, hash, idx) {
   if (!HASH.test(hash) || idx > MAX_BLOB / CHUNK) fail(400, "Datos no válidos");
   const bytes = new Uint8Array(await request.arrayBuffer());
   if (!bytes.length || bytes.length > CHUNK) fail(400, "Datos no válidos");
@@ -893,7 +978,7 @@ async function putBlobPart(request, env, hash, idx) {
   if (blob?.ready) return json({ ok: true });
   await env.DB.batch([
     env.DB.prepare("INSERT OR IGNORE INTO blobs (hash, size, created, ready) VALUES (?, 0, ?, 0)").bind(hash, now()),
-    env.DB.prepare("INSERT OR REPLACE INTO blob_chunks (hash, idx, data) VALUES (?, ?, ?)").bind(hash, idx, bytes),
+    await storePart(env, await storesInDrive(env, user.id), hash, idx, bytes),
   ]);
   return json({ ok: true }, 201);
 }
@@ -902,7 +987,7 @@ async function finishBlob(request, env, hash) {
   if (!HASH.test(hash)) fail(400, "Datos no válidos");
   const { size, parts } = await body(request);
   if (!Number.isInteger(size) || !Number.isInteger(parts) || size < 1 || size > MAX_BLOB || parts !== Math.ceil(size / CHUNK)) fail(400, "Datos no válidos");
-  const got = await env.DB.prepare("SELECT count(*) n, sum(length(data)) bytes, max(idx) top FROM blob_chunks WHERE hash = ?").bind(hash).first();
+  const got = await env.DB.prepare(`SELECT count(*) n, sum(size) bytes, max(idx) top FROM (${PARTS})`).bind(hash).first();
   if (got.n !== parts || got.bytes !== size || got.top !== parts - 1) fail(400, "Faltan partes del archivo");
   await env.DB.prepare("UPDATE blobs SET size = ?, ready = 1 WHERE hash = ?").bind(size, hash).run();
   return json({ ok: true });
@@ -924,21 +1009,22 @@ const IMMUTABLE = { "content-type": "application/octet-stream", "cache-control":
 
 async function getBlobPart(env, hash, idx) {
   await readyBlob(env, hash);
-  const part = await env.DB.prepare("SELECT data FROM blob_chunks WHERE hash = ? AND idx = ?").bind(hash, idx).first();
-  if (!part) fail(404, "No existe");
-  return new Response(new Uint8Array(part.data), { headers: IMMUTABLE });
+  return new Response(await readPart(env, hash, idx), { headers: IMMUTABLE });
 }
 
 // The whole file, read one part at a time as the client takes it (for downloads).
 async function getBlob(env, hash) {
   const { size } = await readyBlob(env, hash);
   const parts = Math.max(1, Math.ceil(size / CHUNK));
+  // The first before the answer starts, so that what is not there is an error and not half a file.
+  const first = await readPart(env, hash, 0);
+  if (parts === 1) return new Response(first, { headers: IMMUTABLE });
   let idx = 0;
   const stream = new ReadableStream({
     async pull(controller) {
-      const part = await env.DB.prepare("SELECT data FROM blob_chunks WHERE hash = ? AND idx = ?").bind(hash, idx).first();
-      if (part) controller.enqueue(new Uint8Array(part.data));
-      if (++idx >= parts || !part) controller.close();
+      const part = idx ? await readPart(env, hash, idx) : first;
+      controller.enqueue(new Uint8Array(await new Response(part).arrayBuffer()));
+      if (++idx >= parts) controller.close();
     },
   });
   return new Response(stream, { headers: { ...IMMUTABLE, "content-length": String(size) } });
