@@ -364,12 +364,17 @@
     }),
   );
 
+  // Safari on iPhone and iPad greys out the types it does not know (.flm, .flp): there it offers every file.
+  if (/iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1)) {
+    $("file").removeAttribute("accept");
+  }
   $("file").addEventListener("change", async () => {
     const file = $("file").files[0];
     $("file").value = "";
     if (!file) return;
     let ext = file.name.split(".").pop().toLowerCase();
     if (ext === "midi") ext = "mid";
+    if (!["flm", "flp", "mid", "zip"].includes(ext)) return toast("Elige un archivo .flp, .flm, MIDI o .zip");
     try {
       toast("Subiendo…");
       const { song } = await api("songs", { json: { name: file.name, folder: state.folder, ext } });
