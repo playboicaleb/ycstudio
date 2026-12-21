@@ -18,6 +18,7 @@ pub mod gmsynth;
 pub mod half_time;
 // YC Studio
 pub mod autotune;
+pub mod autotune_fit;
 pub mod input;
 pub mod instrument;
 pub mod lemon;

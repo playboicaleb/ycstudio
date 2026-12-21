@@ -517,6 +517,8 @@ pub enum CardAction {
     ClearTarget,
     /// A DW Sampler's `New from samples…`: the instrument builder ([`builder_item`]).
     NewFromSamples,
+    /// `Imitar autotune`, on a third-party effect: our Autotune is fitted to it, for where it cannot run.
+    Imitate,
 }
 
 /// What a preset picker loads into.
@@ -590,7 +592,8 @@ pub fn apply(rack: &mut Rack, instance_id: i32, action: CardAction) -> Outcome {
         | CardAction::Sidechain
         | CardAction::Modulate
         | CardAction::ClearTarget
-        | CardAction::NewFromSamples => Outcome::Nothing,
+        | CardAction::NewFromSamples
+        | CardAction::Imitate => Outcome::Nothing,
         // The engine reads the key range at build.
         CardAction::SetFullRange => {
             let file = &mut rack.modules[index].file;
@@ -1235,6 +1238,8 @@ pub struct RackActions {
     pub create_send: Option<usize>,
     /// A DW Sampler's `New from samples…`: open the instrument builder for the module with this instance id.
     pub builder: Option<i32>,
+    /// A third-party effect's `Imitar autotune`: fit our Autotune to the module with this instance id.
+    pub imitate: Option<i32>,
     /// Issue #68: a Lemon card's full screen button: show the editor of the module with this instance id full screen.
     pub lemon_full: Option<i32>,
     /// A Honeydew change (#183, #184): a tap on a send row's target name: make the channel with this id current, whose rack the
@@ -2766,6 +2771,12 @@ impl RackPanel {
             if instrument(module.type_id) == Some(SynthKind::DwSampler) {
                 items.extend(builder_item(full_range(module)));
             }
+            if cfg!(plugin_host)
+                && !is_instrument(module.type_id)
+                && crate::song::freeze::third_party(module)
+            {
+                items.push(PopupItem::new(CardAction::Imitate, 1, 5, "Imitar autotune"));
+            }
             let menu_id = ui.id().with(("rack card menu", id));
             let r = popup::show(ctx, menu_id, at, screen, &items, cx);
             if r.close {
@@ -2786,6 +2797,9 @@ impl RackPanel {
             }
             if selected == Some(CardAction::NewFromSamples) {
                 actions.builder = Some(id);
+            }
+            if selected == Some(CardAction::Imitate) {
+                actions.imitate = Some(id);
             }
             let to = match selected {
                 Some(CardAction::Modulate) => Some(self.recent),

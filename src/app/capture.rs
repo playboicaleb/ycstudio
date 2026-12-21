@@ -8,6 +8,7 @@ use std::path::Path;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use eframe::egui;
+use honeydew_audio::autotune::AUTOTUNE;
 use honeydew_audio::multisample::{self, Note, Slots, instrument, likeness};
 use honeydew_audio::sample::{SampleData, decode_with_limit};
 
@@ -26,7 +27,7 @@ use crate::ui::views::SongEdit;
 
 const NOTHING: &str = "Este instrumento no suena, no hay nada que grabar";
 const FAILED: &str = "No se pudo grabar el instrumento";
-const BUSY: &str = "Ya se está grabando otro. Espera a que termine.";
+pub(super) const BUSY: &str = "Ya se está grabando otro. Espera a que termine.";
 
 /// Who a recording is for.
 #[derive(Clone, Debug, PartialEq)]
@@ -56,6 +57,9 @@ pub(super) enum Recording {
     Rendering(Capture, Box<Exporting>),
     /// The render is cut into an instrument on a worker.
     Cutting(Capture, Receiver<Option<Cut>>),
+    /// `Imitar autotune` ([`super::imitate`]).
+    #[cfg(desktop)]
+    Fitting(Box<super::imitate::Fitting>),
 }
 
 /// The instrument cut from the render, and how it plays the notes it is checked by.
@@ -159,6 +163,7 @@ impl HoneydewApp {
         match self.recording.as_ref()? {
             Recording::Rendering(what, job) => Some((&what.name, job.progress().done)),
             Recording::Cutting(what, _) => Some((&what.name, 1.0)),
+            Recording::Fitting(fitting) => Some((&fitting.name, fitting.done())),
         }
     }
 
@@ -177,6 +182,8 @@ impl HoneydewApp {
     pub(super) fn capture_frame(&mut self, ctx: &egui::Context) {
         let cut = match &mut self.recording {
             None => return,
+            #[cfg(desktop)]
+            Some(Recording::Fitting(_)) => return self.fitting_frame(ctx),
             Some(Recording::Rendering(what, job)) => {
                 let done = job.poll(ctx);
                 ctx.request_repaint_after(std::time::Duration::from_millis(100));
@@ -261,9 +268,12 @@ impl HoneydewApp {
         let Some(path) = self.files.take_use_plugin() else {
             return;
         };
-        let Some(channel) = add_player(&mut self.song, &self.files, &path) else {
-            return;
+        let preset = path.extension().is_some_and(|e| e == "flmpst");
+        let added = match preset {
+            true => add_voice(&mut self.song, &self.files, &path),
+            false => add_player(&mut self.song, &self.files, &path),
         };
+        let Some(channel) = added else { return };
         let name = path.file_stem().unwrap_or_default().to_string_lossy();
         self.song.channels[channel].name = name.into_owned();
         self.selected_channel = channel;
@@ -325,6 +335,17 @@ fn add_player(song: &mut Song, files: &ProjectFiles, path: &Path) -> Option<usiz
     let module = song.channels[index].rack.modules.first_mut()?;
     module.file.custom_data = Some(data);
     files.name_module(module, path);
+    Some(index)
+}
+
+/// Adds an Audio Clip channel, for a voice, with the module of the preset at `path` in its rack to `song`.
+fn add_voice(song: &mut Song, files: &ProjectFiles, path: &Path) -> Option<usize> {
+    let bytes = files.read_user_file(path).ok()?;
+    let preset = crate::flm::read_preset(&bytes, Some(AUTOTUNE)).ok()?;
+    let index = song.insert_channel(song.channels.len(), ChannelKind::AudioClip)?;
+    let rack = &mut song.channels[index].rack;
+    rack.add(AUTOTUNE);
+    rack.modules.last_mut()?.load_preset(preset);
     Some(index)
 }
 

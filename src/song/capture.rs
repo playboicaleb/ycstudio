@@ -84,6 +84,19 @@ pub fn sound(channel: &Channel) -> String {
     format!("{:x}", h.finalize())
 }
 
+/// The song that plays channel `source` alone through its rack as far as the module with instance id `module`, before
+/// its strip, and the module's place in the rack: with `through`, that module too. `None` when either is gone.
+#[cfg(desktop)]
+pub fn up_to(song: &Song, source: i32, module: i32, through: bool) -> Option<Song> {
+    let index = index_of(song, source)?;
+    let at = song.channels[index].rack.index_of(module)?;
+    let mut song = song.clone();
+    isolate(&mut song, index, true);
+    let keep = at + usize::from(through);
+    song.channels[index].rack.modules.truncate(keep);
+    Some(song)
+}
+
 /// The song that plays `notes` in turn on the instrument with its effects of the channel with id `source`, alone at the
 /// master's input, before its strip: at the song's tempo, which a plugin's synced effects follow, without its
 /// automation or its note effects. `None` for a channel that is gone or no instrument.

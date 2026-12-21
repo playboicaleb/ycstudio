@@ -1173,8 +1173,8 @@ async function allSounds(env, user) {
 // ---- Plugins: instruments recorded key by key ----
 
 const PLUGIN_FILES = 1000;
-// The file that is the instrument: an SFZ, or a SoundFont someone installed.
-const MAIN = /^[^/]+\.(sfz|sf2)$/i;
+// The file that is the plugin: an SFZ, a SoundFont someone installed, or our Autotune's preset fitted to another one.
+const MAIN = /^[^/]+\.(sfz|sf2|flmpst)$/i;
 
 // The user's own, then what is shared with them.
 async function pluginRows(env, user) {

@@ -310,6 +310,9 @@ pub fn show(
     if let Some(module) = actions.soundfont {
         return Some(Nav::Open(Overlay::SoundFontPicker { channel, module }));
     }
+    if let Some(module) = actions.imitate {
+        app.files.imitate = Some((channel_id, module));
+    }
     if let Some(module) = actions.builder {
         let files = Vec::new();
         return Some(Nav::Open(Overlay::InstrumentBuilder {

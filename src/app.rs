@@ -68,6 +68,8 @@ mod file_drop;
 // YC Studio: the track menu's freeze and instrument recording.
 mod capture;
 mod freeze;
+#[cfg(desktop)]
+mod imitate;
 // The desktop's sound library: its install and the notice at start.
 #[cfg(all(not(target_arch = "wasm32"), not(mobile)))]
 mod sounds;
@@ -2946,6 +2948,8 @@ impl HoneydewApp {
         self.bundle_wait(ctx, tick);
         self.file_drop(ctx, &metrics, tick);
         self.freeze_landed(ctx, tick);
+        #[cfg(desktop)]
+        self.imitate_asked();
         self.capture_frame(ctx);
         self.use_cloud_plugin(tick);
         self.quit(ctx);

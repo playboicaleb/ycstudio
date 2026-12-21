@@ -433,6 +433,8 @@ pub struct ProjectFiles {
     user_copies: MemoryLibrary,
     /// The cloud library's sounds not here yet, whose copy in `user_copies` is empty: whether each is on its way.
     remote: BTreeMap<PathBuf, bool>,
+    /// The effect a card's `Imitar autotune` asks the app to fit our Autotune to: its channel's id and its instance id.
+    pub(crate) imitate: Option<(i32, i32)>,
     /// The recorded instrument the cloud library's page opened the editor to play ([`CLOUD_USE`]).
     use_plugin: Option<PathBuf>,
     /// The export waiting for the [`OVERWRITE_TAG`] question.
@@ -573,6 +575,7 @@ impl ProjectFiles {
             user: Some(PathBuf::new()),
             preset: None,
             preset_dialog: None,
+            imitate: None,
             overwrite: None,
             preset_saving: None,
             preset_card: None,
@@ -773,7 +776,13 @@ impl ProjectFiles {
                 continue;
             }
             match self.write_user_file(&target, Vec::new()) {
-                Ok(()) => drop(self.remote.insert(target, false)),
+                Ok(()) => {
+                    self.remote.insert(target.clone(), false);
+                    // A preset is a few hundred bytes, and its picker reads it at once.
+                    if is_preset(&path) {
+                        self.fetch(&target);
+                    }
+                }
                 Err(err) => eprintln!("{}: {err}", target.display()),
             }
         }
@@ -784,16 +793,25 @@ impl ProjectFiles {
     /// Mac keeps its own in, any other in [`Self::cloud_dir`]. `None` for a path that would leave it.
     fn cloud_target(&self, path: &str) -> Option<PathBuf> {
         let (dir, path) = match path.strip_prefix(CLOUD_PLUGINS) {
+            Some(path) if is_preset(path) => (self.captured_presets()?, path),
             Some(path) => (self.soundfonts_dir()?.join(CAPTURED), path),
             None => (self.cloud_dir()?, path),
         };
         Self::stays_inside(Path::new(path)).then(|| dir.join(path))
     }
 
+    /// Where the presets fitted to a plugin are kept ([`honeydew_audio::autotune_fit`]): among our Autotune's.
+    pub(crate) fn captured_presets(&self) -> Option<PathBuf> {
+        let dir = self.presets_dir(honeydew_audio::autotune::AUTOTUNE)?;
+        Some(dir.join(CAPTURED))
+    }
+
     /// The path [`Self::cloud_target`] put at `target`.
     fn cloud_path(&self, target: &Path) -> Option<String> {
         let plugins = self.soundfonts_dir()?.join(CAPTURED);
-        let (prefix, relative) = match target.strip_prefix(plugins) {
+        let presets = self.captured_presets()?;
+        let captured = (target.strip_prefix(plugins)).or_else(|_| target.strip_prefix(presets));
+        let (prefix, relative) = match captured {
             Ok(relative) => (CLOUD_PLUGINS, relative),
             Err(_) => ("", target.strip_prefix(self.cloud_dir()?).ok()?),
         };
@@ -1123,7 +1141,7 @@ impl ProjectFiles {
 
     /// A file is at `file`: on disk, or (on the web) a song or preset this session keeps there. The web's provider
     /// cannot tell: the downloads folder cannot be listed.
-    fn taken(&self, file: &Path) -> bool {
+    pub(crate) fn taken(&self, file: &Path) -> bool {
         self.provider.exists(file)
             || self.copies && (self.library.exists(file) || self.user_copies.exists(file))
             || self.folder.as_ref().is_some_and(|f| f.takes(file))
@@ -1834,6 +1852,11 @@ fn cloud_autosaves() -> bool {
 
 /// The folder in the samples folder that holds the web's cloud library ([`FileEvent::Library`]).
 pub const CLOUD_FOLDER: &str = "Mis sonidos";
+
+/// Whether the cloud library's file `path` is a module preset.
+fn is_preset(path: &str) -> bool {
+    path.ends_with(&format!(".{PRESET_EXT}"))
+}
 
 /// Starts the path of a recorded instrument's file in the cloud library's list ([`FileEvent::Library`]): each instrument
 /// is a folder with its SFZ and samples. No sound's path has a control character.

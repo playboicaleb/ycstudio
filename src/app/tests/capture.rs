@@ -127,3 +127,63 @@ fn a_sound_is_told_by_its_rack_alone() {
     song.channels[1].rack.modules[0].params[3] = 0.123;
     assert_ne!(sound(&song.channels[1]), first);
 }
+
+/// `Imitar autotune` on the effect module `effect` of a channel that sings a melody, to its end.
+#[cfg(desktop)]
+fn imitate(effect: impl FnOnce(&mut crate::song::Channel) -> i32) -> Rig {
+    let mut rig = Rig::new();
+    rig.app.files = ProjectFiles::with_provider(Box::new(MemFiles::default()));
+    let mut song = Song::default();
+    song.add_channel(ChannelKind::Synth(SynthKind::MiniSynth));
+    let channel = &mut song.channels[1];
+    let mut lane = crate::song::Lane::new(crate::song::LaneKind::Notes);
+    let clip = lane.add_clip(0, 6.0);
+    clip.events = ([57u8, 60, 58, 64, 61, 62].into_iter().zip(0..))
+        .map(|(key, i)| crate::song::Event::Note {
+            pos: i * crate::song::PPQ,
+            len_beats: 0.9,
+            key,
+            velocity: 200,
+            pan: 127,
+            slide: false,
+        })
+        .collect();
+    channel.lanes = vec![lane];
+    let module = effect(channel);
+    let id = channel.id;
+    rig.app.song = song;
+    rig.app.song_edited(SongEdit::Replaced, 0);
+    rig.app.files.saved();
+    rig.frame(vec![]);
+    rig.app.files.imitate = Some((id, module));
+    let from = std::time::Instant::now();
+    rig.frame(vec![]);
+    while rig.app.recording.is_some() && from.elapsed().as_secs() < 300 {
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        rig.frame(vec![]);
+    }
+    assert!(rig.app.recording.is_none(), "it ends");
+    rig.frame(vec![]);
+    rig
+}
+
+#[cfg(desktop)]
+#[test]
+fn an_imitated_corrector_is_a_preset_of_our_autotune() {
+    use honeydew_audio::autotune::{AUTOTUNE, KEY, SCALE, TRANSPOSE};
+    let rig = imitate(|channel| {
+        let id = channel.rack.add(AUTOTUNE);
+        let params = &mut channel.rack.get_mut(id).unwrap().params;
+        (params[KEY], params[SCALE], params[TRANSPOSE]) = (0.0, 1.0 / 23.0, 0.5 + 3.0 / 24.0);
+        id
+    });
+    let lines = message(&rig);
+    assert_eq!(lines[0], "«Autotune» quedó imitado", "{lines:?}");
+    let files = &rig.app.files;
+    let path = files.captured_presets().unwrap().join("Autotune.flmpst");
+    let preset = files.read_user_file(&path).unwrap();
+    let found = crate::flm::read_preset(&preset, Some(AUTOTUNE)).unwrap();
+    assert!((found.params[TRANSPOSE] - 0.625).abs() < 0.01, "{found:?}");
+    assert!((found.params[SCALE] - 1.0 / 23.0).abs() < 0.01, "{found:?}");
+    assert_eq!(rig.app.song.channels.len(), 2, "the song is as it was");
+}

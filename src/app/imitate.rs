@@ -1,0 +1,228 @@
+//! `Imitar autotune` (YC Studio's own), in the menu of a third-party effect's card: the channel's voice is rendered as
+//! it reaches the effect and as it leaves it, and our Autotune is fitted to the second
+//! ([`honeydew_audio::autotune_fit`]) on a worker. What is found is kept as a preset of our Autotune and in the user's
+//! cloud library, for the phone, where the effect cannot run.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+
+use eframe::egui;
+use honeydew_audio::autotune::AUTOTUNE;
+use honeydew_audio::autotune_fit::{Fit, fit};
+use honeydew_audio::sample::decode_with_limit;
+
+use super::HoneydewApp;
+use super::capture::{BUSY, Captured, Recording};
+use crate::project_files::export::{Done, Export, Exporting, Job, NO_AUDIO_RATE, Split};
+use crate::render::{Remainder, RenderError};
+use crate::sample_cache::reader;
+use crate::song::{ModuleInstance, Song, capture};
+use crate::ui::main_menu::library::FORBIDDEN;
+use crate::ui::save_dialog::{ExportFormat, RenderPage};
+
+const SILENT: &str = "Esta pista no suena. Pon una voz antes de imitar.";
+const NO_VOICE: &str = "No se oye una voz cantando en esta pista. Pon una voz sola, sin beat.";
+const FAILED: &str = "No se pudo imitar el plugin";
+
+/// A fit under way. The song plays on: the renders have plugin instances of their own.
+pub(super) struct Fitting {
+    /// The plugin's name.
+    pub name: String,
+    step: Step,
+}
+
+enum Step {
+    /// The voice before the effect; then the song with the effect.
+    Before(Box<Exporting>, Box<Song>),
+    /// After it, with the first render.
+    After(Box<Exporting>, Vec<u8>),
+    /// How far the worker is, in thousandths, and what it finds.
+    Search(Arc<AtomicU32>, Receiver<Option<Fit>>),
+}
+
+impl Fitting {
+    /// How far it is, 0 to 1.
+    pub(super) fn done(&self) -> f32 {
+        match &self.step {
+            Step::Before(job, _) => 0.2 * job.progress().done,
+            Step::After(job, _) => 0.2 + 0.2 * job.progress().done,
+            Step::Search(done, _) => 0.4 + 0.6 * done.load(Ordering::Relaxed) as f32 / 1000.0,
+        }
+    }
+}
+
+impl HoneydewApp {
+    /// A card's `Imitar autotune`, once.
+    pub(super) fn imitate_asked(&mut self) {
+        let Some((source, module)) = self.files.imitate.take() else {
+            return;
+        };
+        if self.recording.is_some() {
+            self.files.flash(BUSY);
+            return;
+        }
+        let channel = self.song.channels.iter().find(|c| c.id == source);
+        let Some(name) = channel.and_then(|c| Some(c.rack.get(module)?.title().to_owned())) else {
+            return;
+        };
+        let songs =
+            [false, true].map(|through| capture::up_to(&self.song, source, module, through));
+        let [Some(before), Some(after)] = songs else {
+            return;
+        };
+        match self.voice_job(&before) {
+            Ok(job) => {
+                self.files
+                    .flash(format!("Imitando «{name}». Puedes seguir trabajando."));
+                let step = Step::Before(job, Box::new(after));
+                self.recording = Some(Recording::Fitting(Box::new(Fitting { name, step })));
+            }
+            Err(error) => self.fitting_failed(&error),
+        }
+    }
+
+    fn voice_job(&mut self, song: &Song) -> Result<Box<Exporting>, RenderError> {
+        self.audio.samples.load(song, &reader(&self.files));
+        let rate = match song.sample_rate {
+            0 => self.audio.sample_rate().unwrap_or(NO_AUDIO_RATE),
+            rate => rate,
+        };
+        let export = Export {
+            format: ExportFormat::Wav,
+            path: "voz.wav".into(),
+            split: Split::Off,
+            send: false,
+        };
+        let page = RenderPage {
+            remainder: Remainder::Cut,
+            high_quality: true,
+            ..RenderPage::default()
+        };
+        let job = Job::new(song, &self.audio.samples, export, page, rate)?;
+        Ok(Box::new(Exporting::new(job)))
+    }
+
+    fn fitting_failed(&mut self, error: &RenderError) {
+        self.recording = None;
+        let line = match error {
+            RenderError::Silent => SILENT,
+            _ => FAILED,
+        };
+        self.files.message = Some(vec![line.into()]);
+    }
+
+    /// Each frame of a fit: the renders one after the other, then the worker's search.
+    pub(super) fn fitting_frame(&mut self, ctx: &egui::Context) {
+        let Some(Recording::Fitting(mut fitting)) = self.recording.take() else {
+            return;
+        };
+        ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        let rendered = match &mut fitting.step {
+            Step::Before(job, _) | Step::After(job, _) => match job.poll(ctx) {
+                None => {
+                    self.recording = Some(Recording::Fitting(fitting));
+                    return;
+                }
+                Some(Done::File(wav)) => wav,
+                Some(Done::Failed(error)) => return self.fitting_failed(&error),
+                Some(_) => return self.fitting_failed(&RenderError::Stopped),
+            },
+            Step::Search(_, found) => match found.try_recv() {
+                Err(TryRecvError::Empty) => {
+                    self.recording = Some(Recording::Fitting(fitting));
+                    return;
+                }
+                Ok(Some(found)) => return self.fitted(&fitting.name, &found),
+                Ok(None) => {
+                    self.files.message = Some(vec![NO_VOICE.into()]);
+                    return;
+                }
+                Err(TryRecvError::Disconnected) => {
+                    return self.fitting_failed(&RenderError::Stopped);
+                }
+            },
+        };
+        let step = match fitting.step {
+            Step::Before(_, song) => match self.voice_job(&song) {
+                Ok(job) => Step::After(job, rendered),
+                Err(error) => return self.fitting_failed(&error),
+            },
+            Step::After(_, before) => {
+                let (sent, found) = channel();
+                let done = Arc::new(AtomicU32::new(0));
+                let told = done.clone();
+                let context = ctx.clone();
+                std::thread::spawn(move || {
+                    let _ = sent.send(search(&before, &rendered, &told));
+                    context.request_repaint();
+                });
+                Step::Search(done, found)
+            }
+            search => search,
+        };
+        self.recording = Some(Recording::Fitting(Box::new(Fitting { step, ..*fitting })));
+    }
+
+    /// Keeps what was found as a preset of our Autotune named after the plugin, and sends it to the account.
+    fn fitted(&mut self, plugin: &str, found: &Fit) {
+        let bad = |c: char| FORBIDDEN.contains(c) || c.is_control();
+        let name = plugin.replace(bad, "_");
+        let name = match name.trim_start_matches('.').trim() {
+            "" => "Autotune",
+            name => name,
+        };
+        let mut module = ModuleInstance::new(AUTOTUNE, 0);
+        module.params = found.params.to_vec();
+        let (Ok(bytes), Some(dir)) = (
+            crate::flm::write_preset(&module),
+            self.files.captured_presets(),
+        ) else {
+            self.files.message = Some(vec![FAILED.into()]);
+            return;
+        };
+        let file = |name: &str| format!("{name}.flmpst");
+        let name = crate::token_map::free(name, |n| self.files.taken(&dir.join(file(n))));
+        if let Err(err) = self
+            .files
+            .write_user_file(&dir.join(file(&name)), bytes.clone())
+        {
+            self.files.message = Some(vec![FAILED.into(), err.to_string()]);
+            return;
+        }
+        let percent = (100.0 * found.likeness).round() as u8;
+        let uploads = self.cloud.upload_captured(Captured {
+            name: name.clone(),
+            source: plugin.to_owned(),
+            percent: Some(percent),
+            files: vec![(file(&name), bytes)],
+            request: None,
+        });
+        self.files.message = Some(vec![
+            format!("«{name}» quedó imitado"),
+            format!("Se parece {percent}% con esta voz"),
+            match uploads {
+                true => "Se está subiendo a tu cuenta, en Plugins".into(),
+                false => "Inicia sesión en la Biblioteca para tenerlo en el celular".into(),
+            },
+        ]);
+    }
+}
+
+fn search(before: &[u8], after: &[u8], done: &AtomicU32) -> Option<Fit> {
+    let read = |wav| decode_with_limit(wav, usize::MAX).ok();
+    let (before, after) = (read(before)?, read(after)?);
+    let sides = |x: &honeydew_audio::sample::SampleData| {
+        [
+            x.left.clone(),
+            x.right.clone().unwrap_or_else(|| x.left.clone()),
+        ]
+    };
+    let (dry, wet) = (sides(&before), sides(&after));
+    fit(
+        [&dry[0], &dry[1]],
+        [&wet[0], &wet[1]],
+        before.sample_rate,
+        &mut |p| done.store((1000.0 * p) as u32, Ordering::Relaxed),
+    )
+}
