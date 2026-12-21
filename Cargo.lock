@@ -2110,6 +2110,7 @@ dependencies = [
  "rusty_mp3",
  "signalsmith-stretch",
  "symphonia 0.5.5",
+ "wasm-bindgen",
  "zvidlib-vorbis-encoder",
 ]
 
