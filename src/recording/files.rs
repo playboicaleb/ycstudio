@@ -1,10 +1,13 @@
 //! The files recordings write: one per take, in the recordings folder
 //! ([`crate::project_files::ProjectFiles::recordings_dir`]), named `<song title> Rec.wav`, then
-//! `<song title> Rec 1.wav`, ` Rec 2` …, 16-bit PCM at the input's rate streamed through [`WavWriter`]. Native only: on
-//! The web every create fails.
+//! `<song title> Rec 1.wav`, ` Rec 2` …, 16-bit PCM at the input's rate streamed through [`WavWriter`]. On the web a take
+//! is written in memory and kept among the session's copies once it ends ([`take_finished`]).
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::fs::File;
-use std::io::{self, BufWriter};
+#[cfg(not(target_arch = "wasm32"))]
+use std::io::BufWriter;
+use std::io::{self};
 use std::path::{Path, PathBuf};
 
 use honeydew_audio::wav_writer::WavWriter;
@@ -13,7 +16,35 @@ use crate::ui::main_menu::library::FORBIDDEN;
 
 /// A take's file while it is written. Until [`WavWriter::finish`] its header's sizes say "to the end of the file", so
 /// a recording cut short by a crash still loads.
+#[cfg(not(target_arch = "wasm32"))]
 pub type TakeWriter = WavWriter<BufWriter<File>>;
+/// On the web, in memory: once finished, [`finish_take`] keeps its bytes for [`take_finished`].
+#[cfg(target_arch = "wasm32")]
+pub type TakeWriter = WavWriter<io::Cursor<Vec<u8>>>;
+
+#[cfg(target_arch = "wasm32")]
+thread_local! {
+    /// The take names this session has used (the web's copies are this session's).
+    static USED: std::cell::RefCell<std::collections::HashSet<PathBuf>> = Default::default();
+    /// Takes finished and not yet kept: their paths and WAV bytes.
+    static FINISHED: std::cell::RefCell<Vec<(PathBuf, Vec<u8>)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Closes the take `writer` at `path`: on the web its bytes wait for [`take_finished`].
+pub fn finish_take(path: &Path, writer: TakeWriter) -> io::Result<()> {
+    let out = writer.finish()?;
+    #[cfg(target_arch = "wasm32")]
+    FINISHED.with_borrow_mut(|f| f.push((path.to_owned(), out.into_inner())));
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = (path, out);
+    Ok(())
+}
+
+/// The web's finished takes, to keep among this session's copies.
+#[cfg(target_arch = "wasm32")]
+pub fn take_finished() -> Vec<(PathBuf, Vec<u8>)> {
+    FINISHED.with_borrow_mut(std::mem::take)
+}
 
 /// Creates the next free take file of the song titled `title` in the recordings folder `dir`, `rate` Hz with
 /// `channels` (1, or 2 for an `Inputs N + M` pair), and returns its path and its writer, the header written. The
@@ -32,9 +63,18 @@ pub fn create_take(
             n => format!("{base} {n}.wav"),
         };
         let path = dir.join(name);
+        #[cfg(not(target_arch = "wasm32"))]
         match File::create_new(&path) {
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => n += 1,
             file => return Ok((path, WavWriter::new(BufWriter::new(file?), rate, channels)?)),
+        }
+        #[cfg(target_arch = "wasm32")]
+        match USED.with_borrow_mut(|used| used.insert(path.clone())) {
+            false => n += 1,
+            true => {
+                let writer = WavWriter::new(io::Cursor::new(Vec::new()), rate, channels)?;
+                return Ok((path, writer));
+            }
         }
     }
 }

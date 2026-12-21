@@ -54,7 +54,11 @@ impl WebFiles {
     fn pick(&self, accept: &'static [&'static str]) -> Result<(), JsValue> {
         let input: HtmlInputElement = document()?.create_element("input")?.unchecked_into();
         input.set_type("file");
-        input.set_accept(&accept_attr(accept));
+        // Safari on iPhone and iPad greys out every file whose type it does not know (.flm, .flp, .mid): there the
+        // picker offers everything, and the type is checked once picked, as below.
+        if !apple_touch() {
+            input.set_accept(&accept_attr(accept));
+        }
         let (events, ctx, picked) = (self.events.clone(), self.ctx.clone(), input.clone());
         // Freed after its one call; a cancelled pick leaks this one small closure.
         let on_change = wasm_bindgen::closure::Closure::once_into_js(move || {
@@ -362,6 +366,18 @@ impl FileProvider for WebFiles {
     fn folders(&self) -> bool {
         false
     }
+}
+
+/// An iPhone or iPad (an iPad asks for desktop pages as a Mac with touch).
+fn apple_touch() -> bool {
+    let Some(navigator) = web_sys::window().map(|w| w.navigator()) else {
+        return false;
+    };
+    let agent = navigator.user_agent().unwrap_or_default();
+    agent.contains("iPhone")
+        || agent.contains("iPad")
+        || agent.contains("iPod")
+        || agent.contains("Macintosh") && navigator.max_touch_points() > 1
 }
 
 fn document() -> Result<web_sys::Document, JsValue> {

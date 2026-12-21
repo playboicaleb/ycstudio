@@ -1652,6 +1652,13 @@ impl HoneydewApp {
         let recorder = self.recorder.take().expect("a recording");
         let before = self.song.clone();
         let stopped = recorder.stop(&mut self.song);
+        // The web's takes, written in memory, become this session's copies before their clips load.
+        #[cfg(target_arch = "wasm32")]
+        let stopped = crate::recording::files::take_finished()
+            .into_iter()
+            .fold(stopped, |result, (path, bytes)| {
+                result.and(self.files.write_user_file(&path, bytes))
+            });
         if self.song != before {
             self.rekey(&tracks::tracks_added(&before, &self.song));
             self.history.amend(&before, &self.song);
@@ -1710,7 +1717,15 @@ impl HoneydewApp {
         if sources.is_empty() {
             return None;
         }
-        let dir = match self.files.recordings_dir()? {
+        // The web keeps its takes among this session's copies, in the user folder's Recordings.
+        #[cfg(target_arch = "wasm32")]
+        let recordings = self.files.recordings_dir().or_else(|| {
+            let user = self.files.user_dir()?;
+            Some(Ok(user.join(crate::project_files::RECORDINGS_FOLDER)))
+        });
+        #[cfg(not(target_arch = "wasm32"))]
+        let recordings = self.files.recordings_dir();
+        let dir = match recordings? {
             Ok(dir) => dir,
             Err(err) => {
                 self.record_error(Err(err));
