@@ -24,12 +24,16 @@ const LOADING: &str = "Congelando...";
 const NOTHING: &str = "Esta pista no suena, no hay nada que congelar";
 const FAILED: &str = "No se pudo congelar la pista";
 
-/// A freeze under way.
+/// A freeze or an instrument recording under way.
 pub(super) enum Freezing {
     /// Its render is the app's export.
     Rendering(Frozen),
     /// Its file decodes on the worker.
     Loading(Frozen, Receiver<Vec<(PathBuf, Decoded)>>),
+    /// The notes of an instrument recording ([`super::capture`]) are the app's export.
+    Capturing(super::capture::Capture),
+    /// They are cut on the worker.
+    Cutting(super::capture::Cutting),
 }
 
 impl HoneydewApp {

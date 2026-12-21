@@ -1,0 +1,63 @@
+//! The track menu's instrument recording: the SFZ it leaves, what the SoundFont Player makes of it, and an instrument
+//! that makes no sound.
+
+use super::*;
+use crate::project_files::mem::MemFiles;
+use crate::ui::track_menu::TrackOp;
+
+fn capture(kind: SynthKind) -> Rig {
+    let mut rig = Rig::new();
+    rig.app.files = ProjectFiles::with_provider(Box::new(MemFiles::default()));
+    let mut song = Song::default();
+    song.add_channel(ChannelKind::Synth(kind));
+    song.channels[1].name = "Mi pad".into();
+    rig.app.song = song;
+    rig.app.song_edited(SongEdit::Replaced, 0);
+    rig.app.files.saved();
+    rig.frame(vec![]);
+    rig.app.track_op(1, 0, TrackOp::Capture, 0);
+    for _ in 0..1_000_000 {
+        if rig.app.freezing.is_none() {
+            break;
+        }
+        rig.frame(vec![]);
+    }
+    assert!(rig.app.freezing.is_none(), "it ends");
+    rig.frame(vec![]);
+    rig
+}
+
+fn message(rig: &Rig) -> Vec<String> {
+    match rig.overlays().last() {
+        Some(Overlay::Message { lines, .. }) => lines.clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_recorded_synth_plays_like_itself_in_the_soundfont_player() {
+    let rig = capture(SynthKind::MiniSynth);
+    let lines = message(&rig);
+    assert_eq!(lines[0], "\"Mi pad\" quedó grabado", "{lines:?}");
+    let files = &rig.app.files;
+    let path = files.soundfonts_dir().unwrap().join("Grabados/Mi pad.sfz");
+    let text = files.read_user_file(&path).unwrap();
+    let percent = ProjectFiles::captured_likeness(&text).expect("measured");
+    assert!(percent >= 85, "{percent}% {lines:?}");
+    // The song is as it was: the recording adds a sound to the library, not an edit.
+    assert_eq!(rig.app.song.channels.len(), 2);
+    assert!(rig.app.song.channels[1].lanes[0].clips.is_empty());
+}
+
+#[test]
+fn an_instrument_without_sound_leaves_nothing() {
+    let rig = capture(SynthKind::SoundFontPlayer);
+    assert!(message(&rig)[0].contains("no suena"), "{:?}", message(&rig));
+    let dir = rig.app.files.soundfonts_dir().unwrap();
+    assert!(
+        rig.app
+            .files
+            .read_user_file(&dir.join("Grabados/Mi pad.sfz"))
+            .is_err()
+    );
+}

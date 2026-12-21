@@ -1,0 +1,87 @@
+//! An instrument channel recorded key by key (YC Studio's own): the song that plays its notes one after another, which
+//! [`honeydew_audio::multisample`] cuts into an instrument that plays anywhere, a plugin's sound on the phone too.
+
+use honeydew_audio::multisample::{Note, Slots};
+
+use super::freeze::{index_of, isolate};
+use super::{ChannelKind, Event, Lane, LaneKind, PPQ, Song};
+use crate::params::{Role, module_spec};
+
+/// How long each note is held, and the time after it for its release, s.
+const HOLD: f64 = 4.0;
+const TAIL: f64 = 2.0;
+/// The keys recorded: C1 to C7, three semitones apart, so that none plays more than one and a half away from its pitch.
+const KEYS: std::ops::RangeInclusive<u8> = 24..=96;
+const KEY_STEP: usize = 3;
+const VELOCITIES: [u8; 3] = [40, 85, 127];
+/// The notes the recording is measured by: none is a recorded one.
+const CHECKS: [(u8, u8); 4] = [(38, 100), (53, 64), (65, 110), (77, 85)];
+
+/// The notes to record of the whole keyboard.
+pub fn notes() -> Vec<Note> {
+    (KEYS.step_by(KEY_STEP))
+        .flat_map(|key| VELOCITIES.map(|velocity| Note { key, velocity }))
+        .collect()
+}
+
+/// The notes played on the instrument and on its recording to compare them.
+pub fn checks() -> Vec<Note> {
+    let note = |(key, velocity)| Note { key, velocity };
+    CHECKS.map(note).to_vec()
+}
+
+/// How the notes of [`song`] lie in its render at `rate`.
+pub fn slots(song: &Song, rate: u32) -> Slots {
+    let beat = 60.0 / song.tempo_bpm;
+    let seconds = |ticks: u32| f64::from(ticks) / f64::from(PPQ) * beat;
+    let [hold, length] = ticks(song);
+    Slots {
+        length: seconds(length) * f64::from(rate),
+        hold: seconds(hold) * f64::from(rate),
+        rate,
+    }
+}
+
+/// A note's length and a slot's, in ticks.
+fn ticks(song: &Song) -> [u32; 2] {
+    let ticks = |seconds: f64| (seconds * song.tempo_bpm / 60.0 * f64::from(PPQ)).round() as u32;
+    [ticks(HOLD), ticks(HOLD + TAIL)]
+}
+
+/// Whether channel `index` has an instrument whose notes can be recorded: one in its rack, a plugin's too.
+pub fn records(song: &Song, index: usize) -> bool {
+    let instrument = |id| module_spec(id).is_some_and(|m| m.role == Role::Instrument);
+    song.channels.get(index).is_some_and(|c| {
+        !matches!(c.kind, ChannelKind::Master | ChannelKind::Drums)
+            && c.rack.modules.iter().any(|m| instrument(m.type_id))
+    })
+}
+
+/// The song that plays `notes` in turn on the instrument with its effects of the channel with id `source`, alone at the
+/// master's input, before its strip: at the song's tempo, which a plugin's synced effects follow, without its
+/// automation or its note effects. `None` for a channel that is gone or no instrument.
+pub fn song(song: &Song, source: i32, notes: &[Note]) -> Option<Song> {
+    let index = index_of(song, source).filter(|&at| records(song, at))?;
+    let mut song = song.clone();
+    isolate(&mut song, index, true);
+    song.channels[0].lanes.clear();
+    let [hold, length] = ticks(&song);
+    let channel = &mut song.channels[index];
+    let note_effect = |id| module_spec(id).is_some_and(|m| m.role == Role::NoteEffect);
+    channel.rack.modules.retain(|m| !note_effect(m.type_id));
+    let mut lane = Lane::new(LaneKind::Notes);
+    let beats = |ticks: u32| f64::from(ticks) / f64::from(PPQ);
+    let clip = lane.add_clip(0, beats(length) * notes.len() as f64);
+    clip.events = (notes.iter().zip(0..))
+        .map(|(note, i)| Event::Note {
+            pos: i * length,
+            len_beats: beats(hold),
+            key: note.key,
+            velocity: (f32::from(note.velocity) / 127.0 * 255.0).round() as u8,
+            pan: 127,
+            slide: false,
+        })
+        .collect();
+    channel.lanes = vec![lane];
+    Some(song)
+}

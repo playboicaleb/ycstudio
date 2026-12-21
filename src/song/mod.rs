@@ -2,6 +2,7 @@
 //! params) and sequencer lanes (clips, events). Pure data shared by the UI and the audio side: no UI types, no interior
 //! mutability, everything `Clone + Debug + PartialEq`.
 
+pub mod capture;
 mod channel;
 pub mod chords;
 mod drum_kit;

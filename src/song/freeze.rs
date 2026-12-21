@@ -30,7 +30,7 @@ pub struct Frozen {
 }
 
 /// The channel with id `id`, by its index.
-fn index_of(song: &Song, id: i32) -> Option<usize> {
+pub(super) fn index_of(song: &Song, id: i32) -> Option<usize> {
     song.channels.iter().position(|c| c.id == id)
 }
 
@@ -108,6 +108,12 @@ pub fn render_song(song: &Song, source: i32) -> Option<(Song, Frozen)> {
         strip,
         hash: hash(&song, index, strip),
     };
+    isolate(&mut song, index, strip);
+    Some((song, frozen))
+}
+
+/// Leaves only channel `index` in the mix, at the master's input: with `strip`, from before its own strip.
+pub(super) fn isolate(song: &mut Song, index: usize, strip: bool) {
     for (at, channel) in song.channels.iter_mut().enumerate() {
         channel.params.0[3] = f32::from(u8::from(at == index));
     }
@@ -124,7 +130,6 @@ pub fn render_song(song: &Song, source: i32) -> Option<(Song, Frozen)> {
         channel.output_bus = -1;
         channel.lanes.retain(|l| !of_strip(l.target));
     }
-    Some((song, frozen))
 }
 
 /// Adds the frozen channel of `frozen` right below its source, which it mutes: an Audio Clip channel, still without its

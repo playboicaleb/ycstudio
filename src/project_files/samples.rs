@@ -51,6 +51,10 @@ pub const UNSUPPORTED: &str = "File type not supported";
 /// Any other failed `Import`.
 pub const IMPORT_FAILED: &str = "Import failed";
 /// The marker file the recordings folder holds, which keeps media scanners out.
+/// The folder of `My SoundFonts` with the instruments recorded key by key.
+pub const CAPTURED: &str = "Grabados";
+/// Starts a recorded instrument's file, before its likeness in percent.
+const LIKENESS: &str = "// Se parece % ";
 const NOMEDIA: &str = ".nomedia";
 
 impl ProjectFiles {
@@ -166,6 +170,51 @@ impl ProjectFiles {
         let user = self.user_dir().unwrap_or(Path::new(""));
         let dir = user.join(RECORDINGS_FOLDER).join("Freeze");
         self.keep_audio(&dir, name, bytes)
+    }
+
+    /// Keeps an instrument recorded key by key ([`crate::song::capture`]) in `My SoundFonts/Grabados`: its samples
+    /// `files` in a folder named `name` or a free `name (2)`, and beside it the SFZ `text` gives for that folder.
+    /// Returns the SFZ; a failure shows its message and gives `None`.
+    pub(crate) fn keep_captured(
+        &mut self,
+        name: &str,
+        files: &[(String, Vec<u8>)],
+        text: impl Fn(&str) -> String,
+    ) -> Option<PathBuf> {
+        let dir = self.soundfonts_dir().unwrap_or_default().join(CAPTURED);
+        let name = crate::token_map::free(name, |n| {
+            self.taken(&dir.join(format!("{n}.{SFZ_EXT}"))) || self.taken(&dir.join(n))
+        });
+        let path = dir.join(format!("{name}.{SFZ_EXT}"));
+        let written = (files.iter())
+            .try_for_each(|(file, bytes)| {
+                self.write_user_file(&dir.join(&name).join(file), bytes.clone())
+            })
+            .and_then(|()| self.write_user_file(&path, text(&name).into_bytes()));
+        if let Err(err) = written {
+            self.fail(SAVE_FILE_FAILED, format!("{}: {err}", path.display()));
+            return None;
+        }
+        self.library_changes += 1;
+        Some(path)
+    }
+
+    /// Notes in the recorded instrument at `path` how alike it is to its original, in percent
+    /// ([`Self::captured_likeness`]).
+    pub(crate) fn note_likeness(&mut self, path: &Path, percent: u8) {
+        if let Ok(text) = self.read_user_file(path) {
+            let noted = [format!("{LIKENESS}{percent}\n").as_bytes(), &text].concat();
+            let _ = self.write_user_file(path, noted);
+        }
+    }
+
+    /// How alike the recorded instrument `text`, an SFZ, is to its original, in percent, as [`Self::note_likeness`]
+    /// noted it.
+    #[cfg(test)]
+    pub(crate) fn captured_likeness(text: &[u8]) -> Option<u8> {
+        let line = text.split(|&b| b == b'\n').next()?;
+        let percent = std::str::from_utf8(line).ok()?.strip_prefix(LIKENESS)?;
+        percent.trim().parse().ok()
     }
 
     /// An audio file dropped on the window (the web hands its bytes, the desktop its path), kept in the user's

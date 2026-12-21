@@ -65,7 +65,8 @@ mod mac_update;
 pub(crate) mod live;
 // Audio files dropped on the app.
 mod file_drop;
-// YC Studio: the track menu's freeze.
+// YC Studio: the track menu's freeze and instrument recording.
+mod capture;
 mod freeze;
 // The desktop's sound library: its install and the notice at start.
 #[cfg(all(not(target_arch = "wasm32"), not(mobile)))]
@@ -2937,6 +2938,7 @@ impl HoneydewApp {
         self.bundle_wait(ctx, tick);
         self.file_drop(ctx, &metrics, tick);
         self.freeze_landed(ctx, tick);
+        self.capture_landed(ctx);
         self.quit(ctx);
         self.flash(ctx, &metrics);
         if self.current_channel() != was_current {
@@ -3059,6 +3061,7 @@ mod tests {
     mod audio_edit;
     mod automation;
     mod automation_editor;
+    mod capture;
     mod chrome;
     mod demo_songs;
     mod drumsets;
