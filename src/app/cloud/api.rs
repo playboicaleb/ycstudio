@@ -14,17 +14,30 @@ const BASE: &str = "https://ycstudio.pages.dev/api";
 const PART: usize = 1_000_000;
 const LIMIT: usize = 64 << 20;
 
+/// A signed-in client: every request carries the session cookie, which [`Api::token`] gives back so that the next
+/// launch can [`Api::resume`] without asking for the password again.
 #[derive(Clone)]
-pub(super) struct Api(Client);
+pub(super) struct Api(Client, String);
 #[derive(Clone, Deserialize)]
 pub(super) struct Item {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub updated: i64,
+    #[serde(default)]
+    pub owner: Option<String>,
+    #[serde(default)]
+    pub hash: Option<String>,
 }
 #[derive(Deserialize)]
 pub(super) struct Library {
     pub folders: Vec<Item>,
+    #[serde(default)]
     pub songs: Vec<Item>,
+    #[serde(default)]
+    pub sounds: Vec<Item>,
+    #[serde(default)]
+    pub path: Vec<Item>,
 }
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 struct Sound {
@@ -74,18 +87,83 @@ fn digest(data: &[u8]) -> String {
 }
 
 impl Api {
-    pub fn login(name: String, password: String) -> Result<Self> {
-        let client = Client::builder()
-            .cookie_store(true)
+    fn client(token: Option<&str>) -> Result<Client> {
+        let mut headers = reqwest::header::HeaderMap::new();
+        if let Some(token) = token {
+            let mut cookie =
+                reqwest::header::HeaderValue::from_str(&format!("yc_session={token}"))?;
+            cookie.set_sensitive(true);
+            headers.insert(reqwest::header::COOKIE, cookie);
+        }
+        Ok(Client::builder()
+            .default_headers(headers)
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(120))
-            .build()?;
-        send(
-            client
+            .build()?)
+    }
+
+    fn valid_token(token: &str) -> bool {
+        token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit())
+    }
+
+    pub fn login(name: String, password: String) -> Result<Self> {
+        let response = send(
+            Self::client(None)?
                 .post(format!("{BASE}/login"))
                 .json(&json!({"username":name,"password":password})),
         )?;
-        Ok(Self(client))
+        let token = response
+            .headers()
+            .get_all(reqwest::header::SET_COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .find_map(|v| v.strip_prefix("yc_session="))
+            .and_then(|v| v.split(';').next())
+            .filter(|t| Self::valid_token(t))
+            .ok_or("El servidor no devolvió una sesión")?
+            .to_owned();
+        Ok(Self(Self::client(Some(&token))?, token))
+    }
+
+    /// The account a saved session still opens, or `None` once it expired or was closed.
+    pub fn resume(token: String) -> Result<Option<(Self, String)>> {
+        if !Self::valid_token(&token) {
+            return Ok(None);
+        }
+        let api = Self(Self::client(Some(&token))?, token);
+        let me: serde_json::Value = send(api.0.get(format!("{BASE}/me")))?.json()?;
+        Ok(me["user"]["username"]
+            .as_str()
+            .map(|name| (api.clone(), name.to_owned())))
+    }
+
+    pub fn create_folder(&self, name: &str, parent: &str) -> Result<()> {
+        let parent = (!parent.is_empty() && parent != "shared").then_some(parent);
+        send(
+            self.0
+                .post(format!("{BASE}/folders"))
+                .json(&json!({"name":name,"parent":parent})),
+        )?;
+        Ok(())
+    }
+
+    pub fn token(&self) -> &str {
+        &self.1
+    }
+
+    /// The Sonidos tab: `folder` empty for the top, `shared` for what others share.
+    pub fn sounds(&self, folder: &str) -> Result<Library> {
+        Ok(send(
+            self.0
+                .get(format!("{BASE}/sounds"))
+                .query(&[("folder", folder)]),
+        )?
+        .json()?)
+    }
+
+    /// A sound's audio, checked against its hash.
+    pub fn sound(&self, hash: &str) -> Result<Vec<u8>> {
+        self.download_blob(hash)
     }
 
     pub fn logout(&self) -> Result<()> {

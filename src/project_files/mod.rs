@@ -1223,6 +1223,12 @@ impl ProjectFiles {
         opened
     }
 
+    /// A sound from the cloud library, into the user folder that takes its kind, as a dropped file goes.
+    #[cfg(desktop)]
+    pub(crate) fn import_cloud_sound(&mut self, name: String, data: Vec<u8>) {
+        self.import_files(vec![Entry { path: name, data }]);
+    }
+
     #[cfg(desktop)]
     pub(crate) fn open_cloud(&mut self, name: String, bytes: Vec<u8>) -> Option<(Song, bool)> {
         let song = self.opened(name.into(), bytes)?;
