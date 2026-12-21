@@ -357,7 +357,7 @@ impl WebFiles {
 }
 
 impl WebFiles {
-    /// The cloud's `library()`: its sounds (`[{ path, bytes }]`) come back as [`FileEvent::Library`].
+    /// The cloud's `library()`: the paths of its sounds come back as [`FileEvent::Library`].
     fn load_cloud_library(&self) {
         let Some(cloud) = cloud() else { return };
         let Ok(f) = Reflect::get(&cloud, &JsValue::from_str("library")) else {
@@ -385,22 +385,12 @@ impl WebFiles {
                     return;
                 }
             };
-            let mut files = Vec::new();
-            for entry in list
-                .dyn_ref::<Array>()
+            let files: Vec<String> = (list.dyn_ref::<Array>())
                 .map(Array::to_vec)
                 .unwrap_or_default()
-            {
-                let path = Reflect::get(&entry, &JsValue::from_str("path"))
-                    .ok()
-                    .and_then(|p| p.as_string());
-                let bytes = Reflect::get(&entry, &JsValue::from_str("bytes"))
-                    .ok()
-                    .and_then(|b| b.dyn_into::<Uint8Array>().ok());
-                if let (Some(path), Some(bytes)) = (path, bytes) {
-                    files.push((path, bytes.to_vec()));
-                }
-            }
+                .iter()
+                .filter_map(|path| path.as_string())
+                .collect();
             if files.is_empty() {
                 return;
             }
@@ -449,6 +439,33 @@ impl FileProvider for WebFiles {
 
     fn poll(&mut self) -> Option<FileEvent> {
         self.events.borrow_mut().pop_front()
+    }
+
+    /// The cloud's `fetchSound(path)`: its bytes come back as [`FileEvent::Fetched`].
+    fn fetch(&mut self, path: String) {
+        let (events, ctx) = (self.events.clone(), self.ctx.clone());
+        wasm_bindgen_futures::spawn_local(async move {
+            let ask = || -> Result<_, JsValue> {
+                let cloud = cloud().ok_or("no cloud")?;
+                let f: web_sys::js_sys::Function =
+                    Reflect::get(&cloud, &JsValue::from_str("fetchSound"))?.dyn_into()?;
+                let promise = f.call1(&cloud, &JsValue::from_str(&path))?;
+                Ok(web_sys::js_sys::Promise::resolve(&promise))
+            };
+            let answer = match ask() {
+                Ok(promise) => JsFuture::from(promise).await,
+                Err(err) => Err(err),
+            };
+            let bytes = (answer.and_then(|bytes| bytes.dyn_into::<Uint8Array>()))
+                .map(|bytes| bytes.to_vec())
+                .map_err(|err| text(&err));
+            events
+                .borrow_mut()
+                .push_back(FileEvent::Fetched(path, bytes));
+            if let Some(ctx) = ctx.borrow().as_ref() {
+                ctx.request_repaint();
+            }
+        });
     }
 
     fn attach(&mut self, ctx: &Context) {

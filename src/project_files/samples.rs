@@ -348,6 +348,12 @@ impl SongLibrary for Samples<'_> {
             return Ok(names.into_iter().map(folder).collect());
         }
         let mut entries = self.0.preset_library(&SAMPLE_EXTS).list(Some(dir))?;
+        // The web's copies are kept by path: the folders in it are listed too (the cloud library's kits).
+        if self.0.copies && dir.starts_with(user) {
+            let copies = self.0.user_copies.list(Some(dir)).unwrap_or_default();
+            entries
+                .extend((copies.into_iter()).filter(|e| e.is_folder && !e.name.starts_with('.')));
+        }
         entries.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(entries)
     }

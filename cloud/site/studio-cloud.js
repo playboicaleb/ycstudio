@@ -141,17 +141,19 @@
     return soundPaths.filter((p) => pathHash.has(p)).map((path) => ({ path, hash: pathHash.get(path) }));
   }
 
-  // Every sound of the user's library (own and shared), for the editor's samples folder.
+  // The paths of every sound in the user's library (own and shared), for the editor's samples folder; each one's
+  // bytes come once it is picked (`fetchSound`): a big kit is more than a phone's tab can hold.
+  const libraryHash = new Map(); // path → SHA-256
   async function library() {
     const res = await api("sounds/all");
     const { sounds } = await res.json();
-    if (!sounds.length) return [];
-    let done = 0;
-    return ycLib.each(sounds, 6, async (s) => {
-      const bytes = await ycLib.getBlob(s.hash);
-      if (++done % 10 === 0 && !started) setStatus(`Cargando tus sonidos ${done}/${sounds.length}…`);
-      return { path: s.path, bytes };
-    });
+    for (const s of sounds) libraryHash.set(s.path, s.hash);
+    return [...libraryHash.keys()];
+  }
+  async function fetchSound(path) {
+    const hash = libraryHash.get(path);
+    if (!hash) throw new Error("No existe");
+    return ycLib.getBlob(hash);
   }
 
   // Autosaves one at a time; only the newest waiting one is sent.
@@ -205,6 +207,7 @@
       takeSounds(request);
     },
     library,
+    fetchSound,
     // Edits once they settle.
     autosave({ name, bytes }) {
       if (readOnly) return setStatus("Solo lectura: guarda para tener tu copia", true);

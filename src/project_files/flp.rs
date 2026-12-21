@@ -240,7 +240,10 @@ impl ProjectFiles {
             return self.data_of(entry).ok().map(|data| data.into_owned());
         }
         if self.copies {
-            let path = self.user_copies.find_name(name)?;
+            let path = self
+                .user_copies
+                .find_name(name)
+                .filter(|path| !self.remote.contains_key(path))?;
             return self.read_user_file(&path).ok();
         }
         #[cfg(not(target_arch = "wasm32"))]

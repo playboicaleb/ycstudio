@@ -625,6 +625,13 @@ pub fn show(
         sample_picker::preview(picker, app.audio);
         return None;
     };
+    // A cloud sound comes first; picked again, it loads.
+    if let PickerAction::Pick(path) = &action
+        && app.files.fetch(path)
+    {
+        app.files.flash(crate::project_files::NOT_HERE);
+        return None;
+    }
     if action == PickerAction::Import {
         if let Some(dir) = module_type.and_then(|t| import_dir(app.files, t)) {
             match module_type {

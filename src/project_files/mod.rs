@@ -24,6 +24,7 @@
 //! The Save dialog's other formats (ZIP, MIDI, the audio renders) and `Quick Render` are [`export`]'s.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -312,9 +313,12 @@ pub enum FileEvent {
     Folder(Vec<(String, String)>),
     /// A folder import's copy ([`FileProvider::copy`]) ended: `None` once every file is in, else why it stopped.
     Copied(Option<String>),
-    /// The web's cloud library sent its sounds: each one's path below the samples folder, and its bytes. They become
-    /// this session's copies there.
-    Library(Vec<(String, Vec<u8>)>),
+    /// The web's cloud library lists its sounds: each one's path below the samples folder's [`CLOUD_FOLDER`]. The
+    /// pickers list them, and one's bytes come once it is asked for ([`FileProvider::fetch`]).
+    Library(Vec<String>),
+    /// A sound of the cloud library that was asked for, by the path [`FileEvent::Library`] gave it: its bytes, or why
+    /// it did not come.
+    Fetched(String, Result<Vec<u8>, String>),
 }
 
 /// Where project files come from and go to. Requests may finish later (the web reads files asynchronously, and the
@@ -349,6 +353,9 @@ pub trait FileProvider {
     /// `Import folder`: asks for a folder and finishes with [`FileEvent::Folder`]. A provider without folders does
     /// nothing.
     fn open_folder(&mut self) {}
+    /// Asks for the bytes of a sound [`FileEvent::Library`] listed: finishes with [`FileEvent::Fetched`]. A provider
+    /// without a cloud library does nothing.
+    fn fetch(&mut self, _path: String) {}
     /// Copies a folder import's files, each from where [`FileEvent::Folder`] said to the user file it becomes, off the
     /// UI thread, and finishes with [`FileEvent::Copied`].
     fn copy(&mut self, _files: Vec<(String, PathBuf)>) {}
@@ -423,6 +430,8 @@ pub struct ProjectFiles {
     /// The user files kept this session where `copies` (the web): the presets saved, at their paths below the user
     /// folder (the empty path), what [`Self::user_files`] lists there and the preset pickers' file actions change.
     user_copies: MemoryLibrary,
+    /// The cloud library's sounds not here yet, whose copy in `user_copies` is empty: whether each is on its way.
+    remote: BTreeMap<PathBuf, bool>,
     /// The export waiting for the [`OVERWRITE_TAG`] question.
     export_asked: Option<export::Asked>,
     /// The export that went ahead, until [`Self::take_export`] hands it over.
@@ -566,6 +575,7 @@ impl ProjectFiles {
             preset_card: None,
             preset_named: false,
             user_copies: MemoryLibrary::default(),
+            remote: BTreeMap::new(),
             export_asked: None,
             exported: None,
             export_saving: None,
@@ -739,23 +749,71 @@ impl ProjectFiles {
         web::cloud_sounds(files);
     }
 
-    /// The cloud library's sounds ([`FileEvent::Library`]): kept as this session's copies below the samples folder's
-    /// `Cloud` folder, and SONGS reads again.
-    fn cloud_library(&mut self, files: Vec<(String, Vec<u8>)>) {
-        let Some(user) = self.user.clone() else {
-            return;
-        };
-        let dir = user.join(SAMPLES_FOLDER).join(CLOUD_FOLDER);
-        for (path, bytes) in files {
+    /// Where the cloud library's sounds are listed: the samples folder's [`CLOUD_FOLDER`].
+    fn cloud_dir(&self) -> Option<PathBuf> {
+        Some(self.user.as_ref()?.join(SAMPLES_FOLDER).join(CLOUD_FOLDER))
+    }
+
+    /// The cloud library's sounds ([`FileEvent::Library`]): listed in [`Self::cloud_dir`], empty until each is asked
+    /// for ([`Self::fetch`]), as a big kit is more than a phone's tab can hold.
+    fn cloud_library(&mut self, files: Vec<String>) {
+        let Some(dir) = self.cloud_dir() else { return };
+        for path in files {
             let target = dir.join(&path);
-            if !Self::stays_inside(Path::new(&path)) {
+            if !Self::stays_inside(Path::new(&path)) || self.user_file_exists(&target) {
                 continue;
             }
-            if let Err(err) = self.write_user_file(&target, bytes) {
-                eprintln!("{}: {err}", target.display());
+            match self.write_user_file(&target, Vec::new()) {
+                Ok(()) => drop(self.remote.insert(target, false)),
+                Err(err) => eprintln!("{}: {err}", target.display()),
             }
         }
         self.library_changes += 1;
+    }
+
+    /// Asks the cloud library for the sound at `path` if it is not here yet; returns whether it is still to come.
+    pub fn fetch(&mut self, path: &Path) -> bool {
+        let Some(asked) = self.remote.get_mut(path) else {
+            return false;
+        };
+        if !std::mem::replace(asked, true)
+            && let Some(relative) = self.cloud_dir().and_then(|dir| {
+                let parts = path.strip_prefix(dir).ok()?.iter();
+                Some(parts.map(|p| p.to_string_lossy()).collect::<Vec<_>>())
+            })
+        {
+            self.provider.fetch(relative.join("/"));
+        }
+        true
+    }
+
+    /// Whether the sound at `path` is only listed: its bytes are still in the cloud library.
+    pub fn is_remote(&self, path: &Path) -> bool {
+        self.remote.contains_key(path)
+    }
+
+    /// Whether the sound at `path` was asked for ([`Self::fetch`]) and is still on its way.
+    pub fn fetching(&self, path: &Path) -> bool {
+        self.remote.get(path) == Some(&true)
+    }
+
+    /// A sound [`Self::fetch`] asked for came, or did not: then it can be asked for again.
+    fn cloud_fetched(&mut self, path: &str, bytes: Result<Vec<u8>, String>) {
+        let Some(target) = self.cloud_dir().map(|dir| dir.join(path)) else {
+            return;
+        };
+        let Some(asked) = self.remote.get_mut(&target) else {
+            return;
+        };
+        *asked = false;
+        let kept = bytes.and_then(|bytes| {
+            self.write_user_file(&target, bytes)
+                .map_err(|err| err.to_string())
+        });
+        match kept {
+            Ok(()) => drop(self.remote.remove(&target)),
+            Err(err) => self.fail(READ_FAILED, format!("{path}: {err}")),
+        }
     }
 
     /// Where the recent state goes: [`RECENT_STATE`] in the user root, on disk only. Tests write into temp folders
@@ -1209,6 +1267,7 @@ impl ProjectFiles {
                 FileEvent::Failed(title, err) => self.fail(title, err),
                 FileEvent::Located(files) => self.located(song, files),
                 FileEvent::Library(files) => self.cloud_library(files),
+                FileEvent::Fetched(path, bytes) => self.cloud_fetched(&path, bytes),
                 FileEvent::Folder(files) => self.folder_picked(files),
                 FileEvent::Copied(error) => self.folder_copied(error),
                 // Issue #128: an archive too large to read whole opens streamed from disk.
@@ -1712,6 +1771,9 @@ fn cloud_autosaves() -> bool {
 
 /// The folder in the samples folder that holds the web's cloud library ([`FileEvent::Library`]).
 pub const CLOUD_FOLDER: &str = "Mis sonidos";
+
+/// Why a sound of the cloud library does not read before it came ([`ProjectFiles::fetch`]).
+pub const NOT_HERE: &str = "Se está bajando. Tócalo otra vez en un momento.";
 
 /// How long after the last edit the recent state is written ([`ProjectFiles::keep_recent`]).
 pub const AUTOSAVE_SECS: f64 = 1.0;

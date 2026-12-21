@@ -92,6 +92,8 @@ pub struct State {
     made: Option<u32>,
     /// A pick decoding on the worker ([`decode_pick`]), by its path.
     loading: Option<(PathBuf, Decoding)>,
+    /// A pick of a cloud sound that is still coming ([`ProjectFiles::fetch`]): it decodes once it is here.
+    coming: Option<PathBuf>,
     /// The picker was closed while its pick decodes: it stays, drawing nothing and taking every click, until the pick
     /// lands.
     closing: bool,
@@ -140,7 +142,7 @@ fn opening(state: &mut State, ui: &egui::Ui) -> bool {
     if state.pass + 1 != pass {
         state.picker = None;
         (state.made, state.picked, state.last) = (None, None, None);
-        (state.loading, state.closing) = (None, false);
+        (state.loading, state.closing, state.coming) = (None, false, None);
     }
     state.pass = pass;
     state.picker.is_none() && !state.closing
@@ -378,9 +380,18 @@ fn pick(
             if std::mem::replace(&mut state.changes, changes) != changes {
                 picker.reload();
             }
-            picker.set_loading(state.loading.is_some());
+            picker.set_loading(state.loading.is_some() || state.coming.is_some());
             picker.show(ctx, &app.cx, &*files.sample_library())
         }
+    };
+    // A cloud sound picked before is here now; one that did not come showed why.
+    let action = match (action, state.coming.take()) {
+        (None, Some(path)) if files.fetching(&path) => {
+            state.coming = Some(path);
+            None
+        }
+        (None, Some(path)) if !files.is_remote(&path) => Some(PickerAction::Pick(path)),
+        (action, _) => action,
     };
     match action {
         Some(PickerAction::Import) => {
@@ -399,6 +410,13 @@ fn pick(
             if !state.closing {
                 return Shown::Closed;
             }
+        }
+        Some(PickerAction::Pick(path)) if files.fetch(&path) => {
+            state.loading = None;
+            if let (true, Some(picker)) = (strip, &mut state.picker) {
+                show_strip(picker, &path, None);
+            }
+            state.coming = Some(path);
         }
         Some(PickerAction::Pick(path)) => {
             let (key, read) = (sample_key(files, &path), pick_bytes(files, &path));
@@ -509,7 +527,7 @@ fn close(state: &mut State, audio: &mut AudioLink) {
         preview(picker, audio);
     }
     state.picker = None;
-    (state.loading, state.closing) = (None, false);
+    (state.loading, state.closing, state.coming) = (None, false, None);
 }
 
 /// A fresh picker over the user folder, our bundled `Samples` and imported content's `Drum Samples` in `files`,

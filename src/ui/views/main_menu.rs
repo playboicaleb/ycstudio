@@ -439,6 +439,7 @@ pub fn show(
         }
         MainMenuAction::ImportTheme => app.files.pick_theme(),
         MainMenuAction::Preview(path) => {
+            app.files.fetch(&path);
             let done = sample_picker::decode_file(app.files, &path);
             state.decoding = Some((path, done));
             ctx.request_repaint();

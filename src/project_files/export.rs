@@ -444,6 +444,7 @@ impl ProjectFiles {
             | FileEvent::Folder(_)
             | FileEvent::Copied(_)
             | FileEvent::Library(_)
+            | FileEvent::Fetched(..)
             | FileEvent::SaveCancelled(_) => {}
         }
     }
