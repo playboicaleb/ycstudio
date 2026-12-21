@@ -2,6 +2,8 @@
 //! playable; the view is laid out left of it. It slides in and out ([`State::slide`]). It draws in the background
 //! layer, below the Modules browser's `Order::Middle` backdrop.
 
+mod ai_preset;
+
 use eframe::egui::{self, UiBuilder};
 
 use super::{AppCtx, Nav, Overlay};
@@ -18,6 +20,7 @@ use crate::ui::rack::{Held, RackPanel, create_send, modulation_names, send_targe
 #[derive(Default)]
 pub struct State {
     panel: RackPanel,
+    ai_preset: Option<ai_preset::Dialog>,
     /// How far the rack has slid in: 0 closed … 1 open.
     open: f32,
     /// The channel the rack last showed: it slides out showing that one.
@@ -202,7 +205,17 @@ pub fn show(
     }
     let rate = app.audio.sample_rate().map_or(0.0, |r| r as f32);
     crate::panels::set_text_env(ui.ctx(), app.song.tempo_bpm, rate);
-    let actions = state.panel.show(&mut ui, &app.cx, rect, channel, ch);
+    let mut actions = state.panel.show(&mut ui, &app.cx, rect, channel, ch);
+    if actions.ai_preset {
+        state.ai_preset = Some(ai_preset::Dialog::new(ch.id));
+    }
+    if let Some(dialog) = &mut state.ai_preset {
+        let (closed, changed) = dialog.show(ui.ctx(), ch);
+        actions.replace_song |= changed;
+        if closed {
+            state.ai_preset = None;
+        }
+    }
     state.touch = actions.touch.map(|t| (channel, t)).or(state.touch);
     state.ask_delete = actions
         .ask_delete
