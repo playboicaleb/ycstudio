@@ -1,0 +1,566 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<meta name="theme-color" content="#0f1115" />
+<link rel="apple-touch-icon" href="honeydew-32.png" />
+<link rel="icon" type="image/png" sizes="32x32" href="honeydew-32.png" />
+<title>Biblioteca · YC Studio</title>
+<style>
+  :root { --bg: #0f1115; --card: #181b21; --line: #262a32; --text: #f2f4f7; --dim: #9aa3b2; --accent: #ff4f6d; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.35 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  body { padding: env(safe-area-inset-top) 0 calc(90px + env(safe-area-inset-bottom)); min-height: 100vh; }
+  button, input, select { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  .hidden { display: none !important; }
+  header { display: flex; align-items: center; justify-content: space-between; padding: 18px 16px 6px; }
+  h1 { margin: 0; font-size: 30px; font-weight: 800; letter-spacing: -.02em; }
+  .me { color: var(--dim); font-size: 14px; background: none; border: 0; padding: 6px 0; }
+  .tabs { display: flex; gap: 22px; padding: 6px 16px 0; border-bottom: 1px solid var(--line); }
+  .tab { background: none; border: 0; padding: 10px 0; color: var(--dim); font-weight: 600; border-bottom: 2px solid transparent; }
+  .tab.on { color: var(--text); border-color: var(--text); }
+  .toolbar { display: flex; align-items: center; justify-content: space-between; padding: 12px 16px 4px; gap: 10px; }
+  .crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; color: var(--dim); font-size: 14px; min-width: 0; }
+  .crumbs button { background: none; border: 0; padding: 2px 0; color: var(--dim); }
+  .crumbs button:last-child { color: var(--text); font-weight: 600; }
+  .sort { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 6px 8px; font-size: 14px; }
+  ul { list-style: none; margin: 0; padding: 0 8px; }
+  li.row { display: flex; align-items: center; gap: 12px; padding: 9px 8px; border-radius: 12px; }
+  li.row:active { background: var(--card); }
+  .cover { width: 56px; height: 56px; border-radius: 10px; flex: none; display: grid; place-items: center; font-size: 22px; font-weight: 800; color: rgba(255,255,255,.92); }
+  .cover.folder { background: #232733; color: #ffcf5c; font-size: 28px; }
+  .main { flex: 1; min-width: 0; }
+  .title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sub { color: var(--dim); font-size: 13px; display: flex; align-items: center; gap: 6px; margin-top: 2px; white-space: nowrap; overflow: hidden; }
+  .more { background: none; border: 0; color: var(--dim); font-size: 22px; padding: 8px 6px; line-height: 1; }
+  .empty { color: var(--dim); text-align: center; padding: 48px 24px; }
+  .fab { position: fixed; right: 16px; bottom: calc(18px + env(safe-area-inset-bottom)); background: var(--accent); color: #fff; border: 0;
+    border-radius: 999px; padding: 14px 22px; font-weight: 700; font-size: 16px; box-shadow: 0 6px 24px rgba(255,79,109,.35); }
+  .sheet-bg { position: fixed; inset: 0; background: rgba(0,0,0,.55); z-index: 20; display: flex; align-items: flex-end; justify-content: center; }
+  .sheet { width: 100%; max-width: 520px; background: var(--card); border-radius: 18px 18px 0 0; padding: 10px 0 calc(14px + env(safe-area-inset-bottom)); }
+  .sheet h3 { margin: 6px 18px 8px; font-size: 15px; color: var(--dim); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sheet button.item { display: flex; gap: 14px; align-items: center; width: 100%; background: none; border: 0; text-align: left; padding: 14px 20px; font-size: 16px; }
+  .sheet button.item:active { background: var(--line); }
+  .sheet button.danger { color: #ff7a7a; }
+  .sheet .body { padding: 4px 18px 8px; }
+  .field { width: 100%; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 12px; margin: 6px 0; }
+  .btn { background: var(--accent); color: #fff; border: 0; border-radius: 10px; padding: 12px 16px; font-weight: 700; width: 100%; margin-top: 8px; }
+  .btn.ghost { background: var(--line); color: var(--text); }
+  .note { color: var(--dim); font-size: 13px; }
+  .err { color: #ff8a8a; font-size: 14px; min-height: 1.2em; }
+  .login { max-width: 380px; margin: 0 auto; padding: 60px 22px; }
+  .login h1 { font-size: 34px; margin-bottom: 4px; }
+  .login .switch { background: none; border: 0; color: var(--dim); margin-top: 14px; width: 100%; }
+  .share-row { display: flex; justify-content: space-between; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--line); }
+  .share-row button { background: none; border: 0; color: #ff7a7a; }
+  label.check { display: flex; gap: 8px; align-items: center; color: var(--dim); font-size: 14px; margin: 6px 0; }
+  .toast { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(86px + env(safe-area-inset-bottom)); background: #2a2f39;
+    padding: 10px 16px; border-radius: 10px; font-size: 14px; z-index: 30; }
+</style>
+</head>
+<body>
+<section id="login" class="login hidden">
+  <h1>YC Studio</h1>
+  <p class="note" id="login-note">Entra para ver tu biblioteca. Tus canciones son privadas: solo las ve quien tú elijas.</p>
+  <form id="login-form">
+    <input class="field" id="user" autocomplete="username" autocapitalize="none" placeholder="Usuario" required />
+    <input class="field" id="pass" type="password" autocomplete="current-password" placeholder="Contraseña" required />
+    <div class="err" id="login-err"></div>
+    <button class="btn" id="login-go">Entrar</button>
+  </form>
+  <button class="switch" id="login-switch">¿No tienes cuenta? Crear una</button>
+</section>
+
+<main id="app" class="hidden">
+  <header>
+    <h1>Biblioteca</h1>
+    <button class="me" id="me"></button>
+  </header>
+  <nav class="tabs">
+    <button class="tab on" data-tab="mine">Proyectos</button>
+    <button class="tab" data-tab="shared">Compartido conmigo</button>
+  </nav>
+  <div class="toolbar">
+    <div class="crumbs" id="crumbs"></div>
+    <select class="sort" id="sort" aria-label="Ordenar">
+      <option value="updated">Recientes</option>
+      <option value="name">Nombre</option>
+      <option value="created">Creación</option>
+    </select>
+  </div>
+  <ul id="list"></ul>
+  <div class="empty hidden" id="empty"></div>
+  <button class="fab" id="new">+ Nuevo</button>
+</main>
+<input type="file" id="file" class="hidden" accept=".flm,.flp,.mid,.midi,.zip" />
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const COLORS = [
+    "linear-gradient(135deg,#ff4f6d,#ff9a5c)", "linear-gradient(135deg,#7b5cff,#36c2ff)", "linear-gradient(135deg,#1fc38e,#b4ec51)",
+    "linear-gradient(135deg,#ff5cc8,#7b5cff)", "linear-gradient(135deg,#ffb347,#ffcc33)", "linear-gradient(135deg,#00b4db,#0083b0)",
+    "linear-gradient(135deg,#f953c6,#b91d73)", "linear-gradient(135deg,#43cea2,#185a9d)",
+  ];
+  const params = new URLSearchParams(location.search);
+  const state = { user: null, tab: "mine", folder: params.get("folder") || null, data: null, sort: localStorage.ycSort || "updated", signup: false };
+
+  async function api(path, init = {}) {
+    const opts = { credentials: "same-origin", ...init };
+    if (init.json !== undefined) {
+      opts.method = init.method || "POST";
+      opts.headers = { "content-type": "application/json" };
+      opts.body = JSON.stringify(init.json);
+    }
+    const res = await fetch(`api/${path}`, opts);
+    if (res.status === 401 && path !== "login") {
+      showLogin();
+      throw new Error("Inicia sesión");
+    }
+    const data = res.headers.get("content-type")?.includes("json") ? await res.json() : null;
+    if (!res.ok) throw new Error(data?.error || `Error ${res.status}`);
+    return data;
+  }
+
+  function toast(text) {
+    const t = document.createElement("div");
+    t.className = "toast";
+    t.textContent = text;
+    document.body.append(t);
+    setTimeout(() => t.remove(), 2600);
+  }
+
+  // ---- Login ----
+  function showLogin() {
+    $("app").classList.add("hidden");
+    $("login").classList.remove("hidden");
+  }
+  $("login-switch").addEventListener("click", () => {
+    state.signup = !state.signup;
+    $("login-go").textContent = state.signup ? "Crear cuenta" : "Entrar";
+    $("login-switch").textContent = state.signup ? "Ya tengo cuenta: entrar" : "¿No tienes cuenta? Crear una";
+    $("pass").autocomplete = state.signup ? "new-password" : "current-password";
+    $("login-err").textContent = "";
+  });
+  $("login-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    $("login-err").textContent = "";
+    try {
+      const { user } = await api(state.signup ? "signup" : "login", { json: { username: $("user").value, password: $("pass").value } });
+      state.user = user;
+      $("pass").value = "";
+      start();
+    } catch (err) {
+      $("login-err").textContent = err.message;
+    }
+  });
+
+  // ---- Library ----
+  function start() {
+    $("login").classList.add("hidden");
+    $("app").classList.remove("hidden");
+    $("me").textContent = `@${state.user.username}`;
+    $("sort").value = state.sort;
+    load();
+  }
+
+  async function load() {
+    const folder = state.tab === "shared" && !state.folder ? "shared" : state.folder;
+    try {
+      state.data = await api(`library${folder ? `?folder=${encodeURIComponent(folder)}` : ""}`);
+    } catch (err) {
+      if (state.folder) {
+        state.folder = null;
+        return load();
+      }
+      return toast(err.message);
+    }
+    const url = state.folder ? `?folder=${encodeURIComponent(state.folder)}` : "./";
+    history.replaceState(null, "", url);
+    render();
+  }
+
+  function when(ms) {
+    const d = new Date(ms);
+    const days = Math.floor((Date.now() - ms) / 86400000);
+    if (days < 1 && new Date().getDate() === d.getDate()) return `hoy ${d.toLocaleTimeString("es", { hour: "numeric", minute: "2-digit" })}`;
+    if (days < 7) return d.toLocaleDateString("es", { weekday: "long" });
+    return d.toLocaleDateString("es", { day: "numeric", month: "short", year: days > 300 ? "numeric" : undefined });
+  }
+
+  function render() {
+    const { data } = state;
+    const crumbs = $("crumbs");
+    crumbs.replaceChildren();
+    const crumb = (label, folder) => {
+      const b = document.createElement("button");
+      b.textContent = label;
+      b.addEventListener("click", () => openFolder(folder));
+      crumbs.append(b);
+    };
+    crumb(state.tab === "shared" ? "Compartido" : "Todo", null);
+    for (const f of data.path) {
+      crumbs.append(document.createTextNode("›"));
+      crumb(f.name, f.id);
+    }
+    const by = {
+      updated: (a, b) => b.updated - a.updated,
+      created: (a, b) => (b.created ?? b.updated) - (a.created ?? a.updated),
+      name: (a, b) => a.name.localeCompare(b.name, "es", { sensitivity: "base" }),
+    }[state.sort];
+    const list = $("list");
+    list.replaceChildren();
+    for (const f of [...data.folders].sort(by)) list.append(folderRow(f));
+    for (const s of [...data.songs].sort(by)) list.append(songRow(s));
+    const empty = !data.folders.length && !data.songs.length;
+    $("empty").classList.toggle("hidden", !empty);
+    $("empty").textContent = state.tab === "shared" && !state.folder
+      ? "Nadie te ha compartido nada todavía."
+      : "Vacío. Toca + Nuevo para crear una canción o una carpeta.";
+    $("new").classList.toggle("hidden", state.tab === "shared" && (!state.folder || data.access === "read"));
+  }
+
+  function row(cover, title, sub, onOpen, onMore) {
+    const li = document.createElement("li");
+    li.className = "row";
+    const main = document.createElement("div");
+    main.className = "main";
+    const t = document.createElement("div");
+    t.className = "title";
+    t.textContent = title;
+    const s = document.createElement("div");
+    s.className = "sub";
+    s.textContent = sub;
+    main.append(t, s);
+    const more = document.createElement("button");
+    more.className = "more";
+    more.textContent = "⋯";
+    more.setAttribute("aria-label", "Opciones");
+    more.addEventListener("click", (e) => {
+      e.stopPropagation();
+      onMore();
+    });
+    li.append(cover, main, more);
+    li.addEventListener("click", onOpen);
+    return li;
+  }
+
+  const lock = (item) => (item.shared ? "👥" : "🔒");
+
+  function folderRow(f) {
+    const cover = document.createElement("div");
+    cover.className = "cover folder";
+    cover.textContent = "📁";
+    const owner = f.owner_id !== state.user.id ? `@${f.owner} · ` : "";
+    const sub = `${lock(f)} ${owner}${f.songs} ${f.songs === 1 ? "canción" : "canciones"} · ${when(f.updated)}`;
+    return row(cover, f.name, sub, () => openFolder(f.id), () => folderMenu(f));
+  }
+
+  function songRow(s) {
+    const cover = document.createElement("div");
+    cover.className = "cover";
+    cover.style.background = COLORS[s.color % COLORS.length];
+    cover.textContent = (s.name.trim()[0] || "♪").toUpperCase();
+    const sub = `${lock(s)} @${s.owner} · ${when(s.updated)}${s.ext === "flp" ? " · FL" : ""}`;
+    return row(cover, s.name, sub, () => openSong(s.id), () => songMenu(s));
+  }
+
+  function openFolder(id) {
+    state.folder = id;
+    load();
+  }
+
+  function openSong(id) {
+    location.href = `studio.html?song=${encodeURIComponent(id)}`;
+  }
+
+  // ---- Sheets ----
+  function sheet(title, build) {
+    const bg = document.createElement("div");
+    bg.className = "sheet-bg";
+    const box = document.createElement("div");
+    box.className = "sheet";
+    const h = document.createElement("h3");
+    h.textContent = title;
+    box.append(h);
+    const close = () => bg.remove();
+    build(box, close);
+    bg.append(box);
+    bg.addEventListener("click", (e) => e.target === bg && close());
+    document.body.append(bg);
+    return close;
+  }
+  function item(box, label, action, danger = false) {
+    const b = document.createElement("button");
+    b.className = `item${danger ? " danger" : ""}`;
+    b.textContent = label;
+    b.addEventListener("click", action);
+    box.append(b);
+  }
+  function ask(title, value, ok) {
+    sheet(title, (box, close) => {
+      const body = document.createElement("form");
+      body.className = "body";
+      const input = document.createElement("input");
+      input.className = "field";
+      input.value = value;
+      const err = document.createElement("div");
+      err.className = "err";
+      const go = document.createElement("button");
+      go.className = "btn";
+      go.textContent = "Listo";
+      body.append(input, err, go);
+      body.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        try {
+          await ok(input.value);
+          close();
+        } catch (er) {
+          err.textContent = er.message;
+        }
+      });
+      box.append(body);
+      setTimeout(() => input.focus(), 50);
+    });
+  }
+  function confirmSheet(title, label, ok) {
+    sheet(title, (box, close) => {
+      item(box, label, async () => {
+        close();
+        try {
+          await ok();
+        } catch (er) {
+          toast(er.message);
+        }
+      }, true);
+      item(box, "Cancelar", close);
+    });
+  }
+
+  $("new").addEventListener("click", () =>
+    sheet("Nuevo", (box, close) => {
+      item(box, "🎵  Canción nueva", () => {
+        close();
+        ask("Nombre de la canción", "Mi canción", async (name) => {
+          const { song } = await api("songs", { json: { name, folder: state.folder } });
+          openSong(song.id);
+        });
+      });
+      item(box, "📁  Carpeta nueva", () => {
+        close();
+        ask("Nombre de la carpeta", "Nueva carpeta", async (name) => {
+          await api("folders", { json: { name, parent: state.folder } });
+          load();
+        });
+      });
+      item(box, "⬆️  Importar archivo (FL .flp, .flm, MIDI)", () => {
+        close();
+        $("file").click();
+      });
+    }),
+  );
+
+  $("file").addEventListener("change", async () => {
+    const file = $("file").files[0];
+    $("file").value = "";
+    if (!file) return;
+    let ext = file.name.split(".").pop().toLowerCase();
+    if (ext === "midi") ext = "mid";
+    try {
+      toast("Subiendo…");
+      const { song } = await api("songs", { json: { name: file.name, folder: state.folder, ext } });
+      await api(`songs/${encodeURIComponent(song.id)}/file`, {
+        method: "PUT",
+        headers: { "content-type": "application/octet-stream", "x-file-name": encodeURIComponent(file.name.replace(/\.midi$/i, ".mid")) },
+        body: await file.arrayBuffer(),
+      });
+      toast("Importado ✓");
+      load();
+    } catch (err) {
+      toast(err.message);
+    }
+  });
+
+  function songMenu(s) {
+    const mine = s.owner_id === state.user.id;
+    const canEdit = mine || s.can_edit || state.data.access === "edit" || state.data.access === "own";
+    sheet(s.name, (box, close) => {
+      item(box, "Abrir", () => openSong(s.id));
+      if (canEdit) item(box, "Renombrar", () => {
+        close();
+        ask("Renombrar", s.name, async (name) => {
+          await api(`songs/${encodeURIComponent(s.id)}`, { method: "PATCH", json: { name } });
+          load();
+        });
+      });
+      if (mine) item(box, "Mover a carpeta", () => { close(); moveSheet("song", s); });
+      if (mine) item(box, "Compartir", () => { close(); shareSheet("song", s); });
+      item(box, "Descargar archivo", async () => {
+        close();
+        const res = await fetch(`api/songs/${encodeURIComponent(s.id)}/file`, { credentials: "same-origin" });
+        const url = URL.createObjectURL(await res.blob());
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `${s.name}.${s.ext}`;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 5000);
+      });
+      if (mine) item(box, "Borrar", () => {
+        close();
+        confirmSheet(`¿Borrar "${s.name}"? No se puede deshacer.`, "Borrar canción", async () => {
+          await api(`songs/${encodeURIComponent(s.id)}`, { method: "DELETE" });
+          load();
+        });
+      }, true);
+      item(box, "Cancelar", close);
+    });
+  }
+
+  function folderMenu(f) {
+    const mine = f.owner_id === state.user.id;
+    sheet(f.name, (box, close) => {
+      item(box, "Abrir", () => { close(); openFolder(f.id); });
+      if (mine) {
+        item(box, "Renombrar", () => {
+          close();
+          ask("Renombrar carpeta", f.name, async (name) => {
+            await api(`folders/${encodeURIComponent(f.id)}`, { method: "PATCH", json: { name } });
+            load();
+          });
+        });
+        item(box, "Mover a carpeta", () => { close(); moveSheet("folder", f); });
+        item(box, "Compartir", () => { close(); shareSheet("folder", f); });
+        item(box, "Borrar", () => {
+          close();
+          confirmSheet(`¿Borrar "${f.name}" y todo lo que tiene dentro? No se puede deshacer.`, "Borrar carpeta", async () => {
+            await api(`folders/${encodeURIComponent(f.id)}`, { method: "DELETE" });
+            load();
+          });
+        }, true);
+      }
+      item(box, "Cancelar", close);
+    });
+  }
+
+  // Moves into one of the user's own folders, browsing from the top.
+  async function moveSheet(type, thing) {
+    const pick = async (parent, trail) => {
+      const data = await api(`library${parent ? `?folder=${encodeURIComponent(parent)}` : ""}`);
+      sheet(`Mover "${thing.name}" a: ${trail.join(" › ") || "Todo"}`, (box, close) => {
+        item(box, "✅  Mover aquí", async () => {
+          close();
+          try {
+            const path = type === "song" ? `songs/${encodeURIComponent(thing.id)}` : `folders/${encodeURIComponent(thing.id)}`;
+            await api(path, { method: "PATCH", json: type === "song" ? { folder: parent } : { parent } });
+            toast("Movido ✓");
+            load();
+          } catch (err) {
+            toast(err.message);
+          }
+        });
+        for (const f of data.folders.filter((f) => f.id !== thing.id && f.owner_id === state.user.id)) {
+          item(box, `📁  ${f.name}`, () => { close(); pick(f.id, [...trail, f.name]); });
+        }
+        item(box, "Cancelar", close);
+      });
+    };
+    pick(null, []);
+  }
+
+  async function shareSheet(type, thing) {
+    const { shares } = await api(`shares?type=${type}&id=${encodeURIComponent(thing.id)}`);
+    sheet(`Compartir "${thing.name}"`, (box, close) => {
+      const body = document.createElement("form");
+      body.className = "body";
+      const note = document.createElement("p");
+      note.className = "note";
+      note.textContent = type === "folder"
+        ? "Quien elijas verá esta carpeta y todo lo que tiene dentro. Lo demás sigue privado."
+        : "Solo esta canción. Lo demás sigue privado.";
+      body.append(note);
+      for (const s of shares) {
+        const r = document.createElement("div");
+        r.className = "share-row";
+        const who = document.createElement("span");
+        who.textContent = `@${s.username} · ${s.can_edit ? "puede editar" : "solo ver"}`;
+        const x = document.createElement("button");
+        x.type = "button";
+        x.textContent = "Quitar";
+        x.addEventListener("click", async () => {
+          await api(`shares/${encodeURIComponent(s.id)}`, { method: "DELETE" });
+          close();
+          shareSheet(type, thing);
+          load();
+        });
+        r.append(who, x);
+        body.append(r);
+      }
+      const input = document.createElement("input");
+      input.className = "field";
+      input.placeholder = "Usuario de tu amigo";
+      input.autocapitalize = "none";
+      const label = document.createElement("label");
+      label.className = "check";
+      const edit = document.createElement("input");
+      edit.type = "checkbox";
+      edit.checked = true;
+      label.append(edit, "Puede editar");
+      const err = document.createElement("div");
+      err.className = "err";
+      const go = document.createElement("button");
+      go.className = "btn";
+      go.textContent = "Compartir";
+      body.append(input, label, err, go);
+      body.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        try {
+          await api("shares", { json: { type, id: thing.id, username: input.value.replace(/^@/, ""), canEdit: edit.checked } });
+          close();
+          toast("Compartido ✓");
+          load();
+        } catch (er) {
+          err.textContent = er.message;
+        }
+      });
+      box.append(body);
+    });
+  }
+
+  document.querySelectorAll(".tab").forEach((t) =>
+    t.addEventListener("click", () => {
+      document.querySelectorAll(".tab").forEach((x) => x.classList.toggle("on", x === t));
+      state.tab = t.dataset.tab;
+      state.folder = null;
+      load();
+    }),
+  );
+  $("sort").addEventListener("change", () => {
+    state.sort = localStorage.ycSort = $("sort").value;
+    render();
+  });
+  $("me").addEventListener("click", () =>
+    sheet(`@${state.user.username}`, (box, close) => {
+      item(box, "Cerrar sesión", async () => {
+        await api("logout", { method: "POST" });
+        location.href = "./";
+      }, true);
+      item(box, "Cancelar", close);
+    }),
+  );
+  addEventListener("pageshow", (e) => e.persisted && state.user && load());
+
+  api("me")
+    .then(({ user }) => {
+      if (!user) return showLogin();
+      state.user = user;
+      start();
+    })
+    .catch(() => showLogin());
+})();
+</script>
+</body>
+</html>

@@ -706,8 +706,17 @@ impl ProjectFiles {
                 }
             }));
         }
+        // The web keeps no recent state; under the cloud library's page, the cloud takes the song's unsaved changes.
         #[cfg(target_arch = "wasm32")]
-        let _ = song;
+        if self.changed && web::cloud_autosaves() {
+            match (self.codec.write)(&song) {
+                Ok(bytes) => {
+                    let name = self.path.as_deref().and_then(Path::file_name);
+                    web::cloud_autosave(name.map(|n| n.to_string_lossy()).as_deref(), &bytes);
+                }
+                Err(err) => web_sys::console::error_1(&format!("autosave: {err}").into()),
+            }
+        }
     }
 
     /// Where the recent state goes: [`RECENT_STATE`] in the user root, on disk only. Tests write into temp folders
@@ -725,7 +734,9 @@ impl ProjectFiles {
     /// a focus loss, a close, Android's `onPause`, iOS's resign-active). Nothing is written while nothing changed.
     /// Returns how long until it is due, for a repaint then.
     pub fn keep_recent(&mut self, song: &Song, now: f64, leaving: bool) -> Option<f64> {
-        if std::mem::take(&mut self.recent_touched) && self.recent_path().is_some() {
+        if std::mem::take(&mut self.recent_touched)
+            && (self.recent_path().is_some() || cloud_autosaves())
+        {
             self.recent_due = Some(now + AUTOSAVE_SECS);
         }
         let due = self.recent_due?;
@@ -1614,6 +1625,16 @@ pub(crate) fn read_limited(reader: impl Read, max: u64) -> Result<Vec<u8>, Strin
 
 /// The file in the user root the recent state goes to ([`ProjectFiles::autosave`]).
 pub(crate) const RECENT_STATE: &str = "recent.state";
+
+/// The host page's cloud keeps the song as edits settle ([`ProjectFiles::keep_recent`]); only on the web.
+#[cfg(target_arch = "wasm32")]
+fn cloud_autosaves() -> bool {
+    web::cloud_autosaves()
+}
+#[cfg(not(target_arch = "wasm32"))]
+fn cloud_autosaves() -> bool {
+    false
+}
 
 /// How long after the last edit the recent state is written ([`ProjectFiles::keep_recent`]).
 pub const AUTOSAVE_SECS: f64 = 1.0;

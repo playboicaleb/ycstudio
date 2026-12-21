@@ -1,0 +1,28 @@
+#!/bin/sh
+# The cloud site (Cloudflare Pages, see cloud/README.md) from a web build: `tools/cloud-site.sh <dist> <site>` makes
+# <site> the library page at `/`, the editor at `/studio.html` (the build's index.html with cloud/site/studio-cloud.js
+# loaded first), and the API in `functions/`. <dist> is tools/web-dist.sh's output; its content/ is copied too unless
+# <site> already has it.
+set -eu
+cd "$(dirname "$0")/.."
+dist=$1 site=$2
+mkdir -p "$site"
+find "$site" -maxdepth 1 -type f \( -name 'honeydew-*' -o -name '*.html' -o -name '*.html.gz' \) -delete
+rm -rf "$site/snippets" "$site/functions"
+for f in "$dist"/*; do
+    case $(basename "$f") in
+    content) [ -d "$site/content" ] || cp -r "$f" "$site/" ;;
+    index.html | index.html.gz) ;;
+    *) cp -r "$f" "$site/" ;;
+    esac
+done
+# The editor: the cloud hook inline (deploy/_headers caches every .js for good) before the build's own scripts.
+awk -v hook=cloud/site/studio-cloud.js '
+    { sub(/<title>Honeydew<\/title>/, "<title>YC Studio</title>") }
+    /<head>/ && !done { print; print "    <script>"; while ((getline line < hook) > 0) print line; print "    </script>"; done = 1; next }
+    { print }' "$dist/index.html" >"$site/studio.html"
+grep -q 'ycstudioCloud' "$site/studio.html"
+gzip -9 -k -n -f "$site/studio.html"
+cp cloud/site/index.html "$site/"
+cp -r cloud/functions "$site/functions"
+touch "$site/.nojekyll"

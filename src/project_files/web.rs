@@ -155,6 +155,48 @@ async fn playground_locate(
     Ok(found)
 }
 
+/// The host page's cloud (`globalThis.ycstudioCloud`), when the editor runs under the cloud library's page: its
+/// `save({ name, types, bytes })` answers as Playground's Save As does, and `autosave({ name, bytes })` takes the song
+/// once edits settle ([`super::ProjectFiles::keep_recent`]), `name` null for a song with no file yet.
+fn cloud() -> Option<JsValue> {
+    let cloud = Reflect::get(
+        &web_sys::js_sys::global(),
+        &JsValue::from_str("ycstudioCloud"),
+    )
+    .ok()?;
+    (cloud.is_object()).then_some(cloud)
+}
+
+/// The host page keeps the song in its cloud as edits settle ([`cloud`]).
+pub(crate) fn cloud_autosaves() -> bool {
+    cloud().is_some_and(|c| {
+        Reflect::get(&c, &JsValue::from_str("autosave")).is_ok_and(|f| f.is_function())
+    })
+}
+
+/// Hands the song's `bytes` to the cloud's `autosave` ([`cloud`]); a failure is logged.
+pub(crate) fn cloud_autosave(name: Option<&str>, bytes: &[u8]) {
+    let Some(cloud) = cloud() else { return };
+    let request = web_sys::js_sys::Object::new();
+    let name = name.map_or(JsValue::NULL, JsValue::from_str);
+    let called = Reflect::set(&request, &JsValue::from_str("name"), &name)
+        .and_then(|_| {
+            Reflect::set(
+                &request,
+                &JsValue::from_str("bytes"),
+                &Uint8Array::from(bytes),
+            )
+        })
+        .and_then(|_| Reflect::get(&cloud, &JsValue::from_str("autosave")))
+        .and_then(|f| {
+            f.unchecked_into::<web_sys::js_sys::Function>()
+                .call1(&cloud, &request)
+        });
+    if let Err(err) = called {
+        web_sys::console::error_1(&JsValue::from_str(&format!("autosave: {}", text(&err))));
+    }
+}
+
 /// Playground's file store (`globalThis.playgroundFiles`), when the page runs inside Playground.
 fn playground_files() -> Option<JsValue> {
     let files = Reflect::get(
@@ -169,7 +211,7 @@ impl WebFiles {
     /// A save inside Playground: its Save As (`playgroundFiles.saveAs({ name, types, bytes })`), which keeps the file
     /// in Playground's Files or downloads it. Saved once it answers; a cancelled one finishes with no event, as a
     /// cancelled desktop dialog does.
-    fn save_in_playground(&self, files: &JsValue, name: &str, bytes: &[u8]) {
+    fn save_in_playground(&self, files: &JsValue, method: &str, name: &str, bytes: &[u8]) {
         let ext = Path::new(name)
             .extension()
             .map(|e| e.to_string_lossy().into_owned());
@@ -183,7 +225,7 @@ impl WebFiles {
         let call = set("name", &JsValue::from_str(name))
             .and_then(|_| set("types", &types))
             .and_then(|_| set("bytes", &Uint8Array::from(bytes)))
-            .and_then(|_| Reflect::get(files, &JsValue::from_str("saveAs")))
+            .and_then(|_| Reflect::get(files, &JsValue::from_str(method)))
             .and_then(|save_as| {
                 save_as
                     .unchecked_into::<web_sys::js_sys::Function>()
@@ -290,8 +332,11 @@ impl FileProvider for WebFiles {
         let name = path
             .file_name()
             .map_or_else(|| path.to_string_lossy(), |name| name.to_string_lossy());
+        if let Some(cloud) = cloud() {
+            return self.save_in_playground(&cloud, "save", &name, &bytes);
+        }
         if let Some(files) = playground_files() {
-            return self.save_in_playground(&files, &name, &bytes);
+            return self.save_in_playground(&files, "saveAs", &name, &bytes);
         }
         let event = match download(&name, &bytes) {
             Ok(()) => FileEvent::Saved(PathBuf::from(name.as_ref())),

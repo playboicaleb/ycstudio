@@ -1,0 +1,16 @@
+# YC Studio cloud library
+
+The start screen (Biblioteca), accounts and cloud saving, on Cloudflare Pages with D1.
+
+- `site/index.html`: the library: projects and folders, `+ Nuevo` (song, folder, import of `.flp`/`.flm`/MIDI), sort,
+  sharing, the "Compartido conmigo" tab.
+- `site/studio-cloud.js`: inlined at the top of the editor's page (`studio.html`). It opens `studio.html?song=<id>`
+  by dropping the song's file on the editor, and sets `globalThis.ycstudioCloud`, which the editor calls for every
+  save and, once edits settle, every autosave (`src/project_files/web.rs`).
+- `functions/api/[[path]].js`: the API (Pages Functions), with D1 bound as `DB`.
+- `schema.sql`: the D1 tables. Everything is private to its owner; a row in `shares` opens one song or one folder
+  (and all inside it) to one user, to read or to edit.
+
+Build and publish: `tools/web-dist.sh` (or `trunk build --release` + `wasm-opt`), then
+`tools/cloud-site.sh dist <gh-pages checkout>` and push the gh-pages branch: the Pages project builds from it with no
+build command. Locally: `wrangler pages dev <site> --d1 DB=<database id>` from inside the site folder.
