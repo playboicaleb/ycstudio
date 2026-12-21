@@ -247,8 +247,8 @@
     <!-- wasm-opt off here: tools/web-dist.sh runs `wasm-opt -O3` itself after Trunk, as OpenPlayground's build does. -->
     
 <script type="module">
-import init, * as bindings from './honeydew-af3f7c501c4eb3c3.js';
-const wasm = await init({ module_or_path: './honeydew-af3f7c501c4eb3c3_bg.wasm' });
+import init, * as bindings from './honeydew-64d8e78d24c48028.js';
+const wasm = await init({ module_or_path: './honeydew-64d8e78d24c48028_bg.wasm' });
 
 
 window.wasmBindings = bindings;
@@ -327,7 +327,7 @@ dispatchEvent(new CustomEvent("TrunkApplicationStarted", {detail: {wasm}}));
         display: none;
       }
     </style>
-  <link rel="modulepreload" href="./honeydew-af3f7c501c4eb3c3.js" crossorigin="anonymous"><link rel="preload" href="./honeydew-af3f7c501c4eb3c3_bg.wasm.gz" as="fetch" crossorigin="anonymous"></head>
+  <link rel="modulepreload" href="./honeydew-64d8e78d24c48028.js" crossorigin="anonymous"><link rel="preload" href="./honeydew-64d8e78d24c48028_bg.wasm.gz" as="fetch" crossorigin="anonymous"></head>
   <body>
     <canvas id="the_canvas_id"></canvas>
     <p id="unsupported">Honeydew needs a newer browser: Chrome 96, Firefox 113 or Safari 16.4, or later.</p>
