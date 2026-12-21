@@ -61,3 +61,52 @@ fn an_instrument_without_sound_leaves_nothing() {
             .is_err()
     );
 }
+
+/// The web: the library's page opens the editor to play a recorded instrument, whose files come one by one.
+#[test]
+fn a_plugin_from_the_cloud_comes_whole_and_gets_a_channel() {
+    let mem = MemFiles::default();
+    let sfz = "\u{1}plugins/Pad (@ana)/Pad.sfz";
+    {
+        let mut cloud = mem.0.borrow_mut();
+        let text = b"<region> sample=Pad/C3.ogg pitch_keycenter=60".to_vec();
+        cloud.cloud.insert(sfz.into(), text);
+        (cloud.cloud).insert("\u{1}plugins/Pad (@ana)/Pad/C3.ogg".into(), b"ogg".to_vec());
+        cloud.cloud.insert("Kit/kick.wav".into(), b"wav".to_vec());
+        cloud
+            .cloud
+            .insert("\u{1}plugins/../out.sfz".into(), b"no".to_vec());
+        cloud
+            .cloud
+            .insert(format!("\u{1}use/{sfz}"), b"not a file".to_vec());
+    }
+    let mut rig = Rig::new();
+    rig.app.files = ProjectFiles::with_provider(Box::new(mem.clone()));
+    rig.app.song = Song::default();
+    mem.list_cloud();
+    rig.frame(vec![]);
+    let dir = rig.app.files.soundfonts_dir().unwrap();
+    let path = dir.join("Grabados/Pad (@ana)/Pad.sfz");
+    assert!(rig.app.files.fetching(&path));
+    assert_eq!(rig.app.song.channels.len(), 1, "not before it is here");
+    let mut asked = mem.0.borrow().fetches.clone();
+    asked.sort();
+    assert_eq!(
+        asked,
+        [
+            "\u{1}plugins/Pad (@ana)/Pad.sfz",
+            "\u{1}plugins/Pad (@ana)/Pad/C3.ogg"
+        ]
+    );
+    mem.deliver();
+    rig.frame(vec![]);
+    rig.frame(vec![]);
+    assert_eq!(rig.app.song.channels.len(), 2);
+    let channel = &rig.app.song.channels[1];
+    assert_eq!(channel.name, "Pad");
+    let data = channel.rack.modules[0].file.custom_data.as_deref();
+    let sf2d = crate::flm::sf2d::Sf2d::read(data.unwrap()).unwrap();
+    assert_eq!(rig.app.files.library_path(&sf2d.path), Some(path));
+    rig.frame(vec![]);
+    assert_eq!(rig.app.song.channels.len(), 2, "once");
+}

@@ -57,6 +57,7 @@ mod themes;
 pub use soundfonts::{SF2_EXT, SFZ_EXT, SOUNDFONT_EXTS, SOUNDFONTS_FOLDER};
 pub(crate) use soundfonts::{in_library, in_user_folder, is_sfz, is_soundfont};
 mod samples;
+use samples::CAPTURED;
 pub use samples::{RECORDINGS_FOLDER, SAMPLE_EXTS, SAMPLES_FOLDER};
 pub(crate) mod content;
 #[cfg(not(target_arch = "wasm32"))]
@@ -432,6 +433,8 @@ pub struct ProjectFiles {
     user_copies: MemoryLibrary,
     /// The cloud library's sounds not here yet, whose copy in `user_copies` is empty: whether each is on its way.
     remote: BTreeMap<PathBuf, bool>,
+    /// The recorded instrument the cloud library's page opened the editor to play ([`CLOUD_USE`]).
+    use_plugin: Option<PathBuf>,
     /// The export waiting for the [`OVERWRITE_TAG`] question.
     export_asked: Option<export::Asked>,
     /// The export that went ahead, until [`Self::take_export`] hands it over.
@@ -576,6 +579,7 @@ impl ProjectFiles {
             preset_named: false,
             user_copies: MemoryLibrary::default(),
             remote: BTreeMap::new(),
+            use_plugin: None,
             export_asked: None,
             exported: None,
             export_saving: None,
@@ -757,10 +761,15 @@ impl ProjectFiles {
     /// The cloud library's sounds ([`FileEvent::Library`]): listed in [`Self::cloud_dir`], empty until each is asked
     /// for ([`Self::fetch`]), as a big kit is more than a phone's tab can hold.
     fn cloud_library(&mut self, files: Vec<String>) {
-        let Some(dir) = self.cloud_dir() else { return };
         for path in files {
-            let target = dir.join(&path);
-            if !Self::stays_inside(Path::new(&path)) || self.user_file_exists(&target) {
+            if let Some(path) = path.strip_prefix(CLOUD_USE) {
+                self.use_plugin = self.cloud_target(path);
+                continue;
+            }
+            let Some(target) = self.cloud_target(&path) else {
+                continue;
+            };
+            if self.user_file_exists(&target) {
                 continue;
             }
             match self.write_user_file(&target, Vec::new()) {
@@ -771,35 +780,85 @@ impl ProjectFiles {
         self.library_changes += 1;
     }
 
-    /// Asks the cloud library for the sound at `path` if it is not here yet; returns whether it is still to come.
-    pub fn fetch(&mut self, path: &Path) -> bool {
-        let Some(asked) = self.remote.get_mut(path) else {
-            return false;
+    /// Where the cloud library's file `path` is listed: a recorded instrument's ([`CLOUD_PLUGINS`]) in the folder the
+    /// Mac keeps its own in, any other in [`Self::cloud_dir`]. `None` for a path that would leave it.
+    fn cloud_target(&self, path: &str) -> Option<PathBuf> {
+        let (dir, path) = match path.strip_prefix(CLOUD_PLUGINS) {
+            Some(path) => (self.soundfonts_dir()?.join(CAPTURED), path),
+            None => (self.cloud_dir()?, path),
         };
-        if !std::mem::replace(asked, true)
-            && let Some(relative) = self.cloud_dir().and_then(|dir| {
-                let parts = path.strip_prefix(dir).ok()?.iter();
-                Some(parts.map(|p| p.to_string_lossy()).collect::<Vec<_>>())
-            })
-        {
-            self.provider.fetch(relative.join("/"));
+        Self::stays_inside(Path::new(path)).then(|| dir.join(path))
+    }
+
+    /// The path [`Self::cloud_target`] put at `target`.
+    fn cloud_path(&self, target: &Path) -> Option<String> {
+        let plugins = self.soundfonts_dir()?.join(CAPTURED);
+        let (prefix, relative) = match target.strip_prefix(plugins) {
+            Ok(relative) => (CLOUD_PLUGINS, relative),
+            Err(_) => ("", target.strip_prefix(self.cloud_dir()?).ok()?),
+        };
+        let parts: Vec<_> = relative.iter().map(|p| p.to_string_lossy()).collect();
+        Some(format!("{prefix}{}", parts.join("/")))
+    }
+
+    /// The files still in the cloud library that the one at `path` needs to play: itself, and all an instrument's (an
+    /// SFZ's samples, which the cloud lists in a folder with it).
+    fn remote_of(&self, path: &Path) -> Vec<PathBuf> {
+        let plugins = self.soundfonts_dir().map(|dir| dir.join(CAPTURED));
+        let whole = |dir: &&Path| {
+            is_sfz(path)
+                && plugins
+                    .as_ref()
+                    .is_some_and(|p| dir.starts_with(p) && *dir != p)
+        };
+        match path.parent().filter(whole) {
+            Some(dir) => (self.remote.keys())
+                .filter(|p| p.starts_with(dir))
+                .cloned()
+                .collect(),
+            None => (self.remote.get_key_value(path).into_iter())
+                .map(|(p, _)| p.clone())
+                .collect(),
         }
-        true
+    }
+
+    /// Asks the cloud library for the sound at `path` ([`Self::remote_of`]) if it is not here yet; returns whether it
+    /// is still to come.
+    pub fn fetch(&mut self, path: &Path) -> bool {
+        let needed = self.remote_of(path);
+        for path in &needed {
+            let asked = self.remote.insert(path.clone(), true);
+            if asked != Some(true)
+                && let Some(path) = self.cloud_path(path)
+            {
+                self.provider.fetch(path);
+            }
+        }
+        !needed.is_empty()
     }
 
     /// Whether the sound at `path` is only listed: its bytes are still in the cloud library.
     pub fn is_remote(&self, path: &Path) -> bool {
-        self.remote.contains_key(path)
+        !self.remote_of(path).is_empty()
     }
 
     /// Whether the sound at `path` was asked for ([`Self::fetch`]) and is still on its way.
     pub fn fetching(&self, path: &Path) -> bool {
-        self.remote.get(path) == Some(&true)
+        (self.remote_of(path).iter()).any(|p| self.remote.get(p) == Some(&true))
+    }
+
+    /// The recorded instrument to open the editor with, once all of it is here: given once.
+    pub(crate) fn take_use_plugin(&mut self) -> Option<PathBuf> {
+        let path = self.use_plugin.clone()?;
+        if self.fetch(&path) {
+            return None;
+        }
+        self.use_plugin.take()
     }
 
     /// A sound [`Self::fetch`] asked for came, or did not: then it can be asked for again.
     fn cloud_fetched(&mut self, path: &str, bytes: Result<Vec<u8>, String>) {
-        let Some(target) = self.cloud_dir().map(|dir| dir.join(path)) else {
+        let Some(target) = self.cloud_target(path) else {
             return;
         };
         let Some(asked) = self.remote.get_mut(&target) else {
@@ -812,7 +871,11 @@ impl ProjectFiles {
         });
         match kept {
             Ok(()) => drop(self.remote.remove(&target)),
-            Err(err) => self.fail(READ_FAILED, format!("{path}: {err}")),
+            Err(err) => {
+                // Not asked for again each frame.
+                self.use_plugin = None;
+                self.fail(READ_FAILED, format!("{path}: {err}"));
+            }
         }
     }
 
@@ -1771,6 +1834,12 @@ fn cloud_autosaves() -> bool {
 
 /// The folder in the samples folder that holds the web's cloud library ([`FileEvent::Library`]).
 pub const CLOUD_FOLDER: &str = "Mis sonidos";
+
+/// Starts the path of a recorded instrument's file in the cloud library's list ([`FileEvent::Library`]): each instrument
+/// is a folder with its SFZ and samples. No sound's path has a control character.
+const CLOUD_PLUGINS: &str = "\u{1}plugins/";
+/// Starts an entry of that list that is no file: the instrument (its SFZ's path) the editor was opened to play.
+const CLOUD_USE: &str = "\u{1}use/";
 
 /// Why a sound of the cloud library does not read before it came ([`ProjectFiles::fetch`]).
 pub const NOT_HERE: &str = "Se está bajando. Tócalo otra vez en un momento.";

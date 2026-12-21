@@ -2939,6 +2939,7 @@ impl HoneydewApp {
         self.file_drop(ctx, &metrics, tick);
         self.freeze_landed(ctx, tick);
         self.capture_landed(ctx);
+        self.use_cloud_plugin(tick);
         self.quit(ctx);
         self.flash(ctx, &metrics);
         if self.current_channel() != was_current {

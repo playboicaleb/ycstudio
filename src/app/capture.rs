@@ -13,13 +13,14 @@ use honeydew_audio::sample::{SampleData, decode_with_limit};
 use super::HoneydewApp;
 use super::freeze::Freezing;
 use crate::flm::sf2d::Sf2d;
+use crate::project_files::ProjectFiles;
 use crate::project_files::export::{Export, Exporting, Job, NO_AUDIO_RATE, Split};
 use crate::render::{Remainder, Render, RenderError, RenderRange, RenderSpec};
 use crate::sample_cache::{SampleCache, reader};
 use crate::song::{ChannelKind, Song, SynthKind, capture};
 use crate::ui::main_menu::library::FORBIDDEN;
 use crate::ui::save_dialog::{ExportFormat, RenderPage};
-use crate::ui::views::{Nav, Overlay};
+use crate::ui::views::{Nav, Overlay, SongEdit};
 
 const CUTTING: &str = "Armando el instrumento...";
 const NOTHING: &str = "Este instrumento no suena, no hay nada que grabar";
@@ -151,6 +152,20 @@ impl HoneydewApp {
         self.files.message = Some(lines);
     }
 
+    /// The recorded instrument the library's page opened the editor with, once it is here: on a channel of its own.
+    pub(super) fn use_cloud_plugin(&mut self, tick: u64) {
+        let Some(path) = self.files.take_use_plugin() else {
+            return;
+        };
+        let Some(channel) = add_player(&mut self.song, &self.files, &path) else {
+            return;
+        };
+        let name = path.file_stem().unwrap_or_default().to_string_lossy();
+        self.song.channels[channel].name = name.into_owned();
+        self.selected_channel = channel;
+        self.song_edited(SongEdit::Final, tick);
+    }
+
     /// How alike the instrument at `path` plays the check notes to how the original did.
     // ponytail: four notes rendered on the UI thread, some tenths of a second; a worker if it is ever felt.
     fn captured_likeness(&self, path: &std::path::Path, cut: &Cut) -> Option<f32> {
@@ -158,14 +173,8 @@ impl HoneydewApp {
             tempo_bpm: self.song.tempo_bpm,
             ..Song::default()
         };
-        song.add_channel(ChannelKind::Synth(SynthKind::SoundFontPlayer));
-        let channel = song.channels.last_mut()?;
-        let sf2d = Sf2d {
-            path: self.files.shorthand(path)?,
-            patch: 0,
-        };
-        channel.rack.modules.first_mut()?.file.custom_data = Some(sf2d.write(None).ok()?);
-        let id = channel.id;
+        let index = add_player(&mut song, &self.files, path)?;
+        let id = song.channels[index].id;
         let song = capture::song(&song, id, &capture::checks())?;
         let mut samples = SampleCache::default();
         samples.load(&song, &reader(&self.files));
@@ -198,6 +207,21 @@ impl HoneydewApp {
             cut.slots.rate,
         ))
     }
+}
+
+/// Adds a SoundFont Player channel that plays the recorded instrument at `path` to `song`.
+fn add_player(song: &mut Song, files: &ProjectFiles, path: &std::path::Path) -> Option<usize> {
+    let sf2d = Sf2d {
+        path: files.shorthand(path)?,
+        patch: 0,
+    };
+    let data = sf2d.write(None).ok()?;
+    let kind = ChannelKind::Synth(SynthKind::SoundFontPlayer);
+    let index = song.insert_channel(song.channels.len(), kind)?;
+    let module = song.channels[index].rack.modules.first_mut()?;
+    module.file.custom_data = Some(data);
+    files.name_module(module, path);
+    Some(index)
 }
 
 /// Stands for the samples' folder in [`Cut::text`] until it is known.
