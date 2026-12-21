@@ -1,5 +1,5 @@
 // The web's audio input (src/recording/web_input.rs): the microphone (getUserMedia) at the engine's rate, its frames
-// handed to `onFrames` as a mono Float32Array, from a ScriptProcessorNode (an AudioWorklet would need its own module
+// handed to `onFrames` as a mono Float32Array with the input's latency in seconds, from a ScriptProcessorNode (an AudioWorklet would need its own module
 // file and a thread-safe ring; this runs on the page's thread, as cpal's web output does). `onFail` is called once
 // when the microphone is refused or lost. Returns a stop function.
 //
@@ -72,8 +72,11 @@ export function openMic(rate, onFrames, onFail) {
       const mute = ctx.createGain();
       mute.gain.value = 0;
       const raise = phone() ? makeRaise(rate) : (frames) => frames;
+      // The microphone's own latency; a browser that does not tell the output's (older Safari) has it added here, as
+      // the two only count together. Guesses, for what a calibration then corrects.
+      const latency = (stream.getAudioTracks()[0]?.getSettings?.().latency || 0.01) + ("outputLatency" in ctx ? 0 : 0.015);
       node.onaudioprocess = (e) => {
-        if (!stopped) onFrames(raise(e.inputBuffer.getChannelData(0)));
+        if (!stopped) onFrames(raise(e.inputBuffer.getChannelData(0)), latency);
       };
       source.connect(node);
       node.connect(mute);

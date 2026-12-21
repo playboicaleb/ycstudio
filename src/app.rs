@@ -1843,6 +1843,8 @@ impl HoneydewApp {
         // Honeydew change (#129): `Input gain` scales the input before monitoring, recording and `Calibrate` hear it.
         if let Some(ring) = &ring {
             ring.set_gain(10f32.powf(self.settings.input_gain_db / 20.0));
+            let trim = self.settings.latency_trim_ms * ring.rate() as f32 / 1000.0;
+            ring.set_trim(trim.round() as i32);
         }
         let ports = self.input_ports();
         let built =

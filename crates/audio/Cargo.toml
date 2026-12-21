@@ -30,3 +30,7 @@ os-engine = { path = "../../vendor/lemon-studio/os-engine" }
 # THIRD_PARTY_NOTICES.md.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 signalsmith-stretch = "0.1.3"
+
+# The page's clock (`device::web_clock`).
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2.129"

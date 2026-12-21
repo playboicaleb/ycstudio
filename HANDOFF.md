@@ -14,6 +14,9 @@ Update this file after each task (DONE + commit hash). The full task description
 6. TODO Freeze tracks with third-party plugins so the phone can hear them.
 7. DONE (see git log: "Mac self-update") `src/app/mac_update.rs` + `YC-Studio-Mac.txt` in the release. Not yet tested
    on a real Mac: check that a build installed in /Applications updates itself to the next run.
+9. DONE (2026-12-21, web) Phone recording: louder microphone, takes aligned by the browser's clocks
+   (`InputRing::stamp`/`latency`, `recLatencyTrimMs` from Calibrate); Safari's stopped audio resumes; "Importar desde
+   un link de Drive" (`driveScan` in the library page, `drive/` in the API). To confirm on the owner's iPhone.
 8. TODO Merge `mac-build` into `cloud-library`, deploy the web, check the site and the Mac download.
 
 ## Task details

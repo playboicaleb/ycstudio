@@ -20,7 +20,7 @@ const RING_SECONDS: usize = 2;
 /// Holds the microphone open while it lives: dropped, the stream and its context close.
 struct Mic {
     stop: web_sys::js_sys::Function,
-    _frames: Closure<dyn FnMut(web_sys::js_sys::Float32Array)>,
+    _frames: Closure<dyn FnMut(web_sys::js_sys::Float32Array, f64)>,
     _fail: Closure<dyn FnMut(String)>,
 }
 
@@ -35,11 +35,12 @@ pub fn open_input(rate: u32) -> Result<Opened, String> {
     let ring = Arc::new(InputRing::new(1, rate, rate as usize * RING_SECONDS));
     let (filled, failed) = (ring.clone(), ring.clone());
     let mut buffer = Vec::new();
-    let frames = Closure::<dyn FnMut(web_sys::js_sys::Float32Array)>::new(
-        move |data: web_sys::js_sys::Float32Array| {
+    let frames = Closure::<dyn FnMut(web_sys::js_sys::Float32Array, f64)>::new(
+        move |data: web_sys::js_sys::Float32Array, latency: f64| {
             buffer.resize(data.length() as usize, 0.0);
             data.copy_to(&mut buffer);
             filled.push(buffer.iter().copied());
+            filled.stamp(honeydew_audio::device::web_clock() - latency);
         },
     );
     let fail = Closure::<dyn FnMut(String)>::new(move |err: String| {

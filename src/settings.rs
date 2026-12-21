@@ -369,6 +369,10 @@ pub struct Settings {
     /// lowered by it before monitoring, recording and `Calibrate` hear it. 0 by default.
     #[serde(rename = "recInputGainDb")]
     pub input_gain_db: f32,
+    /// What the last `Calibrate` found beyond the browser's own latency figures, in ms (our own key; the web only,
+    /// [`honeydew_audio::input::InputRing::set_trim`]): kept, so one calibration a device is enough. 0 by default.
+    #[serde(rename = "recLatencyTrimMs")]
+    pub latency_trim_ms: f32,
     /// `Show value while dragging` (our own key; Honeydew change, #171): a dragged knob or slider shows its value in a
     /// bubble by the finger or pointer (`ui::widgets::set_value_bubble`). On by default.
     #[serde(rename = "showValueWhileDragging")]
@@ -378,6 +382,9 @@ pub struct Settings {
     #[serde(rename = "libraryFolders")]
     pub library_folders: Vec<String>,
 }
+
+/// The range of [`Settings::latency_trim_ms`]: past it a calibration heard something else.
+pub const LATENCY_TRIM_MS: std::ops::RangeInclusive<f32> = -300.0..=300.0;
 
 /// `Input gain`'s range in dB.
 pub const INPUT_GAIN_DB: std::ops::RangeInclusive<f32> = -12.0..=24.0;
@@ -459,6 +466,7 @@ impl Default for Settings {
             rack_tab_place: 0.5,
             write_tags: true,
             input_gain_db: 0.0,
+            latency_trim_ms: 0.0,
             value_bubble: true,
             library_folders: Vec::new(),
         }
@@ -569,6 +577,9 @@ impl Settings {
         }
         if !INPUT_GAIN_DB.contains(&s.input_gain_db) {
             s.input_gain_db = d.input_gain_db;
+        }
+        if !LATENCY_TRIM_MS.contains(&s.latency_trim_ms) {
+            s.latency_trim_ms = d.latency_trim_ms;
         }
         s
     }
@@ -931,6 +942,7 @@ mod tests {
             rack_tab_place: 0.25,
             write_tags: !d.write_tags,
             input_gain_db: 6.5,
+            latency_trim_ms: -12.5,
             value_bubble: !d.value_bubble,
             library_folders: vec!["/storage/emulated/0/Music".into()],
         }
@@ -1096,7 +1108,7 @@ mod tests {
     #[test]
     fn out_of_range_values_load_as_defaults() {
         let s = Settings::load(&stored(
-            r#"{"theme": 9, "uiscale": 9, "soundModeAndr": 4, "mtmlevel": 1.5, "recInputGainDb": 30, "ghostnotes": false}"#,
+            r#"{"theme": 9, "uiscale": 9, "soundModeAndr": 4, "mtmlevel": 1.5, "recInputGainDb": 30, "recLatencyTrimMs": 900, "ghostnotes": false}"#,
         ));
         assert_eq!(
             s,
@@ -1225,6 +1237,7 @@ mod tests {
                 "rackTabShift",
                 "recInputGainDb",
                 "recLatencyCompensation",
+                "recLatencyTrimMs",
                 "recMetronome",
                 "reccount",
                 "recentKbdSizeCells",
