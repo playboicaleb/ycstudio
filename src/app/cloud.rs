@@ -38,6 +38,8 @@ enum Sort {
 enum Action {
     Open,
     New,
+    /// "Canción desde un beat": a new song with a picked audio file as a clip at bar 1.
+    Beat,
     Editor,
     Save,
 }
@@ -320,6 +322,7 @@ impl HoneydewApp {
                 }
                 self.cloud.home = false;
             }
+            Some(Action::Beat) => self.song_from_beat(ctx),
             Some(Action::Editor) => self.cloud.home = false,
             Some(Action::Save) => self.cloud_save(ctx, true),
             None => {}
@@ -493,6 +496,10 @@ impl HoneydewApp {
                                 *action = Some(Action::New);
                                 ui.close();
                             }
+                            if ui.button("Canción desde un beat").clicked() {
+                                *action = Some(Action::Beat);
+                                ui.close();
+                            }
                             if ui.button("Carpeta nueva").clicked() {
                                 self.cloud.new_folder = Some(String::new());
                                 ui.close();
@@ -587,6 +594,38 @@ impl HoneydewApp {
             }
         });
         picked
+    }
+
+    /// A new song holding a picked beat on a new audio track at bar 1, saved to the cloud by the autosave.
+    fn song_from_beat(&mut self, ctx: &egui::Context) {
+        let exts = ["wav", "flac", "mp3", "ogg", "m4a", "aif", "aiff"];
+        let Some(path) = rfd::FileDialog::new()
+            .set_title("Elige el beat")
+            .add_filter("Audio", &exts)
+            .pick_file()
+        else {
+            return;
+        };
+        let Some(song) = self.files.replace(Replace::New) else {
+            self.cloud.status = "Guarda o descarta los cambios del proyecto abierto primero".into();
+            self.cloud.home = false;
+            return;
+        };
+        self.song = song;
+        if let Some(stem) = path.file_stem() {
+            self.song.title = stem.to_string_lossy().into_owned();
+        }
+        self.song_replaced(ctx);
+        self.cloud.unsaved_new = true;
+        self.cloud.home = false;
+        let file = egui::DroppedFile {
+            path: Some(path),
+            ..Default::default()
+        };
+        // Kept in My Samples, then placed as a dropped file is: a new audio channel, its clip at the playhead (bar 1).
+        if let Some(kept) = self.files.keep_dropped(&file) {
+            crate::ui::file_drag::send(ctx, vec![kept]);
+        }
     }
 
     fn open_ready(&mut self, ctx: &egui::Context) {

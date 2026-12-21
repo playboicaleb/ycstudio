@@ -126,6 +126,8 @@
   <button class="fab" id="new">+ Nuevo</button>
 </main>
 <input type="file" id="file" class="hidden" accept=".flm,.flp,.mid,.midi,.zip" />
+<!-- No accept filter: iPhone greys out audio types it does not know. -->
+<input type="file" id="beat-file" class="hidden" />
 <input type="file" id="sound-files" class="hidden" multiple accept="audio/*,.wav,.flac,.mp3,.ogg,.m4a,.aif,.aiff,.zip" />
 
 <script>
@@ -501,6 +503,10 @@
           openSong(song.id);
         });
       });
+      item(box, "🥁  Canción desde un beat", () => {
+        close();
+        $("beat-file").click();
+      });
       item(box, "📁  Carpeta nueva", () => {
         close();
         ask("Nombre de la carpeta", "Nueva carpeta", async (name) => {
@@ -536,6 +542,28 @@
     } catch (err) {
       toast(err.message);
     }
+  });
+
+  // A new song that opens with the picked beat already on an audio track at bar 1: the beat goes up to the cloud
+  // here, and the editor drops it on the new song (studio-cloud.js, `beat`), whose autosave then keeps it.
+  $("beat-file").addEventListener("change", () => {
+    const file = $("beat-file").files[0];
+    $("beat-file").value = "";
+    if (!file) return;
+    if (!ycLib.AUDIO.includes(ycLib.ext(file.name))) return toast("Elige un archivo de audio (WAV, MP3, M4A…)");
+    ask("Nombre de la canción", ycLib.stem(file.name), async (name) => {
+      try {
+        toast("Preparando…", 900);
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const hash = await ycLib.sha256(bytes);
+        await ycLib.uploadBlobs([{ name: file.name, bytes, hash }], (d, t) => toast(`Subiendo el beat ${Math.floor((100 * d) / t)}%`, 900));
+        const { song } = await api("songs", { json: { name, folder: state.kind === "songs" ? state.folder : null } });
+        toast("Abriendo…");
+        location.href = `studio.html?song=${enc(song.id)}&beat=${enc(hash)}&beatname=${enc(file.name)}`;
+      } catch (err) {
+        toast(err.message === "Load failed" || err.message === "Failed to fetch" ? "Se cortó la conexión. Inténtalo otra vez." : err.message, 5000);
+      }
+    });
   });
 
   $("sound-files").addEventListener("change", async () => {

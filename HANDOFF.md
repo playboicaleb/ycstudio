@@ -8,10 +8,11 @@ Update this file after each task (DONE + commit hash). The full task description
    Decide whether the layout or the test is wrong and fix it, so CI goes green.
 1. DONE (b76f23a) Push the ruler zoom fix.
 2. DONE (9021d4a) Ad-hoc sign the Mac app and zip it with ditto (still to confirm on the owner's Mac).
-3. DONE (see git log: "Biblioteca as the desktop start screen") Cloud library with login as the start screen, saved
+3. DONE (2536f72) Cloud library with login as the start screen, saved
    session, autosave that never saves an empty or half-opened song. Left: "Canción desde un beat" entry (task 5).
 4. DONE Plugin editor windows attached to the app and sized for Retina (920de30, 5024e8e). Owner says they work.
-5. TODO "Canción desde un beat" (web + desktop "+ Nuevo").
+5. DONE (see git log: "Canción desde un beat") "Canción desde un beat" (web + desktop "+ Nuevo"). Web flow not yet
+   tested end to end on an iPhone.
 6. TODO Freeze tracks with third-party plugins so the phone can hear them.
 7. TODO Mac self-update from the `mac-latest` release (see `src/app/updates.rs` first).
 8. TODO Merge `mac-build` into `cloud-library`, deploy the web, check the site and the Mac download.
