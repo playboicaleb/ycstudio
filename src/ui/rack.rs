@@ -1097,6 +1097,7 @@ enum RackItem {
     ClearRack,
     MinimizeAll,
     MaximizeAll,
+    AiPreset,
 }
 
 /// The rack ≡ menu, one column. `Load Drumset` is only there for a drums channel. `Save Rack preset` is disabled
@@ -1112,6 +1113,7 @@ fn rack_menu(drums: bool, empty: bool) -> Vec<PopupItem<RackItem>> {
         (ClearRack, "Clear Rack"),
         (MinimizeAll, "Minimize all"),
         (MaximizeAll, "Maximize all"),
+        (AiPreset, "AI Vocal Presets"),
     ]
     .into_iter()
     .filter(|&(item, _)| drums || item != LoadDrumset)
@@ -1171,6 +1173,7 @@ impl SettingChange {
 /// pass's actions.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RackActions {
+    pub ai_preset: bool,
     /// Param edits of this pass, in order.
     pub params: Vec<ParamChange>,
     /// MIDI CC moves of this pass (channel params 7 + n, instance 0): a SoundFont Player's SFZ controls. The song keeps
@@ -2855,6 +2858,7 @@ impl RackPanel {
                     }
                     actions.minimized = true;
                 }
+                Some(RackItem::AiPreset) => actions.ai_preset = true,
                 Some(RackItem::ClearRack) => {
                     let before = channel.clone();
                     if clear(&mut channel.rack) == Outcome::ChainChanged {

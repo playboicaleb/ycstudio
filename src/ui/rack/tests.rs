@@ -753,6 +753,7 @@ fn the_rack_menu_enables_load_drumset_load_and_save_rack_preset_clear_rack_and_t
             item("Clear Rack", false),
             item("Minimize all", false),
             item("Maximize all", false),
+            item("AI Vocal Presets", false),
         ]
     );
     assert_eq!(flags(true)[0], item("Load Drumset", false));

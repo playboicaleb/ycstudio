@@ -1,0 +1,199 @@
+//! Copy/paste interchange for the built-in vocal effects. Imported controls use the engine's
+//! normalized values. The catalog also gives the assistant their display units and menu labels.
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+
+use eframe::egui;
+use serde::Deserialize;
+
+use crate::params::{self, ModuleSpec, ParamKind};
+use crate::song::{Channel, ModuleInstance};
+use crate::ui::{modules_browser::InsertAt, rack};
+
+fn effects() -> impl Iterator<Item = &'static ModuleSpec> {
+    params::modules()
+        .filter(|s| matches!(s.id, 3 | 7 | 8 | 11 | 16 | 18 | 27 | 28 | 32 | 35 | 36 | 45))
+        .chain([&params::DE_ESSER, &params::DYNAMIC_EQ])
+        .chain(&params::LEMON_MODULES)
+}
+
+fn prompt(request: &str) -> String {
+    let mut text = format!(
+        "Crea un preset vocal para YC Studio. Sonido deseado: {request}\nUsa también las capturas que adjunte. Devuelve solo JSON con este formato: {{\"version\":1,\"effects\":[{{\"id\":8,\"params\":{{\"1\":0.5}}}}]}}. De 1 a 24 efectos en orden. Los parámetros se identifican por índice. Usa valores normalizados entre 0 y 1. Omite los controles que deban conservar su valor inicial. Si falta la tonalidad y necesitas afinar, pregúntame primero.\n"
+    );
+    for spec in effects() {
+        writeln!(text, "\n{} {}", spec.id, spec.display_name).unwrap();
+        for (i, p) in spec.params.iter().enumerate() {
+            let range = match p.kind {
+                ParamKind::Toggle => "0=Off, 1=On".to_owned(),
+                ParamKind::Menu { items } | ParamKind::MenuBy { items, .. } => {
+                    format!(
+                        "opciones en orden (valor = índice / (cantidad - 1)): {}",
+                        items.join(", ")
+                    )
+                }
+                ParamKind::Continuous { .. } => [0., 0.25, 0.5, 0.75, 1.]
+                    .map(|v| format!("{v}={}", p.display_text(v)))
+                    .join(", "),
+            };
+            writeln!(text, "{i} {} (inicial {}): {range}", p.name, p.default).unwrap();
+        }
+    }
+    text
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Preset {
+    version: u8,
+    effects: Vec<Effect>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Effect {
+    id: u16,
+    #[serde(default)]
+    params: BTreeMap<usize, f32>,
+}
+
+fn parse(input: &str) -> Result<Vec<ModuleInstance>, String> {
+    if input.len() > 64 * 1024 {
+        return Err("El preset supera los 64 KB.".into());
+    }
+    let input = input.trim();
+    let json = input
+        .strip_prefix("```json")
+        .or_else(|| input.strip_prefix("```"))
+        .and_then(|s| s.trim_end().strip_suffix("```"))
+        .unwrap_or(input);
+    let preset: Preset = serde_json::from_str(json).map_err(|e| format!("JSON inválido: {e}"))?;
+    if preset.version != 1 || !(1..=24).contains(&preset.effects.len()) {
+        return Err("Usa la versión 1 y entre 1 y 24 efectos.".into());
+    }
+    preset
+        .effects
+        .into_iter()
+        .map(|fx| {
+            let spec = effects()
+                .find(|s| s.id == fx.id)
+                .ok_or_else(|| format!("Efecto desconocido: {}.", fx.id))?;
+            let mut module = ModuleInstance::new(fx.id, 0);
+            for (index, value) in fx.params {
+                let slot = module
+                    .params
+                    .get_mut(index)
+                    .ok_or_else(|| format!("{} no tiene parámetro {index}.", spec.display_name))?;
+                if !(0.0..=1.0).contains(&value) {
+                    return Err(format!(
+                        "{}: el parámetro {index} debe estar entre 0 y 1.",
+                        spec.display_name
+                    ));
+                }
+                *slot = value;
+            }
+            Ok(module)
+        })
+        .collect()
+}
+
+pub(super) struct Dialog {
+    channel: i32,
+    request: String,
+    json: String,
+    feedback: String,
+    preview: Vec<ModuleInstance>,
+}
+
+impl Dialog {
+    pub(super) fn new(channel: i32) -> Self {
+        Self {
+            channel,
+            request: String::new(),
+            json: String::new(),
+            feedback: String::new(),
+            preview: Vec::new(),
+        }
+    }
+
+    pub(super) fn show(&mut self, ctx: &egui::Context, ch: &mut Channel) -> (bool, bool) {
+        if ch.id != self.channel {
+            return (true, false);
+        }
+        let mut applied = false;
+        let mut close = false;
+        let response = egui::Modal::new("ai_vocal_presets".into()).show(ctx, |ui| {
+            ui.set_width((ctx.content_rect().width() - 36.).clamp(120., 420.));
+            egui::ScrollArea::vertical().max_height((ctx.content_rect().height() - 48.).max(80.)).show(ui, |ui| {
+                ui.heading("AI Vocal Presets");
+                ui.label(format!("Pista: {}", ch.name));
+                ui.label("Describe el sonido que quieres");
+                ui.text_edit_singleline(&mut self.request);
+                if ui.button("Copiar solicitud para ChatGPT o Claude").clicked() {
+                    ctx.copy_text(prompt(&self.request));
+                    self.feedback = "Pega la solicitud en tu chat. Puedes adjuntar tus capturas de BandLab.".into();
+                }
+                ui.label("Pega aquí el JSON de la respuesta");
+                if ui.add(egui::TextEdit::multiline(&mut self.json).desired_rows(3).char_limit(65537)).changed() {
+                    self.preview.clear();
+                    self.feedback.clear();
+                }
+                if ui.button("Revisar preset").clicked() {
+                    match parse(&self.json) {
+                        Ok(chain) => {
+                            self.preview = chain;
+                            self.feedback.clear();
+                        }
+                        Err(error) => { self.preview.clear(); self.feedback = error; }
+                    }
+                }
+                if !self.feedback.is_empty() {
+                    ui.label(&self.feedback);
+                }
+                if !self.preview.is_empty() {
+                    ui.label(self.preview.iter().map(ModuleInstance::title).collect::<Vec<_>>().join(" → "));
+                    if ui.button("Añadir al final del rack").clicked() {
+                        rack::paste(ch, &self.preview, InsertAt::End);
+                        applied = true;
+                    }
+                }
+                close = ui.button("Cerrar").clicked();
+            });
+        });
+        (applied || close || response.should_close(), applied)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_fenced_preset_in_order_and_keeps_unspecified_defaults() {
+        let chain = parse(
+            r#"```json
+{"version":1,"effects":[{"id":8,"params":{"1":0.37}},{"id":45}]}
+```"#,
+        )
+        .unwrap();
+        assert_eq!(chain[0].type_id, 8);
+        assert_eq!(chain[0].params[1], 0.37);
+        assert_eq!(chain[1], ModuleInstance::new(45, 0));
+    }
+
+    #[test]
+    fn rejects_invalid_chain_as_a_whole() {
+        for effect in [
+            r#"{"id":65535}"#,
+            r#"{"id":8,"params":{"999":0}}"#,
+            r#"{"id":8,"params":{"1":2}}"#,
+        ] {
+            assert!(
+                parse(&format!(
+                    r#"{{"version":1,"effects":[{{"id":7}},{effect}]}}"#
+                ))
+                .is_err()
+            );
+        }
+    }
+}
