@@ -11,6 +11,16 @@
   const key = (name) => (name ? ycLib.stem(name) : name);
   let boundName = null; // the editor's file name for `songId`, once known
 
+  // ---- No page zoom ----
+  // The editor zooms its own views; Safari's pinch and double-tap zoom only blow the page up with no way back.
+  // Safari ignores user-scalable=no, so its gesture events are cancelled too.
+  const viewport = document.querySelector('meta[name="viewport"]');
+  if (viewport) viewport.content = "width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover";
+  for (const type of ["gesturestart", "gesturechange", "gestureend"]) document.addEventListener(type, (e) => e.preventDefault(), { passive: false });
+  document.addEventListener("touchmove", (e) => e.scale !== undefined && e.scale !== 1 && e.preventDefault(), { passive: false });
+  document.addEventListener("dblclick", (e) => e.preventDefault(), { passive: false });
+  document.documentElement.style.touchAction = "none";
+
   // ---- Status pill and the way back to the library ----
   const bar = document.createElement("div");
   bar.id = "yc-bar";
@@ -122,7 +132,7 @@
       if (!fresh.length) return;
       const hashed = await Promise.all(fresh.map(async (f) => ({ ...f, hash: await ycLib.sha256(f.bytes) })));
       hashed.forEach((f) => pathHash.set(f.path, f.hash));
-      await ycLib.uploadBlobs(hashed, (done, total) => setStatus(`Subiendo sonidos ${done}/${total}…`));
+      await ycLib.uploadBlobs(hashed, (done, total) => setStatus(`Subiendo sonidos ${Math.floor((100 * done) / total)}%`));
     })();
   }
   async function soundsManifest() {

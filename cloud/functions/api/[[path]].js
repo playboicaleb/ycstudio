@@ -78,11 +78,17 @@ async function route(request, env, path, user) {
     if (id && sub === "file" && method === "GET") return getSongFile(env, user, id);
     if (id && sub === "file" && method === "PUT") return putSongFile(request, env, user, id);
     if (id && sub === "duplicate" && method === "POST") return duplicateSong(env, user, id);
+    if (id && sub === "backups" && method === "GET") return songBackups(env, user, id);
+    if (id && sub === "backups" && method === "POST") return restoreSongBackup(env, user, id, Number(new URL(request.url).searchParams.get("t")));
   }
   if (head === "blobs") {
     if (id === "missing" && method === "POST") return missingBlobs(request, env);
-    if (id && method === "GET") return getBlob(env, id);
-    if (id && method === "PUT") return putBlob(request, env, id);
+    if (id && !sub && method === "GET") return getBlob(env, id);
+    if (id && !sub && method === "PUT") return putBlob(request, env, id);
+    if (id && sub === "info" && method === "GET") return blobInfo(env, id);
+    if (id && sub === "done" && method === "POST") return finishBlob(request, env, id);
+    if (id && /^\d+$/.test(sub ?? "") && method === "GET") return getBlobPart(env, id, Number(sub));
+    if (id && /^\d+$/.test(sub ?? "") && method === "PUT") return putBlobPart(request, env, id, Number(sub));
   }
   if (head === "songs" && id && sub === "sounds" && method === "PUT") return putSongSounds(request, env, user, id);
   if (head === "sounds") {
@@ -449,24 +455,73 @@ async function getSongFile(env, user, id) {
   });
 }
 
+// What a song file is, by its first bytes: the name the editor gives it can be wrong (a song opened from a ZIP is
+// saved under the ZIP's name but is not one).
+function sniffExt(bytes, fallback) {
+  const head = String.fromCharCode(...bytes.subarray(0, 8));
+  if (head.startsWith("PK\x03\x04")) return "zip";
+  if (head.startsWith("FLhd")) return "flp";
+  if (head.startsWith("MThd")) return "mid";
+  if (head.startsWith("10LFHEAD")) return "flm";
+  return fallback === "zip" ? "flm" : fallback;
+}
+
+const BACKUP_EVERY = 3 * 60 * 1000; // at most one saved copy of a song's previous file per 3 minutes
+const BACKUPS_KEPT = 30;
+
 async function putSongFile(request, env, user, id) {
   const song = await editableSong(env, user, id);
   const bytes = new Uint8Array(await request.arrayBuffer());
+  if (!bytes.length) fail(400, "Archivo vacío");
   if (bytes.length > MAX_SONG) fail(413, "La canción es demasiado grande");
   const header = request.headers.get("x-file-name");
   const fileName = header ? decodeURIComponent(header) : `${song.name}.${song.ext}`;
-  const ext = songExt(fileName, song.ext);
+  const ext = sniffExt(bytes, songExt(fileName, song.ext));
   const name = header ? cleanName(stem(fileName)) : song.name;
-  const statements = [env.DB.prepare("DELETE FROM song_chunks WHERE song_id = ?").bind(id)];
+  const t = now();
+  const statements = [];
+  // Keeps the file being replaced, so a bad save (a song that failed to open, then autosaved) can be undone.
+  const last = await env.DB.prepare("SELECT max(created) t FROM song_backups WHERE song_id = ?").bind(id).first();
+  if (song.size && !(last?.t > t - BACKUP_EVERY)) {
+    statements.push(
+      env.DB.prepare("INSERT INTO song_backups (song_id, created, idx, ext, size, data) SELECT song_id, ?, idx, ?, ?, data FROM song_chunks WHERE song_id = ?").bind(t, song.ext, song.size, id),
+      env.DB.prepare(
+        "DELETE FROM song_backups WHERE song_id = ? AND created NOT IN (SELECT DISTINCT created FROM song_backups WHERE song_id = ? ORDER BY created DESC LIMIT ?)",
+      ).bind(id, id, BACKUPS_KEPT),
+    );
+  }
+  statements.push(env.DB.prepare("DELETE FROM song_chunks WHERE song_id = ?").bind(id));
   for (let i = 0, idx = 0; i < bytes.length; i += CHUNK, idx++) {
     statements.push(
       env.DB.prepare("INSERT INTO song_chunks (song_id, idx, data) VALUES (?, ?, ?)").bind(id, idx, bytes.subarray(i, i + CHUNK)),
     );
   }
   statements.push(
-    env.DB.prepare("UPDATE songs SET name = ?, ext = ?, size = ?, updated = ? WHERE id = ?").bind(name, ext, bytes.length, now(), id),
+    env.DB.prepare("UPDATE songs SET name = ?, ext = ?, size = ?, updated = ? WHERE id = ?").bind(name, ext, bytes.length, t, id),
   );
   await env.DB.batch(statements);
+  return json({ song: await readableSong(env, user, id) });
+}
+
+// The saved copies of a song's earlier files, newest first.
+async function songBackups(env, user, id) {
+  await editableSong(env, user, id);
+  const rows = await env.DB.prepare("SELECT DISTINCT created, ext, size FROM song_backups WHERE song_id = ? ORDER BY created DESC").bind(id).all();
+  return json({ backups: rows.results });
+}
+
+// Puts an earlier file back; the file it replaces is kept as a copy too.
+async function restoreSongBackup(env, user, id, created) {
+  const song = await editableSong(env, user, id);
+  const backup = await env.DB.prepare("SELECT ext, size FROM song_backups WHERE song_id = ? AND created = ? LIMIT 1").bind(id, created).first();
+  if (!backup) fail(404, "No existe esa copia");
+  const t = now();
+  await env.DB.batch([
+    env.DB.prepare("INSERT INTO song_backups (song_id, created, idx, ext, size, data) SELECT song_id, ?, idx, ?, ?, data FROM song_chunks WHERE song_id = ?").bind(t, song.ext, song.size, id),
+    env.DB.prepare("DELETE FROM song_chunks WHERE song_id = ?").bind(id),
+    env.DB.prepare("INSERT INTO song_chunks (song_id, idx, data) SELECT song_id, idx, data FROM song_backups WHERE song_id = ? AND created = ?").bind(id, created),
+    env.DB.prepare("UPDATE songs SET ext = ?, size = ?, updated = ? WHERE id = ?").bind(backup.ext, backup.size, t, id),
+  ]);
   return json({ song: await readableSong(env, user, id) });
 }
 
@@ -554,7 +609,7 @@ async function missingBlobs(request, env) {
   const have = new Set();
   for (let i = 0; i < hashes.length; i += 90) {
     const part = hashes.slice(i, i + 90);
-    const rows = await env.DB.prepare(`SELECT hash FROM blobs WHERE hash IN (${part.map(() => "?").join(",")})`).bind(...part).all();
+    const rows = await env.DB.prepare(`SELECT hash FROM blobs WHERE ready = 1 AND hash IN (${part.map(() => "?").join(",")})`).bind(...part).all();
     rows.results.forEach((r) => have.add(r.hash));
   }
   return json({ missing: [...new Set(hashes)].filter((h) => !have.has(h)) });
@@ -576,20 +631,69 @@ async function putBlob(request, env, hash) {
   return json({ ok: true }, 201);
 }
 
-async function getBlob(env, hash) {
+// Big files go up and down in parts of CHUNK bytes, one request each: a Worker on the free plan has
+// little CPU time per request, and hashing or copying a whole 15 MB file in one request runs out of it.
+// Each part is checked against its own SHA-256. The whole file's hash is the client's word, as with
+// any content-addressed store that is not re-read: a small, trusted group shares this one.
+async function putBlobPart(request, env, hash, idx) {
+  if (!HASH.test(hash) || idx > MAX_BLOB / CHUNK) fail(400, "Datos no válidos");
+  const bytes = new Uint8Array(await request.arrayBuffer());
+  if (!bytes.length || bytes.length > CHUNK) fail(400, "Datos no válidos");
+  const digest = bytesToHex(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)));
+  if (digest !== request.headers.get("x-part-sha256")) fail(400, "El archivo no coincide");
+  const blob = await env.DB.prepare("SELECT ready FROM blobs WHERE hash = ?").bind(hash).first();
+  if (blob?.ready) return json({ ok: true });
+  await env.DB.batch([
+    env.DB.prepare("INSERT OR IGNORE INTO blobs (hash, size, created, ready) VALUES (?, 0, ?, 0)").bind(hash, now()),
+    env.DB.prepare("INSERT OR REPLACE INTO blob_chunks (hash, idx, data) VALUES (?, ?, ?)").bind(hash, idx, bytes),
+  ]);
+  return json({ ok: true }, 201);
+}
+
+async function finishBlob(request, env, hash) {
   if (!HASH.test(hash)) fail(400, "Datos no válidos");
-  const chunks = await env.DB.prepare("SELECT data FROM blob_chunks WHERE hash = ? ORDER BY idx").bind(hash).all();
-  if (!chunks.results.length) fail(404, "No existe");
-  const parts = chunks.results.map((c) => new Uint8Array(c.data));
-  const bytes = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
-  let at = 0;
-  for (const p of parts) {
-    bytes.set(p, at);
-    at += p.length;
-  }
-  return new Response(bytes, {
-    headers: { "content-type": "application/octet-stream", "cache-control": "private, max-age=31536000, immutable" },
+  const { size, parts } = await body(request);
+  if (!Number.isInteger(size) || !Number.isInteger(parts) || size < 1 || size > MAX_BLOB || parts !== Math.ceil(size / CHUNK)) fail(400, "Datos no válidos");
+  const got = await env.DB.prepare("SELECT count(*) n, sum(length(data)) bytes, max(idx) top FROM blob_chunks WHERE hash = ?").bind(hash).first();
+  if (got.n !== parts || got.bytes !== size || got.top !== parts - 1) fail(400, "Faltan partes del archivo");
+  await env.DB.prepare("UPDATE blobs SET size = ?, ready = 1 WHERE hash = ?").bind(size, hash).run();
+  return json({ ok: true });
+}
+
+async function readyBlob(env, hash) {
+  if (!HASH.test(hash)) fail(400, "Datos no válidos");
+  const blob = await env.DB.prepare("SELECT size FROM blobs WHERE hash = ? AND ready = 1").bind(hash).first();
+  if (!blob) fail(404, "No existe");
+  return blob;
+}
+
+async function blobInfo(env, hash) {
+  const { size } = await readyBlob(env, hash);
+  return json({ size, parts: Math.max(1, Math.ceil(size / CHUNK)) });
+}
+
+const IMMUTABLE = { "content-type": "application/octet-stream", "cache-control": "private, max-age=31536000, immutable" };
+
+async function getBlobPart(env, hash, idx) {
+  await readyBlob(env, hash);
+  const part = await env.DB.prepare("SELECT data FROM blob_chunks WHERE hash = ? AND idx = ?").bind(hash, idx).first();
+  if (!part) fail(404, "No existe");
+  return new Response(new Uint8Array(part.data), { headers: IMMUTABLE });
+}
+
+// The whole file, read one part at a time as the client takes it (for downloads).
+async function getBlob(env, hash) {
+  const { size } = await readyBlob(env, hash);
+  const parts = Math.max(1, Math.ceil(size / CHUNK));
+  let idx = 0;
+  const stream = new ReadableStream({
+    async pull(controller) {
+      const part = await env.DB.prepare("SELECT data FROM blob_chunks WHERE hash = ? AND idx = ?").bind(hash, idx).first();
+      if (part) controller.enqueue(new Uint8Array(part.data));
+      if (++idx >= parts || !part) controller.close();
+    },
   });
+  return new Response(stream, { headers: { ...IMMUTABLE, "content-length": String(size) } });
 }
 
 async function putSongSounds(request, env, user, id) {

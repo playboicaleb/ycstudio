@@ -2,7 +2,7 @@
 <html lang="es">
 <head>
 <meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
 <meta name="theme-color" content="#0f1115" />
@@ -81,6 +81,11 @@
   .dest { padding: 11px 12px; color: var(--dim); font-size: 14px; display: flex; justify-content: space-between; gap: 8px; }
   .dest b { color: var(--text); font-weight: 600; text-align: right; }
   .sheet .btn.wide { margin: 16px 18px 0; width: calc(100% - 36px); }
+  .progress { margin: 16px 18px 0; }
+  .progress .bar { height: 10px; border-radius: 5px; background: var(--line); overflow: hidden; }
+  .progress .bar i { display: block; height: 100%; width: 0; background: var(--accent); border-radius: 5px; transition: width .25s; }
+  .progress .row { display: flex; justify-content: space-between; margin-top: 8px; font-size: 14px; color: var(--dim); }
+  .progress .row b { color: var(--text); font-variant-numeric: tabular-nums; }
   .sheet .note.pad { padding: 8px 18px 0; margin: 0; }
 </style>
 </head>
@@ -421,7 +426,7 @@
     const close = () => bg.remove();
     build(box, close);
     bg.append(box);
-    bg.addEventListener("click", (e) => e.target === bg && close());
+    bg.addEventListener("click", (e) => e.target === bg && !bg.dataset.busy && close());
     document.body.append(bg);
     return close;
   }
@@ -547,7 +552,7 @@
           return { name: f.name, bytes, hash: await ycLib.sha256(bytes) };
         }),
       );
-      await ycLib.uploadBlobs(hashed, (d, t) => toast(`Subiendo ${d}/${t}…`, 900));
+      await ycLib.uploadBlobs(hashed, (d, t) => toast(`Subiendo ${Math.floor((100 * d) / t)}%`, 900));
       for (const f of hashed) await api("sounds", { json: { name: f.name, folder: state.folder, hash: f.hash } });
       toast(`${hashed.length} ${hashed.length === 1 ? "sonido guardado" : "sonidos guardados"} ✓`);
       load();
@@ -668,20 +673,36 @@
       const note = document.createElement("p");
       note.className = "note pad";
       note.textContent = "La canción se abre con sus sonidos. Los que marques quedan en Sonidos para usarlos en otras canciones. Todo privado hasta que lo compartas.";
-      box.append(go, note);
+      // While importing, the button gives way to one bar with the percentage of the whole job.
+      const bar = document.createElement("div");
+      bar.className = "progress";
+      bar.hidden = true;
+      bar.innerHTML = '<div class="bar"><i></i></div><div class="row"><span></span><b>0%</b></div>';
+      const status = (label, part) => {
+        const pct = Math.max(0, Math.min(100, Math.floor(part * 100)));
+        bar.querySelector("i").style.width = `${pct}%`;
+        bar.querySelector("span").textContent = label;
+        bar.querySelector("b").textContent = `${pct}%`;
+      };
+      box.append(bar, go, note);
       go.addEventListener("click", async () => {
         if (!pickedProjects.size && !pickedGroups.size) return toast("Marca algo para importar");
-        go.disabled = true;
+        const bg = box.parentElement;
+        go.hidden = true;
+        bar.hidden = false;
+        if (bg) bg.dataset.busy = "1";
+        status("Preparando", 0);
         try {
-          await importZip({ zipName, projects: projects.filter((p) => pickedProjects.has(p.path)), audio, groups, pickedGroups, status: (t) => (go.textContent = t) });
+          await importZip({ zipName, projects: projects.filter((p) => pickedProjects.has(p.path)), audio, groups, pickedGroups, status });
           close();
           toast("Importado ✓");
           if (pickedProjects.size === 1 && importZip.lastSong) return openSong(importZip.lastSong);
           load();
         } catch (err) {
-          go.disabled = false;
-          go.textContent = "Importar";
-          toast(err.message, 4000);
+          go.hidden = false;
+          bar.hidden = true;
+          if (bg) delete bg.dataset.busy;
+          toast(err.message === "Load failed" || err.message === "Failed to fetch" ? "Se cortó la conexión. Toca Importar para seguir." : err.message, 5000);
         }
       });
     });
@@ -693,14 +714,18 @@
     let n = 0;
     const read = await ycLib.each(wanted, 4, async (e) => {
       const bytes = await e.read();
-      status(`Preparando ${++n}/${wanted.length}…`);
+      status("Preparando", (0.1 * ++n) / Math.max(1, wanted.length));
       return { path: e.path, bytes, hash: await ycLib.sha256(bytes) };
     });
     const byPath = new Map(read.map((f) => [f.path, f]));
-    await ycLib.uploadBlobs(read, (d, t) => status(`Subiendo ${d}/${t}…`));
+    await ycLib.uploadBlobs(read, (d, t) => status("Subiendo", 0.1 + (0.75 * d) / t));
+    // The last steps: each song and each saved sound counts the same.
+    const steps = projects.length + [...pickedGroups].reduce((n, g) => n + groups.get(g).length, 0) || 1;
+    let step = 0;
+    const saved = (label) => status(label, 0.85 + (0.15 * step++) / steps);
     importZip.lastSong = null;
     for (const p of projects) {
-      status("Guardando canción…");
+      saved("Guardando canción");
       const name = ycLib.base(p.path);
       const ext = ycLib.ext(name);
       const { song } = await api("songs", { json: { name, folder: state.kind === "songs" ? state.folder : null, ext } });
@@ -713,15 +738,16 @@
       importZip.lastSong = song.id;
     }
     if (pickedGroups.size) {
-      status("Guardando sonidos…");
       const { folder: kit } = await api("sound-folders", { json: { name: zipName, parent: null } });
       for (const g of pickedGroups) {
         const into = g === "Sueltos" ? kit.id : (await api("sound-folders", { json: { name: g, parent: kit.id } })).folder.id;
         for (const e of groups.get(g)) {
+          saved("Guardando sonidos");
           await api("sounds", { json: { name: ycLib.base(e.path), folder: into, hash: byPath.get(e.path).hash } });
         }
       }
     }
+    status("Listo", 1);
   }
 
   // ---- Menus ----

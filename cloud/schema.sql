@@ -40,6 +40,16 @@ CREATE TABLE IF NOT EXISTS song_chunks (
   data BLOB NOT NULL,
   PRIMARY KEY (song_id, idx)
 );
+-- Earlier files of a song (at most one per few minutes, the last 30), to undo a bad save.
+CREATE TABLE IF NOT EXISTS song_backups (
+  song_id TEXT NOT NULL REFERENCES songs(id) ON DELETE CASCADE,
+  created INTEGER NOT NULL,
+  idx INTEGER NOT NULL,
+  ext TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  data BLOB NOT NULL,
+  PRIMARY KEY (song_id, created, idx)
+);
 CREATE TABLE IF NOT EXISTS shares (
   id TEXT PRIMARY KEY,
   item_type TEXT NOT NULL CHECK (item_type IN ('song', 'folder', 'sound', 'sound_folder')),
@@ -55,7 +65,8 @@ CREATE INDEX IF NOT EXISTS shares_user ON shares(user_id);
 CREATE TABLE IF NOT EXISTS blobs (
   hash TEXT PRIMARY KEY,
   size INTEGER NOT NULL,
-  created INTEGER NOT NULL
+  created INTEGER NOT NULL,
+  ready INTEGER NOT NULL DEFAULT 1 -- 0 while a big file's parts are still coming
 );
 CREATE TABLE IF NOT EXISTS blob_chunks (
   hash TEXT NOT NULL REFERENCES blobs(hash) ON DELETE CASCADE,

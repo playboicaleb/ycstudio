@@ -118,30 +118,68 @@ const ycLib = (() => {
       try {
         msg = (await res.json()).error || msg;
       } catch {}
-      throw new Error(msg);
+      throw Object.assign(new Error(msg), { status: res.status });
     }
     return res;
   }
 
   // Uploads the sound files the store lacks; `files` are { hash, bytes }. `progress(done, total)` after each.
+  // Files bigger than PART go up and down in parts, one request each (the server has little time per request).
+  const PART = 1_000_000;
+  const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+
+  // Uploads the files the server lacks. progress(sentBytes, totalBytes) follows every part.
   async function uploadBlobs(files, progress = () => {}) {
     const unique = [...new Map(files.map((f) => [f.hash, f])).values()];
-    if (!unique.length) return;
+    if (!unique.length) return progress(1, 1);
     const { missing } = await (
       await api("blobs/missing", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ hashes: unique.map((f) => f.hash) }) })
     ).json();
     const todo = unique.filter((f) => missing.includes(f.hash));
-    let done = 0;
-    const worker = async () => {
-      for (let f; (f = todo.shift()); ) {
-        await api(`blobs/${f.hash}`, { method: "PUT", headers: { "content-type": "application/octet-stream" }, body: f.bytes });
-        progress(++done, missing.length);
-      }
-    };
-    await Promise.all([worker(), worker(), worker()]);
+    const jobs = [];
+    for (const f of todo) {
+      if (f.bytes.length <= PART) jobs.push({ f, size: f.bytes.length });
+      else for (let i = 0, idx = 0; i < f.bytes.length; i += PART, idx++) jobs.push({ f, idx, part: f.bytes.subarray(i, i + PART), size: Math.min(PART, f.bytes.length - i) });
+    }
+    const total = jobs.reduce((n, j) => n + j.size, 0) || 1;
+    let sent = 0;
+    progress(0, total);
+    const left = new Map(todo.map((f) => [f.hash, Math.max(1, Math.ceil(f.bytes.length / PART))]));
+    await each(jobs, 4, async (j) => {
+      const headers = { "content-type": "application/octet-stream" };
+      if (j.part) {
+        headers["x-part-sha256"] = hex(await crypto.subtle.digest("SHA-256", j.part));
+        await retry(() => api(`blobs/${j.f.hash}/${j.idx}`, { method: "PUT", headers, body: j.part }));
+        if (left.set(j.f.hash, left.get(j.f.hash) - 1).get(j.f.hash) === 0) {
+          const parts = Math.ceil(j.f.bytes.length / PART);
+          await retry(() => api(`blobs/${j.f.hash}/done`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ size: j.f.bytes.length, parts }) }));
+        }
+      } else await retry(() => api(`blobs/${j.f.hash}`, { method: "PUT", headers, body: j.f.bytes }));
+      progress((sent += j.size), total);
+    });
   }
 
-  const getBlob = async (hash) => new Uint8Array(await (await api(`blobs/${hash}`)).arrayBuffer());
+  // A phone's connection drops now and then: try a request up to three times.
+  async function retry(fn) {
+    for (let i = 0; ; i++) {
+      try {
+        return await fn();
+      } catch (e) {
+        if (i >= 2 || (e.status && e.status < 500)) throw e;
+        await new Promise((r) => setTimeout(r, 800 * (i + 1)));
+      }
+    }
+  }
+
+  async function getBlob(hash) {
+    const { size, parts } = await (await api(`blobs/${hash}/info`)).json();
+    if (parts === 1) return new Uint8Array(await (await retry(() => api(`blobs/${hash}`))).arrayBuffer());
+    const out = new Uint8Array(size);
+    await each([...Array(parts).keys()], 4, async (idx) => {
+      out.set(new Uint8Array(await (await retry(() => api(`blobs/${hash}/${idx}`))).arrayBuffer()), idx * PART);
+    });
+    return out;
+  }
 
   // Runs `fn` over `items`, `n` at a time.
   async function each(items, n, fn) {
