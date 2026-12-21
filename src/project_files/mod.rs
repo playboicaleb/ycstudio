@@ -222,7 +222,9 @@ impl Pick {
             Pick::Sample => &SAMPLE_EXTS,
             Pick::Midi => FileKind::Midi.extensions(),
             Pick::Theme => &["json"],
-            Pick::Program => &["wav", "flac", "mp3", "ogg", "m4a", "aif", "aiff", DWP_EXT, SFZ_EXT],
+            Pick::Program => &[
+                "wav", "flac", "mp3", "ogg", "m4a", "aif", "aiff", DWP_EXT, SFZ_EXT,
+            ],
         }
     }
 }
@@ -1215,6 +1217,33 @@ impl ProjectFiles {
             }
         }
         opened
+    }
+
+    #[cfg(desktop)]
+    pub(crate) fn open_cloud(&mut self, name: String, bytes: Vec<u8>) -> Option<(Song, bool)> {
+        let song = self.opened(name.into(), bytes)?;
+        // A native Save must choose a local destination. Only a clean parse may bind cloud writes.
+        self.path = None;
+        Some((song, self.message.is_none()))
+    }
+
+    #[cfg(desktop)]
+    pub(crate) fn cloud_snapshot(
+        &self,
+        song: &Song,
+    ) -> Result<(Vec<u8>, std::collections::BTreeMap<String, Vec<u8>>), String> {
+        if !song
+            .channels
+            .iter()
+            .flat_map(|c| &c.lanes)
+            .any(|lane| !lane.clips.is_empty())
+        {
+            return Err("El proyecto no contiene clips".into());
+        }
+        let mut stamped = stamped(song, song.title.clone());
+        let (sounds, _) = self.user_files_of(&mut stamped);
+        let bytes = (self.codec.write)(&stamped)?;
+        Ok((bytes, sounds))
     }
 
     /// Checks the file type and version, then loads it; a newer version asks first. `.mid` opens as a new song

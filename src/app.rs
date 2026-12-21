@@ -55,6 +55,8 @@ mod typed;
 mod versions;
 // A song load on the web waits for its bundled sounds.
 mod bundle_wait;
+#[cfg(desktop)]
+mod cloud;
 // Live editing in a Playground session (web only).
 #[cfg(any(target_arch = "wasm32", test))]
 pub(crate) mod live;
@@ -195,6 +197,8 @@ pub struct HoneydewApp {
     #[cfg(debug_assertions)]
     show_icon_sheet: bool,
     /// Open / save: the song's file and the requests to the platform's file dialogs.
+    #[cfg(desktop)]
+    cloud: cloud::Cloud,
     files: ProjectFiles,
     /// Undo / redo: the song after each completed edit.
     history: History,
@@ -330,6 +334,8 @@ impl Default for HoneydewApp {
             back_escape: None,
             #[cfg(debug_assertions)]
             show_icon_sheet: false,
+            #[cfg(desktop)]
+            cloud: Default::default(),
             files: ProjectFiles::default(),
             history: History::new(&Song::default()),
             shown: View::Playlist,
@@ -756,6 +762,8 @@ impl HoneydewApp {
             }
             SongEdit::Restored => self.restore_version(tick),
             SongEdit::Replaced => {
+                #[cfg(desktop)]
+                self.cloud.detached();
                 // A new song counts from its own first action, and no slider drag of the old one goes on.
                 (self.last_action, self.row_drag) = (None, false);
                 // Its view zooms per U, for its history and engine too.
@@ -2085,6 +2093,8 @@ impl eframe::App for HoneydewApp {
         });
         #[cfg(target_os = "android")]
         crate::android_text::end_frame(ctx);
+        #[cfg(desktop)]
+        self.cloud_ui(ctx);
         #[cfg(target_os = "ios")]
         self.selftest(ctx);
     }
