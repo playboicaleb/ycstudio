@@ -987,9 +987,23 @@ const ycLib = (() => {
     });
   }
 
+  function sniffAudio(b) {
+    const t = String.fromCharCode(...b);
+    if (t.startsWith("RIFF")) return ".wav";
+    if (t.startsWith("fLaC")) return ".flac";
+    if (t.startsWith("OggS")) return ".ogg";
+    if (t.slice(4, 8) === "ftyp") return ".m4a";
+    if (t.startsWith("ID3") || (b[0] === 0xff && (b[1] & 0xe0) === 0xe0)) return ".mp3";
+    if (t.startsWith("PK")) return ".zip";
+    return "";
+  }
+
   async function download(url, name) {
     const res = await fetch(url, { credentials: "same-origin" });
-    const href = URL.createObjectURL(await res.blob());
+    const blob = await res.blob();
+    // A sound renamed without its extension still downloads as one the Mac and the editor open.
+    if (!/\.[A-Za-z0-9]{2,4}$/.test(name)) name += sniffAudio(new Uint8Array(await blob.slice(0, 12).arrayBuffer()));
+    const href = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = href;
     a.download = name;
@@ -1056,6 +1070,9 @@ const ycLib = (() => {
         item(box, "Renombrar", () => {
           close();
           ask("Renombrar", s.name, async (name) => {
+            // Keeps the extension when the new name has none: the editor knows a sound by it.
+            const ext = /\.[A-Za-z0-9]{2,4}$/.exec(s.name)?.[0];
+            if (ext && !/\.[A-Za-z0-9]{2,4}$/.test(name)) name += ext;
             await api(`sounds/${enc(s.id)}`, { method: "PATCH", json: { name } });
             load();
           });
