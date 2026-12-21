@@ -354,7 +354,7 @@ const ycLib = (() => {
   };
   const enc = encodeURIComponent;
   // The background Worker (cloud/import-cron) is deployed: an import goes on with the page closed.
-  const BACKGROUND_IMPORTS = false;
+  const BACKGROUND_IMPORTS = true;
 
   async function api(path, init = {}) {
     const opts = { credentials: "same-origin", ...init };
