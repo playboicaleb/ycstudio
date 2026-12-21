@@ -417,6 +417,61 @@ const ycLib = (() => {
     if (running) e.preventDefault();
   });
 
+  // ---- Audio that Safari stopped ----
+  // iOS can suspend, interrupt or freeze the page's AudioContext while the editor is quiet (a pause), and the editor
+  // never resumes one: Play then shows playing with the playhead still. Every context the page opens is kept here
+  // and resumed when it stops, and again on every tap, since Safari may refuse outside one.
+  const audio = new Set();
+  const live = () => {
+    for (const ctx of audio) if (ctx.state === "closed") audio.delete(ctx);
+    return [...audio];
+  };
+  const wake = (ctx) => (ctx.state === "running" ? Promise.resolve() : ctx.resume().catch(() => {}));
+  for (const name of ["AudioContext", "webkitAudioContext"]) {
+    const Native = window[name];
+    if (!Native) continue;
+    window[name] = class extends Native {
+      constructor(...args) {
+        super(...args);
+        audio.add(this);
+        let last = 0;
+        this.addEventListener("statechange", () => {
+          // At most once a second, so a phone call that keeps the audio is not fought over.
+          if (document.hidden || this.state === "running" || this.state === "closed" || Date.now() - last < 1000) return;
+          last = Date.now();
+          wake(this);
+        });
+      }
+    };
+  }
+  let checking = false;
+  const later = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const runs = async (ctx) => {
+    const before = ctx.currentTime;
+    await later(400);
+    return ctx.state === "closed" || ctx.currentTime !== before;
+  };
+  async function wakeAudio() {
+    const all = live();
+    all.forEach(wake);
+    if (checking || !all.length) return;
+    checking = true;
+    try {
+      for (const ctx of all) {
+        if (await runs(ctx)) continue;
+        // "running" with its clock still: only a suspend and resume restarts it.
+        if (ctx.state === "running") await Promise.race([ctx.suspend().catch(() => {}), later(500)]);
+        wake(ctx);
+        if (!(await runs(ctx)) && !document.hidden) setStatus(`Audio detenido (${ctx.state}): toca otra vez`, true);
+      }
+    } finally {
+      checking = false;
+    }
+  }
+  // On the window, capturing: before the editor's own listeners, which stop some of these events.
+  for (const type of ["pointerup", "touchend", "keydown"]) addEventListener(type, wakeAudio, { capture: true, passive: true });
+  document.addEventListener("visibilitychange", () => document.hidden || live().forEach(wake));
+
   // ---- Loading and errors, shown in the pill (a blank editor otherwise says nothing on a phone) ----
   let started = false;
   const t0 = Date.now();
