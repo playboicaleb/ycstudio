@@ -32,6 +32,10 @@ const VORBIS_SINE_PAGES: [usize; 7] = [0, 58, 3945, 4267, 4374, 4524, 4670];
 /// VORBIS_COMMENT header packet on its second page (79..151).
 const OGG_FLAC_SINE: &[u8] = include_bytes!("fixtures/sine_flac.oga");
 
+/// The stereo tone as AAC in MP4, the way BandLab exports a track: `ffmpeg -f lavfi -i "aevalsrc=…:d=0.1" -c:a aac
+/// -b:a 128k -map_metadata -1 -fflags +bitexact -flags:a +bitexact sine.m4a` (ffmpeg's native AAC encoder).
+const M4A_SINE: &[u8] = include_bytes!("fixtures/sine.m4a");
+
 /// Records the largest single allocation in this test binary. On Linux a hostile 4 GiB `vec![0; n]` succeeds
 /// lazily, so only its size shows it (on wasm it aborts). Per thread it also counts allocations and tracks live bytes,
 /// for `measure`.
@@ -969,6 +973,20 @@ fn mp3_and_ogg_vorbis_decode_in_time_and_in_tune() {
         "no LAME tag: whole MPEG-2 frames, untrimmed"
     );
     assert!((period(&mono_22k.left, 40, 60) - 50.0).abs() < 0.1);
+}
+
+/// An `.m4a` (AAC in MP4) is found by its `ftyp` box whatever its name, and keeps the tone's rate, pitch and both
+/// channels (named by the AudioSpecificConfig: the MP4 track names none).
+#[test]
+fn m4a_decodes_in_tune() {
+    let sample = decode(M4A_SINE).unwrap();
+    assert_eq!(sample.sample_rate, 44_100);
+    // The encoder's priming and padding are kept (symphonia 0.5 reads no MP4 edit list): 1024 frames before the tone
+    // here, so the decode is whole 1024-frame AAC packets.
+    assert_eq!(sample.frames(), 6144);
+    let (left, right) = stereo(&sample);
+    assert!((period(left, 80, 120) - 100.0).abs() < 0.2);
+    assert!((period(right, 40, 60) - 50.0).abs() < 0.2);
 }
 
 #[test]

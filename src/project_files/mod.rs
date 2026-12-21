@@ -207,6 +207,7 @@ impl Pick {
                 "flac",
                 "mp3",
                 "ogg",
+                "m4a",
                 SF2_EXT,
                 SFZ_EXT,
                 PRESET_EXT,
@@ -219,7 +220,7 @@ impl Pick {
             Pick::Sample => &SAMPLE_EXTS,
             Pick::Midi => FileKind::Midi.extensions(),
             Pick::Theme => &["json"],
-            Pick::Program => &["wav", "flac", "mp3", "ogg", DWP_EXT, SFZ_EXT],
+            Pick::Program => &["wav", "flac", "mp3", "ogg", "m4a", DWP_EXT, SFZ_EXT],
         }
     }
 }
@@ -1783,6 +1784,7 @@ pub fn mime(files: &[PathBuf]) -> &'static str {
             Some("flac") => "audio/flac",
             Some("ogg") => "audio/ogg",
             Some("mp3") => "audio/mpeg",
+            Some("m4a") => "audio/mp4",
             _ => "application/octet-stream",
         }
     };

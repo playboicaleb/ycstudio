@@ -106,7 +106,7 @@ async fn playground_locate(
     let wanted = |name: &str| names.iter().any(|n| n.eq_ignore_ascii_case(name));
     let base = |path: &str| path.rsplit('/').next().unwrap_or(path).to_owned();
     let request = web_sys::js_sys::Object::new();
-    let types: Array = ["wav", "flac", "ogg", "mp3", "aif", "aiff"]
+    let types: Array = ["wav", "flac", "ogg", "mp3", "m4a", "aif", "aiff"]
         .iter()
         .map(|t| JsValue::from_str(t))
         .collect();
