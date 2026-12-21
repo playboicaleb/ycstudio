@@ -81,6 +81,10 @@ async function route(request, env, path, user) {
     if (id && sub === "backups" && method === "GET") return songBackups(env, user, id);
     if (id && sub === "backups" && method === "POST") return restoreSongBackup(env, user, id, Number(new URL(request.url).searchParams.get("t")));
   }
+  if (head === "drive" && id && method === "GET") {
+    if (!sub) return driveFolder(request, id);
+    if (sub === "file") return driveFile(request, id);
+  }
   if (head === "blobs") {
     if (id === "missing" && method === "POST") return missingBlobs(request, env);
     if (id && !sub && method === "GET") return getBlob(env, id);
@@ -595,6 +599,61 @@ async function deleteShare(env, user, id) {
   if (share.user_id !== user.id) await ownItem(env, user, share.item_type, share.item_id);
   await env.DB.prepare("DELETE FROM shares WHERE id = ?").bind(id).run();
   return json({ ok: true });
+}
+
+// ---- Google Drive ----
+// A folder or file shared as "anyone with the link", read as a visitor without an account: the folder's embeddable
+// list, and the file's download, handed on as it streams (Google allows neither from another site's page).
+
+const DRIVE_ID = /^[A-Za-z0-9_-]{10,100}$/;
+
+function driveUrl(base, request, id) {
+  if (!DRIVE_ID.test(id)) fail(400, "Ese link de Drive no es válido");
+  const url = new URL(base);
+  url.searchParams.set("id", id);
+  // Links from before 2021 carry a key besides the id.
+  const key = new URL(request.url).searchParams.get("resourcekey");
+  if (key && /^[A-Za-z0-9_-]{1,100}$/.test(key)) url.searchParams.set("resourcekey", key);
+  return url;
+}
+
+const unescapeHtml = (s) =>
+  s.replace(/&(?:#(\d+)|#x([0-9a-f]+)|(amp|lt|gt|quot|apos));/gi, (_, dec, hex, name) =>
+    name ? { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" }[name.toLowerCase()] : String.fromCodePoint(Math.min(0x10ffff, dec ? Number(dec) : parseInt(hex, 16))),
+  );
+
+async function driveFolder(request, id) {
+  const res = await fetch(driveUrl("https://drive.google.com/embeddedfolderview", request, id));
+  if (res.status === 429) fail(503, "Google está limitando las descargas. Inténtalo en unos minutos.");
+  const html = res.ok ? await res.text() : "";
+  // A private or missing folder answers with an error or a sign-in page, neither with a list.
+  if (!html.includes("flip-entries")) fail(404, "No pude abrir la carpeta. En Drive ponla como «Cualquier persona con el enlace».");
+  const entries = [];
+  const entry = /<a href="https:\/\/drive\.google\.com\/(drive\/folders|file\/d)\/([A-Za-z0-9_-]+)([^"]*)"[\s\S]*?<div class="flip-entry-title">([^<]*)<\/div>/g;
+  for (const [, kind, entryId, rest, name] of html.matchAll(entry)) {
+    const key = /[?&;]resourcekey=([A-Za-z0-9_-]+)/.exec(rest)?.[1];
+    entries.push({ id: entryId, name: unescapeHtml(name), folder: kind !== "file/d", ...(key ? { key } : {}) });
+  }
+  return json({ name: unescapeHtml(/<title>([^<]*)<\/title>/.exec(html)?.[1] || "").trim() || "Drive", entries });
+}
+
+async function driveFile(request, id) {
+  const url = driveUrl("https://drive.usercontent.google.com/download", request, id);
+  url.searchParams.set("export", "download");
+  url.searchParams.set("confirm", "t"); // big files: past the "can't scan for viruses" page
+  const res = await fetch(url);
+  // A page instead of the file: it is private, or was downloaded too often today.
+  if (!res.ok || !res.headers.get("content-disposition")) {
+    await res.body?.cancel();
+    if (res.status === 429 || res.status >= 500) fail(503, "Google está limitando las descargas. Inténtalo en unos minutos.");
+    fail(403, "Drive no dejó bajar un archivo. Revisa que esté compartido con el enlace.");
+  }
+  const headers = { "content-type": "application/octet-stream", "cache-control": "no-store", "x-content-type-options": "nosniff" };
+  const name = /filename\*=UTF-8''([^;]+)/i.exec(res.headers.get("content-disposition"))?.[1] ?? encodeURIComponent(/filename="([^"]*)"/i.exec(res.headers.get("content-disposition"))?.[1] ?? "");
+  if (/^[\x21-\x7e]+$/.test(name)) headers["x-file-name"] = name;
+  const size = res.headers.get("content-length");
+  if (size) headers["x-file-size"] = size;
+  return new Response(res.body, { headers });
 }
 
 // ---- Sound files (blobs) ----

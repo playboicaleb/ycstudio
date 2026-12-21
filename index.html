@@ -683,6 +683,10 @@ const ycLib = (() => {
           close();
           $("sound-files").click();
         });
+        item(box, "🔗  Importar desde un link de Drive", () => {
+          close();
+          driveSheet();
+        });
         item(box, "📁  Carpeta nueva", () => {
           close();
           ask("Nombre de la carpeta", "Mi kit", async (name) => {
@@ -714,6 +718,10 @@ const ycLib = (() => {
       item(box, "⬆️  Importar archivo (FL .flp, .zip, .flm, MIDI)", () => {
         close();
         $("file").click();
+      });
+      item(box, "🔗  Importar desde un link de Drive", () => {
+        close();
+        driveSheet();
       });
     });
   });
@@ -796,8 +804,139 @@ const ycLib = (() => {
     }
     const projects = entries.filter((e) => ycLib.PROJECTS.includes(ycLib.ext(e.path)));
     const audio = entries.filter((e) => ycLib.AUDIO.includes(ycLib.ext(e.path)));
-    if (!projects.length && !audio.length) return toast("Ese .zip no trae proyectos ni sonidos");
-    const zipName = ycLib.stem(file.name);
+    importSheet({ title: file.name, name: ycLib.stem(file.name), icon: "🗜️", from: "del zip", size: entries.reduce((n, e) => n + e.size, 0), projects, audio });
+  }
+
+  // ---- A Google Drive link: a folder with all inside it (or one file), shared as "anyone with the link" ----
+  const DRIVE_FILES = 3000; // at most, so a link to a whole Drive does not run for hours
+  const DRIVE_FOLDERS = 300;
+  function driveLink(text) {
+    const url = /https?:\/\/(?:drive|docs)\.google\.com\/\S+/.exec(text)?.[0];
+    if (!url) return null;
+    const folder = /\/folders\/([\w-]{10,})/.exec(url) || (/embeddedfolderview/.test(url) && /[?&]id=([\w-]{10,})/.exec(url));
+    const id = folder || /\/file\/d\/([\w-]{10,})/.exec(url) || /[?&]id=([\w-]{10,})/.exec(url);
+    return id && { id: id[1], folder: !!folder, key: /[?&]resourcekey=([\w-]+)/.exec(url)?.[1] };
+  }
+  const drivePath = (f, sub = "") => `api/drive/${enc(f.id)}${sub}${f.key ? `?resourcekey=${enc(f.key)}` : ""}`;
+  // Google cuts a run of downloads short now and then: up to four tries, further apart each time.
+  async function driveGet(f, sub, use) {
+    for (let i = 0; ; i++) {
+      let error;
+      try {
+        const res = await fetch(drivePath(f, sub), { credentials: "same-origin" });
+        if (res.ok) return await use(res);
+        error = Object.assign(new Error((await res.json().catch(() => ({}))).error || `Error ${res.status}`), { status: res.status });
+      } catch (err) {
+        error = err;
+      }
+      if (i >= 3 || (error.status && error.status < 500)) throw error;
+      await new Promise((r) => setTimeout(r, 1500 * 2 ** i));
+    }
+  }
+  const driveRead = (f) => driveGet(f, "/file", async (res) => new Uint8Array(await res.arrayBuffer()));
+
+  function driveSheet() {
+    sheet("Importar desde Drive", (box, close) => {
+      const form = document.createElement("form");
+      form.className = "body";
+      const input = document.createElement("input");
+      input.className = "field";
+      input.placeholder = "Pega el link de la carpeta";
+      input.autocomplete = "off";
+      const err = document.createElement("div");
+      err.className = "err";
+      const go = document.createElement("button");
+      go.className = "btn";
+      go.textContent = "Buscar archivos";
+      const note = document.createElement("p");
+      note.className = "note";
+      note.textContent = "En Drive, la carpeta debe estar compartida como «Cualquier persona con el enlace». Con permiso de lector basta.";
+      form.append(input, err, go, note);
+      form.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        if (go.disabled) return;
+        err.textContent = "";
+        const link = driveLink(input.value);
+        if (!link) return void (err.textContent = "Pega un link de Google Drive");
+        go.disabled = true;
+        try {
+          const found = await driveScan(link, (text) => box.isConnected && (go.textContent = text));
+          if (!box.isConnected) return; // closed meanwhile
+          close();
+          importSheet(found);
+        } catch (er) {
+          err.textContent = er.message === "Load failed" || er.message === "Failed to fetch" ? "Se cortó la conexión. Inténtalo otra vez." : er.message;
+        } finally {
+          go.disabled = false;
+          go.textContent = "Buscar archivos";
+        }
+      });
+      box.append(form);
+      setTimeout(() => input.focus(), 50);
+    });
+  }
+
+  // Everything importable under the link, as `importSheet` takes it. A .zip inside counts as a folder.
+  async function driveScan(link, status) {
+    const files = [];
+    let title;
+    let truncated = false;
+    if (link.folder) {
+      const seen = new Set([link.id]);
+      let level = [{ ...link, path: "" }];
+      while (level.length) {
+        const next = [];
+        await ycLib.each(level, 4, async (dir) => {
+          const list = await driveGet(dir, "", (res) => res.json());
+          title ??= dir.path ? undefined : list.name;
+          for (const f of list.entries) {
+            const path = dir.path + f.name.replace(/[\/\\]/g, "_");
+            if (!f.folder) files.length < DRIVE_FILES ? files.push({ ...f, path }) : (truncated = true);
+            else if (!seen.has(f.id)) {
+              if (seen.size >= DRIVE_FOLDERS) truncated = true;
+              else next.push({ ...f, path: `${path}/` });
+              seen.add(f.id);
+            }
+          }
+          status(`Leyendo la carpeta… ${files.length} archivos`);
+        });
+        level = next;
+      }
+    } else {
+      status("Leyendo el archivo…");
+      const name = await driveGet(link, "/file", async (res) => {
+        await res.body?.cancel();
+        return decodeURIComponent(res.headers.get("x-file-name") || "");
+      });
+      title = name || "Drive";
+      files.push({ ...link, path: title.replace(/[\/\\]/g, "_") });
+    }
+    // Drive lets two files of a folder have one name; a song or a kit does not.
+    const taken = new Set();
+    const entries = [];
+    const add = (path, size, read) => {
+      const dot = path.lastIndexOf(".");
+      let at = path;
+      for (let n = 2; taken.has(at); n++) at = `${path.slice(0, dot)} (${n})${path.slice(dot)}`;
+      taken.add(at);
+      entries.push({ path: at, size, read });
+    };
+    const zips = files.filter((f) => ycLib.ext(f.path) === "zip");
+    for (const f of files) if (ycLib.ext(f.path) !== "zip") add(f.path, 0, () => driveRead(f));
+    for (const [i, f] of zips.entries()) {
+      status(`Abriendo .zip ${i + 1} de ${zips.length}…`);
+      const dir = f.path.slice(0, -4);
+      for (const e of await ycLib.readZip((await driveRead(f)).buffer)) add(`${dir}/${e.path}`, e.size, e.read);
+    }
+    const projects = entries.filter((e) => ycLib.PROJECTS.includes(ycLib.ext(e.path)));
+    const audio = entries.filter((e) => ycLib.AUDIO.includes(ycLib.ext(e.path)));
+    if (!projects.length && !audio.length) throw new Error("Ahí no hay proyectos de FL ni sonidos");
+    if (truncated) toast(`Es muy grande: solo tomo los primeros ${files.length} archivos`, 5000);
+    return { title, name: link.folder ? title : ycLib.stem(title), icon: "🔗", from: "de la carpeta", keepFolders: true, projects, audio };
+  }
+
+  // What a .zip or a Drive folder holds, to pick from and import.
+  function importSheet({ title, name: zipName, icon, from, size, keepFolders = false, projects, audio }) {
     // Groups by the first folder, below a folder that holds everything.
     const roots = new Set(audio.map((e) => (e.path.includes("/") ? e.path.split("/")[0] : "")));
     const strip = roots.size === 1 && !roots.has("") && audio.every((e) => e.path.split("/").length > 2) ? [...roots][0].length + 1 : 0;
@@ -810,17 +949,17 @@ const ycLib = (() => {
     }
     const pickedProjects = new Set(projects.map((p) => p.path));
     const pickedGroups = new Set(groups.keys());
-    const total = entries.reduce((n, e) => n + e.size, 0);
 
     sheet(null, (box, close) => {
       const headRow = document.createElement("div");
       headRow.className = "zhead";
-      headRow.innerHTML = '<div class="zicon">🗜️</div><div style="min-width:0"><b></b><div class="note"></div></div>';
-      headRow.querySelector("b").textContent = file.name;
+      headRow.innerHTML = '<div class="zicon"></div><div style="min-width:0"><b></b><div class="note"></div></div>';
+      headRow.querySelector(".zicon").textContent = icon;
+      headRow.querySelector("b").textContent = title;
       headRow.querySelector(".note").textContent = [
         projects.length && `${projects.length} ${projects.length === 1 ? "proyecto" : "proyectos"}`,
         audio.length && `${audio.length} sonidos`,
-        mb(total),
+        size && mb(size),
       ].filter(Boolean).join(" · ");
       box.append(headRow);
 
@@ -856,7 +995,7 @@ const ycLib = (() => {
           m.className = "main";
           m.innerHTML = '<div class="title"></div><div class="sub"></div>';
           m.querySelector(".title").textContent = ycLib.base(p.path);
-          m.querySelector(".sub").textContent = `${ycLib.ext(p.path) === "flp" ? "FL Studio" : "Proyecto"} · con los sonidos del zip`;
+          m.querySelector(".sub").textContent = `${ycLib.ext(p.path) === "flp" ? "FL Studio" : "Proyecto"} · con los sonidos ${from}`;
           r.append(c, m, toggle(true, pickedProjects, p.path, "sw"));
           b.append(r);
         }
@@ -918,9 +1057,9 @@ const ycLib = (() => {
         if (bg) bg.dataset.busy = "1";
         status("Preparando", 0);
         try {
-          await importZip({ zipName, projects: projects.filter((p) => pickedProjects.has(p.path)), audio, groups, pickedGroups, status });
+          const skipped = await importZip({ zipName, keepFolders, strip, projects: projects.filter((p) => pickedProjects.has(p.path)), audio, groups, pickedGroups, status });
           close();
-          toast("Importado ✓");
+          toast(skipped ? `Importado ✓ (${skipped} ${skipped === 1 ? "archivo no se pudo" : "archivos no se pudieron"} bajar)` : "Importado ✓", skipped ? 6000 : undefined);
           if (pickedProjects.size === 1 && importZip.lastSong) return openSong(importZip.lastSong);
           load();
         } catch (err) {
@@ -933,17 +1072,34 @@ const ycLib = (() => {
     });
   }
 
-  async function importZip({ zipName, projects, audio, groups, pickedGroups, status }) {
+  const MAX_SOUND = 64 * 1024 * 1024; // the server's limit
+  async function importZip({ zipName, keepFolders, strip, projects, audio, groups, pickedGroups, status }) {
     // The sounds the import needs: all of them for a project (it may play any), else the groups picked.
     const wanted = projects.length ? audio : [...pickedGroups].flatMap((g) => groups.get(g));
     let n = 0;
-    const read = await ycLib.each(wanted, 4, async (e) => {
-      const bytes = await e.read();
-      status("Preparando", (0.1 * ++n) / Math.max(1, wanted.length));
-      return { path: e.path, bytes, hash: await ycLib.sha256(bytes) };
-    });
+    // A few at a time, so a phone never holds a whole kit in memory. One too big, or that Drive does not give, is left out.
+    const read = [];
+    const skipped = [];
+    const BATCH = 8;
+    for (let i = 0; i < wanted.length; i += BATCH) {
+      const files = await ycLib.each(wanted.slice(i, i + BATCH), 4, async (e) => {
+        let bytes;
+        try {
+          bytes = await e.read();
+        } catch (err) {
+          if (err.status !== 403) throw err;
+        }
+        status("Subiendo", (0.85 * (n += 0.5)) / wanted.length);
+        if (!bytes?.length || bytes.length > MAX_SOUND) return void skipped.push(e.path);
+        return { path: e.path, bytes, hash: await ycLib.sha256(bytes) };
+      });
+      const got = files.filter(Boolean);
+      await ycLib.uploadBlobs(got);
+      status("Subiendo", (0.85 * (n = Math.min(i + BATCH, wanted.length))) / wanted.length);
+      read.push(...got.map(({ path, hash }) => ({ path, hash })));
+    }
+    if (wanted.length && !read.length && !projects.length) throw new Error("No se pudo bajar ningún sonido");
     const byPath = new Map(read.map((f) => [f.path, f]));
-    await ycLib.uploadBlobs(read, (d, t) => status("Subiendo", 0.1 + (0.75 * d) / t));
     // The last steps: each song and each saved sound counts the same.
     const steps = projects.length + [...pickedGroups].reduce((n, g) => n + groups.get(g).length, 0) || 1;
     let step = 0;
@@ -959,20 +1115,41 @@ const ycLib = (() => {
         headers: { "content-type": "application/octet-stream", "x-file-name": enc(name) },
         body: await p.read(),
       });
-      await api(`songs/${enc(song.id)}/sounds`, { method: "PUT", json: { sounds: read.map((f) => ({ path: f.path, hash: f.hash })) } });
+      await api(`songs/${enc(song.id)}/sounds`, { method: "PUT", json: { sounds: songSounds(p.path, projects.length, read) } });
       importZip.lastSong = song.id;
     }
     if (pickedGroups.size) {
       const { folder: kit } = await api("sound-folders", { json: { name: zipName, parent: null } });
       for (const g of pickedGroups) {
         const into = g === "Sueltos" ? kit.id : (await api("sound-folders", { json: { name: g, parent: kit.id } })).folder.id;
+        // A Drive folder keeps its folders inside folders; a .zip's go flat into the group's.
+        const made = new Map([["", into]]);
+        const folderOf = async (dir) => {
+          if (!made.has(dir)) {
+            const cut = dir.lastIndexOf("/");
+            const parent = await folderOf(dir.slice(0, Math.max(0, cut)));
+            made.set(dir, (await api("sound-folders", { json: { name: dir.slice(cut + 1), parent } })).folder.id);
+          }
+          return made.get(dir);
+        };
         for (const e of groups.get(g)) {
           saved("Guardando sonidos");
+          if (!byPath.has(e.path)) continue;
+          const inside = keepFolders && g !== "Sueltos" ? e.path.slice(strip).split("/").slice(1, -1).join("/") : "";
+          const into = await folderOf(inside);
           await api("sounds", { json: { name: ycLib.base(e.path), folder: into, hash: byPath.get(e.path).hash } });
         }
       }
     }
     status("Listo", 1);
+    return skipped.length;
+  }
+
+  // The sounds that go with a project: those beside or under it when it is one of several and has any there, else all.
+  function songSounds(path, projects, sounds) {
+    const dir = path.slice(0, path.lastIndexOf("/") + 1);
+    const near = projects > 1 && dir ? sounds.filter((f) => f.path.startsWith(dir)) : [];
+    return (near.length ? near : sounds).slice(0, 2000); // the server's limit
   }
 
   // ---- Menus ----
