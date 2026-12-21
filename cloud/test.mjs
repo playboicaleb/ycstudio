@@ -236,3 +236,49 @@ test("a shared folder's sounds are copied into the user's Drive, past a full dat
   const { hash } = env.DB.db.prepare("SELECT hash FROM sounds").get();
   assert.equal(await download(call, hash), sha(SHARED));
 });
+
+test("a recorded plugin is shared, listed for the editor, and answers a friend's request", async () => {
+  const ana = await signUp("ana");
+  const beto = await signUp("beto");
+  const make = async (more = {}) => {
+    const files = [];
+    for (const [path, bytes] of [["Pad.sfz", noise(50, 1)], ["Pad/C3 40.ogg", noise(80, 2)]]) {
+      await ok(await ana("PUT", `blobs/${sha(bytes)}`, bytes));
+      files.push({ path, hash: sha(bytes) });
+    }
+    return ok(await ana("POST", "plugins", { name: "Pad", source: "Serum", percent: 97, files, ...more }));
+  };
+  await make();
+  await make();
+  const library = await ok(await ana("GET", "plugins"));
+  assert.deepEqual(library.plugins.map((p) => [p.folder, p.source, p.percent]), [["Pad", "Serum", 97], ["Pad (2)", "Serum", 97]]);
+  const all = await ok(await ana("GET", "sounds/all"));
+  assert.deepEqual([all.sounds.length, all.plugins.length, all.plugins[0].main], [0, 2, "Pad.sfz"]);
+  assert.deepEqual(all.plugins[0].files.map((f) => f.path).sort(), ["Pad.sfz", "Pad/C3 40.ogg"]);
+  assert.equal((await ok(await ana("GET", "sounds"))).folders.length, 0, "no kit");
+  assert.equal((await ok(await beto("GET", "plugins"))).plugins.length, 0, "private");
+
+  await ok(await ana("PUT", "plugins/pc", { plugins: [{ name: "Serum", vendor: "Xfer" }] }));
+  const { user } = await ok(await ana("GET", "me"));
+  assert.equal((await beto("GET", `plugins/pc/${user.id}`)).status, 404);
+  assert.equal((await beto("POST", "plugins/requests", { to: user.id, plugin: "Serum", note: "" })).status, 403);
+  await ok(await ana("POST", "plugins/viewers", { username: "beto" }));
+  const seen = await ok(await beto("GET", "plugins"));
+  assert.deepEqual(seen.pcs.map((p) => p.username), ["ana"]);
+  assert.equal((await ok(await beto("GET", `plugins/pc/${user.id}`))).plugins[0].name, "Serum");
+  await ok(await beto("POST", "plugins/requests", { to: user.id, plugin: "Serum", note: "un pad oscuro" }));
+  const [wish] = (await ok(await ana("GET", "plugins"))).requests;
+  assert.deepEqual([wish.received, wish.username, wish.note], [1, "beto", "un pad oscuro"]);
+  await make({ request: wish.id, name: "Pad oscuro" });
+  const got = await ok(await beto("GET", "plugins"));
+  assert.deepEqual([got.plugins.map((p) => p.folder), got.requests[0].state], [["Pad oscuro (@ana)"], "done"]);
+  assert.equal((await ok(await beto("GET", "sounds/all"))).plugins.length, 1);
+  assert.equal((await ok(await beto("GET", "sounds?folder=shared"))).folders.length, 0);
+});
+
+test("a plugin's files stay inside its folder", async () => {
+  const ana = await signUp("ana");
+  const hash = await upload(ana, noise(10, 1));
+  for (const path of ["../x.sfz", "a/b/c.sfz", "x.wav", "/x.sfz", ".sfz", "a\\b.sfz"])
+    assert.equal((await ana("POST", "plugins", { name: "x", source: "x", files: [{ path, hash }] })).status, 400, path);
+});

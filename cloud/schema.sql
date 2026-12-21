@@ -152,3 +152,33 @@ CREATE TABLE IF NOT EXISTS drive_chunks (
   file_id TEXT NOT NULL,
   PRIMARY KEY (hash, idx)
 );
+
+-- The "Plugins" section: an instrument recorded key by key (src/app/capture.rs) or made from one note. It is a sound
+-- folder, with its SFZ and samples as sounds in it, so sharing and deleting it are the folder's; this row marks it.
+CREATE TABLE IF NOT EXISTS plugins (
+  folder_id TEXT PRIMARY KEY REFERENCES sound_folders(id) ON DELETE CASCADE,
+  source TEXT NOT NULL, -- the plugin it was recorded from, or "Desde un audio"
+  percent INTEGER, -- how alike it measured to the original; null when there is none to compare to
+  created INTEGER NOT NULL
+);
+-- The names of the instrument plugins on a user's computer, and who may see them to ask for one.
+CREATE TABLE IF NOT EXISTS pc_plugins (
+  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  list TEXT NOT NULL, -- JSON: [{ name, vendor }]
+  updated INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS pc_viewers (
+  owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  PRIMARY KEY (owner_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS plugin_requests (
+  id TEXT PRIMARY KEY,
+  from_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  to_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  plugin TEXT NOT NULL,
+  note TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'open', -- open, done, no
+  created INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS plugin_requests_to ON plugin_requests(to_id, state);
