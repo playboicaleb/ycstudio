@@ -220,10 +220,13 @@ mod mac {
         ));
         Ok(native)
     }
+    /// `(w, h)` is in device pixels (the hosts scale the editors' points by [`scale`]); AppKit sizes windows in
+    /// points, so a Retina screen's window would come out twice the editor, which sits in its bottom-left corner.
     pub fn resize(native: &Native, (w, h): (u32, u32)) {
-        native
-            .window
-            .setContentSize(NSSize::new(f64::from(w.max(1)), f64::from(h.max(1))));
+        let scale = native.window.backingScaleFactor().max(1.0);
+        let size = NSSize::new(f64::from(w.max(1)) / scale, f64::from(h.max(1)) / scale);
+        native.window.setContentSize(size);
+        native.view.setFrameSize(size);
     }
     pub fn show(native: &mut Native) {
         native.shown = true;
