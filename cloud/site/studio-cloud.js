@@ -251,6 +251,19 @@
       currentFolder = meta.access === "own" ? meta.folder_id : currentFolder;
       document.title = `${meta.name} · YC Studio`;
       if (!meta.size) {
+        const beat = params.get("beat");
+        const beatName = params.get("beatname");
+        if (beat && beatName && !readOnly) {
+          // "Canción desde un beat": the beat, dropped on the new song, becomes an audio track's clip at bar 1.
+          // The URL forgets it first, so a reload does not add it twice.
+          history.replaceState(null, "", `?song=${encodeURIComponent(songId)}`);
+          setStatus("Bajando el beat…");
+          const data = await ycLib.getBlob(beat);
+          await editorReady();
+          dropFile(new File([data], beatName.replace(/[\/\\]/g, "_"), { type: "application/octet-stream" }));
+          setStatus("Beat listo ✓");
+          return;
+        }
         if (started) setStatus(readOnly ? "Solo lectura" : "Nueva canción");
         return;
       }
@@ -277,18 +290,19 @@
       boundName = name;
       known.set(key(name), songId);
       await editorReady();
-      const canvas = document.getElementById("the_canvas_id");
-      const drop = () => {
-        const dt = new DataTransfer();
-        dt.items.add(file);
-        for (const type of ["dragenter", "dragover", "drop"]) {
-          canvas.dispatchEvent(new DragEvent(type, { dataTransfer: dt, bubbles: true, cancelable: true }));
-        }
-      };
-      drop();
+      dropFile(file);
       setStatus(readOnly ? "Solo lectura" : "Guardado en la nube ✓");
     } catch (err) {
       setStatus(`No se abrió: ${err.message}`, true);
+    }
+  }
+
+  function dropFile(file) {
+    const canvas = document.getElementById("the_canvas_id");
+    const dt = new DataTransfer();
+    dt.items.add(file);
+    for (const type of ["dragenter", "dragover", "drop"]) {
+      canvas.dispatchEvent(new DragEvent(type, { dataTransfer: dt, bubbles: true, cancelable: true }));
     }
   }
 
