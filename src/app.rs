@@ -57,6 +57,9 @@ mod versions;
 mod bundle_wait;
 #[cfg(desktop)]
 mod cloud;
+// YC Studio's own updates on the Mac, from the `mac-latest` release.
+#[cfg(target_os = "macos")]
+mod mac_update;
 // Live editing in a Playground session (web only).
 #[cfg(any(target_arch = "wasm32", test))]
 pub(crate) mod live;
@@ -199,6 +202,8 @@ pub struct HoneydewApp {
     /// Open / save: the song's file and the requests to the platform's file dialogs.
     #[cfg(desktop)]
     cloud: cloud::Cloud,
+    #[cfg(target_os = "macos")]
+    mac_update: mac_update::MacUpdate,
     files: ProjectFiles,
     /// Undo / redo: the song after each completed edit.
     history: History,
@@ -336,6 +341,8 @@ impl Default for HoneydewApp {
             show_icon_sheet: false,
             #[cfg(desktop)]
             cloud: Default::default(),
+            #[cfg(target_os = "macos")]
+            mac_update: Default::default(),
             files: ProjectFiles::default(),
             history: History::new(&Song::default()),
             shown: View::Playlist,
@@ -2095,6 +2102,8 @@ impl eframe::App for HoneydewApp {
         crate::android_text::end_frame(ctx);
         #[cfg(desktop)]
         self.cloud_ui(ctx);
+        #[cfg(target_os = "macos")]
+        self.mac_update_ui(ctx);
         #[cfg(target_os = "ios")]
         self.selftest(ctx);
     }
@@ -2103,6 +2112,8 @@ impl eframe::App for HoneydewApp {
     #[cfg(not(target_os = "ios"))]
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.exit();
+        #[cfg(target_os = "macos")]
+        mac_update::at_exit();
     }
 
     /// iOS draws with wgpu: no GL context.

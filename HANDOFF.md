@@ -14,7 +14,8 @@ Update this file after each task (DONE + commit hash). The full task description
 5. DONE (see git log: "Canción desde un beat") "Canción desde un beat" (web + desktop "+ Nuevo"). Web flow not yet
    tested end to end on an iPhone.
 6. TODO Freeze tracks with third-party plugins so the phone can hear them.
-7. TODO Mac self-update from the `mac-latest` release (see `src/app/updates.rs` first).
+7. DONE (see git log: "Mac self-update") `src/app/mac_update.rs` + `YC-Studio-Mac.txt` in the release. Not yet tested
+   on a real Mac: check that a build installed in /Applications updates itself to the next run.
 8. TODO Merge `mac-build` into `cloud-library`, deploy the web, check the site and the Mac download.
 
 ## Task details
