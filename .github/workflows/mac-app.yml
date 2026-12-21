@@ -1,11 +1,16 @@
-# The macOS app (Apple Silicon), built on every push to the mac-build branch and kept as a workflow artifact:
+# The macOS app (Apple Silicon), built on every push to either working branch and kept as a workflow artifact:
 # YC Studio on a Mac, with VST3, VST2 and CLAP plugins. Unsigned: macOS asks once (System Settings > Privacy &
 # Security > Open Anyway).
 name: Mac app
 on:
   push:
-    branches: [mac-build]
+    branches: [mac-build, cloud-library]
   workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: mac-latest
+  cancel-in-progress: true
 jobs:
   mac:
     runs-on: macos-latest
@@ -26,3 +31,13 @@ jobs:
           name: ycstudio-mac
           path: ycstudio-mac-no-sounds.tar.gz
           retention-days: 30
+      - name: Publish rolling Mac download
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git tag -f mac-latest "$GITHUB_SHA"
+          git push --force origin refs/tags/mac-latest
+          if ! gh release view mac-latest >/dev/null 2>&1; then
+            gh release create mac-latest --verify-tag --prerelease --title "YC Studio for Mac" --notes "Latest Apple Silicon build."
+          fi
+          gh release upload mac-latest ycstudio-mac-no-sounds.tar.gz --clobber
