@@ -79,6 +79,24 @@ async function route(request, env, path, user) {
     if (id && sub === "file" && method === "PUT") return putSongFile(request, env, user, id);
     if (id && sub === "duplicate" && method === "POST") return duplicateSong(env, user, id);
   }
+  if (head === "blobs") {
+    if (id === "missing" && method === "POST") return missingBlobs(request, env);
+    if (id && method === "GET") return getBlob(env, id);
+    if (id && method === "PUT") return putBlob(request, env, id);
+  }
+  if (head === "songs" && id && sub === "sounds" && method === "PUT") return putSongSounds(request, env, user, id);
+  if (head === "sounds") {
+    if (id === "all" && method === "GET") return allSounds(env, user);
+    if (!id && method === "GET") return soundLibrary(request, env, user);
+    if (!id && method === "POST") return createSound(request, env, user);
+    if (id && method === "PATCH") return updateSound(request, env, user, id);
+    if (id && method === "DELETE") return deleteSound(env, user, id);
+  }
+  if (head === "sound-folders") {
+    if (!id && method === "POST") return createSoundFolder(request, env, user);
+    if (id && method === "PATCH") return updateSoundFolder(request, env, user, id);
+    if (id && method === "DELETE") return deleteSoundFolder(env, user, id);
+  }
   if (head === "shares") {
     if (!id && method === "GET") return listShares(request, env, user);
     if (!id && method === "POST") return createShare(request, env, user);
@@ -169,16 +187,20 @@ async function logout(request, env) {
 
 // ---- Access ----
 
+// The two kinds of folder: songs' and the sound library's.
+const FOLDERS = { table: "folders", type: "folder" };
+const SOUND_FOLDERS = { table: "sound_folders", type: "sound_folder" };
+
 // What `user` may do with a folder: "own", "edit", "read", or null. A share of a folder covers all inside it.
-async function folderAccess(env, user, folderId) {
+async function folderAccess(env, user, folderId, kind = FOLDERS) {
   let id = folderId;
   let best = null;
   for (let depth = 0; id && depth <= MAX_DEPTH; depth++) {
-    const folder = await env.DB.prepare("SELECT id, owner_id, parent_id FROM folders WHERE id = ?").bind(id).first();
+    const folder = await env.DB.prepare(`SELECT id, owner_id, parent_id FROM ${kind.table} WHERE id = ?`).bind(id).first();
     if (!folder) return best;
     if (folder.owner_id === user.id) return "own";
-    const share = await env.DB.prepare("SELECT can_edit FROM shares WHERE item_type = 'folder' AND item_id = ? AND user_id = ?")
-      .bind(folder.id, user.id)
+    const share = await env.DB.prepare("SELECT can_edit FROM shares WHERE item_type = ? AND item_id = ? AND user_id = ?")
+      .bind(kind.type, folder.id, user.id)
       .first();
     if (share) best = share.can_edit ? "edit" : best === "edit" ? "edit" : "read";
     if (best === "edit") return best;
@@ -214,7 +236,12 @@ async function readableSong(env, user, id) {
   const song = await songRow(env, id);
   const access = song && (await songAccess(env, user, song));
   if (!access) fail(404, "Canción no encontrada");
-  return { ...song, access };
+  const sounds = await env.DB.prepare(
+    "SELECT song_sounds.path, song_sounds.hash, blobs.size FROM song_sounds JOIN blobs ON blobs.hash = song_sounds.hash WHERE song_id = ?",
+  )
+    .bind(id)
+    .all();
+  return { ...song, access, sounds: sounds.results };
 }
 
 async function editableSong(env, user, id) {
@@ -455,6 +482,7 @@ async function duplicateSong(env, user, id) {
       "INSERT INTO songs (id, owner_id, folder_id, name, ext, size, color, created, updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
     ).bind(copy, user.id, folder, name, song.ext, song.size, (song.color + 1) % 8, t, t),
     env.DB.prepare("INSERT INTO song_chunks (song_id, idx, data) SELECT ?, idx, data FROM song_chunks WHERE song_id = ?").bind(copy, id),
+    env.DB.prepare("INSERT INTO song_sounds (song_id, path, hash) SELECT ?, path, hash FROM song_sounds WHERE song_id = ?").bind(copy, id),
   ]);
   return json({ song: await readableSong(env, user, copy) }, 201);
 }
@@ -463,6 +491,12 @@ async function duplicateSong(env, user, id) {
 
 async function ownItem(env, user, type, id) {
   if (type === "folder") return ownFolder(env, user, id);
+  if (type === "sound_folder") return ownSoundFolder(env, user, id);
+  if (type === "sound") {
+    const sound = await env.DB.prepare("SELECT * FROM sounds WHERE id = ? AND owner_id = ?").bind(id, user.id).first();
+    if (!sound) fail(404, "Sonido no encontrado");
+    return sound;
+  }
   if (type === "song") {
     const song = await env.DB.prepare("SELECT * FROM songs WHERE id = ? AND owner_id = ?").bind(id, user.id).first();
     if (!song) fail(404, "Canción no encontrada");
@@ -505,5 +539,274 @@ async function deleteShare(env, user, id) {
   // The owner takes a share back; the one it was shared with can leave it.
   if (share.user_id !== user.id) await ownItem(env, user, share.item_type, share.item_id);
   await env.DB.prepare("DELETE FROM shares WHERE id = ?").bind(id).run();
+  return json({ ok: true });
+}
+
+// ---- Sound files (blobs) ----
+// Named by their SHA-256: a client that holds a hash is one that was given the file (a song or a sound it may read).
+
+const HASH = /^[0-9a-f]{64}$/;
+const MAX_BLOB = 64 * 1024 * 1024;
+
+async function missingBlobs(request, env) {
+  const { hashes } = await body(request);
+  if (!Array.isArray(hashes) || hashes.length > 2000 || !hashes.every((h) => HASH.test(h))) fail(400, "Datos no válidos");
+  const have = new Set();
+  for (let i = 0; i < hashes.length; i += 90) {
+    const part = hashes.slice(i, i + 90);
+    const rows = await env.DB.prepare(`SELECT hash FROM blobs WHERE hash IN (${part.map(() => "?").join(",")})`).bind(...part).all();
+    rows.results.forEach((r) => have.add(r.hash));
+  }
+  return json({ missing: [...new Set(hashes)].filter((h) => !have.has(h)) });
+}
+
+async function putBlob(request, env, hash) {
+  if (!HASH.test(hash)) fail(400, "Datos no válidos");
+  const bytes = new Uint8Array(await request.arrayBuffer());
+  if (bytes.length > MAX_BLOB) fail(413, "El sonido es demasiado grande");
+  const digest = bytesToHex(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)));
+  if (digest !== hash) fail(400, "El archivo no coincide");
+  if (await env.DB.prepare("SELECT 1 FROM blobs WHERE hash = ?").bind(hash).first()) return json({ ok: true });
+  // One batch, one transaction: the row and all its chunks, or nothing.
+  const statements = [env.DB.prepare("INSERT OR IGNORE INTO blobs (hash, size, created) VALUES (?, ?, ?)").bind(hash, bytes.length, now())];
+  for (let i = 0, idx = 0; i < bytes.length || idx === 0; i += CHUNK, idx++) {
+    statements.push(env.DB.prepare("INSERT OR REPLACE INTO blob_chunks (hash, idx, data) VALUES (?, ?, ?)").bind(hash, idx, bytes.subarray(i, i + CHUNK)));
+  }
+  await env.DB.batch(statements);
+  return json({ ok: true }, 201);
+}
+
+async function getBlob(env, hash) {
+  if (!HASH.test(hash)) fail(400, "Datos no válidos");
+  const chunks = await env.DB.prepare("SELECT data FROM blob_chunks WHERE hash = ? ORDER BY idx").bind(hash).all();
+  if (!chunks.results.length) fail(404, "No existe");
+  const parts = chunks.results.map((c) => new Uint8Array(c.data));
+  const bytes = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let at = 0;
+  for (const p of parts) {
+    bytes.set(p, at);
+    at += p.length;
+  }
+  return new Response(bytes, {
+    headers: { "content-type": "application/octet-stream", "cache-control": "private, max-age=31536000, immutable" },
+  });
+}
+
+async function putSongSounds(request, env, user, id) {
+  await editableSong(env, user, id);
+  const { sounds } = await body(request);
+  if (!Array.isArray(sounds) || sounds.length > 2000) fail(400, "Datos no válidos");
+  for (const s of sounds) if (typeof s.path !== "string" || !s.path || s.path.length > 500 || !HASH.test(s.hash)) fail(400, "Datos no válidos");
+  const { missing } = await (await missingBlobs(new Request("http://x", { method: "POST", body: JSON.stringify({ hashes: sounds.map((s) => s.hash) }) }), env)).json();
+  if (missing.length) fail(409, "Faltan sonidos por subir");
+  const statements = [env.DB.prepare("DELETE FROM song_sounds WHERE song_id = ?").bind(id)];
+  for (const s of sounds) {
+    statements.push(env.DB.prepare("INSERT OR REPLACE INTO song_sounds (song_id, path, hash) VALUES (?, ?, ?)").bind(id, s.path, s.hash));
+  }
+  await env.DB.batch(statements);
+  return json({ ok: true });
+}
+
+// ---- Sound library ----
+
+async function ownSoundFolder(env, user, id) {
+  const folder = await env.DB.prepare("SELECT * FROM sound_folders WHERE id = ? AND owner_id = ?").bind(id, user.id).first();
+  if (!folder) fail(404, "Carpeta no encontrada");
+  return folder;
+}
+
+async function writableSoundFolder(env, user, folderId) {
+  if (!folderId) return { id: null, owner: user.id };
+  const access = await folderAccess(env, user, folderId, SOUND_FOLDERS);
+  if (access !== "own" && access !== "edit") fail(403, "No puedes guardar en esa carpeta");
+  const f = await env.DB.prepare("SELECT owner_id FROM sound_folders WHERE id = ?").bind(folderId).first();
+  return { id: folderId, owner: f.owner_id };
+}
+
+const SOUND_COLUMNS =
+  "sounds.id, sounds.owner_id, sounds.folder_id, sounds.name, sounds.hash, sounds.size, sounds.created, sounds.updated, users.username AS owner";
+
+async function soundLibrary(request, env, user) {
+  const folderId = new URL(request.url).searchParams.get("folder") || null;
+  if (folderId === "shared") {
+    const folders = await env.DB.prepare(
+      `SELECT sound_folders.id, sound_folders.name, sound_folders.color, sound_folders.updated, sound_folders.owner_id, users.username AS owner,
+         shares.can_edit, 1 AS shared, (SELECT COUNT(*) FROM sounds WHERE sounds.folder_id = sound_folders.id OR sounds.folder_id IN (SELECT kid.id FROM sound_folders AS kid WHERE kid.parent_id = sound_folders.id)) AS sounds
+       FROM shares JOIN sound_folders ON sound_folders.id = shares.item_id JOIN users ON users.id = sound_folders.owner_id
+       WHERE shares.item_type = 'sound_folder' AND shares.user_id = ?`,
+    ).bind(user.id).all();
+    const sounds = await env.DB.prepare(
+      `SELECT ${SOUND_COLUMNS}, shares.can_edit, 1 AS shared FROM shares JOIN sounds ON sounds.id = shares.item_id
+       JOIN users ON users.id = sounds.owner_id WHERE shares.item_type = 'sound' AND shares.user_id = ?`,
+    ).bind(user.id).all();
+    return json({ folder: "shared", access: "read", path: [], folders: folders.results, sounds: sounds.results });
+  }
+  let access = "own";
+  const path = [];
+  if (folderId) {
+    access = await folderAccess(env, user, folderId, SOUND_FOLDERS);
+    if (!access) fail(404, "Carpeta no encontrada");
+    let id = folderId;
+    for (let depth = 0; id && depth <= MAX_DEPTH; depth++) {
+      const f = await env.DB.prepare("SELECT id, name, parent_id, owner_id FROM sound_folders WHERE id = ?").bind(id).first();
+      if (!f) break;
+      path.unshift({ id: f.id, name: f.name });
+      if (f.owner_id !== user.id && (await folderAccess(env, user, f.parent_id, SOUND_FOLDERS)) == null) break;
+      id = f.parent_id;
+    }
+  }
+  const where = folderId ? "parent_id = ?1" : "parent_id IS NULL AND sound_folders.owner_id = ?1";
+  const folders = await env.DB.prepare(
+    `SELECT sound_folders.id, sound_folders.name, sound_folders.color, sound_folders.updated, sound_folders.owner_id, users.username AS owner,
+       (SELECT COUNT(*) FROM sounds WHERE sounds.folder_id = sound_folders.id OR sounds.folder_id IN (SELECT kid.id FROM sound_folders AS kid WHERE kid.parent_id = sound_folders.id)) AS sounds,
+       (SELECT COUNT(*) FROM shares WHERE item_type = 'sound_folder' AND item_id = sound_folders.id) AS shared
+     FROM sound_folders JOIN users ON users.id = sound_folders.owner_id WHERE ${where}`,
+  ).bind(folderId || user.id).all();
+  const sounds = await env.DB.prepare(
+    `SELECT ${SOUND_COLUMNS}, (SELECT COUNT(*) FROM shares WHERE item_type = 'sound' AND item_id = sounds.id) AS shared
+     FROM sounds JOIN users ON users.id = sounds.owner_id
+     WHERE ${folderId ? "sounds.folder_id = ?1" : "sounds.folder_id IS NULL AND sounds.owner_id = ?1"}`,
+  ).bind(folderId || user.id).all();
+  return json({ folder: folderId, access, path, folders: folders.results, sounds: sounds.results });
+}
+
+// Every sound the user may use, with its folder path, for the editor: their own, and what was shared with them.
+async function allSounds(env, user) {
+  const folders = new Map();
+  const add = (rows, prefix) => rows.forEach((f) => folders.set(f.id, { ...f, prefix }));
+  const own = await env.DB.prepare("SELECT id, parent_id, name, owner_id FROM sound_folders WHERE owner_id = ?").bind(user.id).all();
+  add(own.results, null);
+  const sharedRoots = await env.DB.prepare(
+    `SELECT sound_folders.id, sound_folders.name, users.username AS owner FROM shares
+     JOIN sound_folders ON sound_folders.id = shares.item_id JOIN users ON users.id = sound_folders.owner_id
+     WHERE shares.item_type = 'sound_folder' AND shares.user_id = ?`,
+  ).bind(user.id).all();
+  // Shared folders and everything below them.
+  let frontier = sharedRoots.results.map((f) => ({ id: f.id, parent_id: null, name: `${f.name} (@${f.owner})`, root: true }));
+  add(frontier, "Compartido");
+  for (let depth = 0; frontier.length && depth <= MAX_DEPTH && folders.size < 5000; depth++) {
+    const next = [];
+    for (const f of frontier) {
+      const kids = await env.DB.prepare("SELECT id, parent_id, name FROM sound_folders WHERE parent_id = ?").bind(f.id).all();
+      next.push(...kids.results.filter((k) => !folders.has(k.id)));
+    }
+    add(next, null);
+    frontier = next;
+  }
+  const pathOf = (id) => {
+    const parts = [];
+    for (let at = folders.get(id), depth = 0; at && depth <= MAX_DEPTH; depth++) {
+      parts.unshift(at.name);
+      if (at.prefix) parts.unshift(at.prefix);
+      at = at.root ? null : folders.get(at.parent_id);
+    }
+    return parts.join("/");
+  };
+  const ids = [...folders.keys()];
+  const rows = [];
+  const mine = await env.DB.prepare("SELECT id, folder_id, name, hash, size FROM sounds WHERE owner_id = ? AND folder_id IS NULL").bind(user.id).all();
+  rows.push(...mine.results);
+  for (let i = 0; i < ids.length; i += 90) {
+    const part = ids.slice(i, i + 90);
+    const r = await env.DB.prepare(`SELECT id, folder_id, name, hash, size FROM sounds WHERE folder_id IN (${part.map(() => "?").join(",")})`).bind(...part).all();
+    rows.push(...r.results);
+  }
+  const sharedSounds = await env.DB.prepare(
+    `SELECT sounds.id, NULL AS folder_id, sounds.name, sounds.hash, sounds.size FROM shares JOIN sounds ON sounds.id = shares.item_id
+     WHERE shares.item_type = 'sound' AND shares.user_id = ?`,
+  ).bind(user.id).all();
+  const list = rows.map((s) => ({ path: [pathOf(s.folder_id), s.name].filter(Boolean).join("/"), hash: s.hash, size: s.size }));
+  list.push(...sharedSounds.results.map((s) => ({ path: `Compartido/${s.name}`, hash: s.hash, size: s.size })));
+  return json({ sounds: list });
+}
+
+async function createSoundFolder(request, env, user) {
+  const { name, parent } = await body(request);
+  const target = await writableSoundFolder(env, user, parent || null);
+  const id = newId();
+  const t = now();
+  const color = crypto.getRandomValues(new Uint8Array(1))[0] % 8;
+  await env.DB.prepare("INSERT INTO sound_folders (id, owner_id, parent_id, name, color, created, updated) VALUES (?, ?, ?, ?, ?, ?, ?)")
+    .bind(id, target.owner, target.id, cleanName(name), color, t, t)
+    .run();
+  return json({ folder: { id } }, 201);
+}
+
+async function updateSoundFolder(request, env, user, id) {
+  const folder = await ownSoundFolder(env, user, id);
+  const changes = await body(request);
+  const name = changes.name !== undefined ? cleanName(changes.name) : folder.name;
+  let parent = folder.parent_id;
+  if (changes.parent !== undefined) {
+    parent = changes.parent || null;
+    if (parent) {
+      await ownSoundFolder(env, user, parent);
+      let at = parent;
+      for (let depth = 0; at && depth <= MAX_DEPTH; depth++) {
+        if (at === id) fail(400, "Una carpeta no puede ir dentro de sí misma");
+        at = (await env.DB.prepare("SELECT parent_id FROM sound_folders WHERE id = ?").bind(at).first())?.parent_id;
+      }
+    }
+  }
+  await env.DB.prepare("UPDATE sound_folders SET name = ?, parent_id = ?, updated = ? WHERE id = ?").bind(name, parent, now(), id).run();
+  return json({ ok: true });
+}
+
+async function deleteSoundFolder(env, user, id) {
+  await ownSoundFolder(env, user, id);
+  const ids = [id];
+  for (let i = 0; i < ids.length && ids.length < 5000; i++) {
+    const kids = await env.DB.prepare("SELECT id FROM sound_folders WHERE parent_id = ?").bind(ids[i]).all();
+    ids.push(...kids.results.map((k) => k.id));
+  }
+  for (const folderId of ids) {
+    await env.DB.batch([
+      env.DB.prepare("DELETE FROM shares WHERE item_type = 'sound' AND item_id IN (SELECT id FROM sounds WHERE folder_id = ?)").bind(folderId),
+      env.DB.prepare("DELETE FROM shares WHERE item_type = 'sound_folder' AND item_id = ?").bind(folderId),
+    ]);
+  }
+  await env.DB.prepare("DELETE FROM sound_folders WHERE id = ?").bind(id).run();
+  return json({ ok: true });
+}
+
+async function createSound(request, env, user) {
+  const { name, folder, hash } = await body(request);
+  if (!HASH.test(hash || "")) fail(400, "Datos no válidos");
+  const blob = await env.DB.prepare("SELECT size FROM blobs WHERE hash = ?").bind(hash).first();
+  if (!blob) fail(409, "Falta subir el sonido");
+  const target = await writableSoundFolder(env, user, folder || null);
+  const id = newId();
+  const t = now();
+  await env.DB.prepare("INSERT INTO sounds (id, owner_id, folder_id, name, hash, size, created, updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+    .bind(id, target.owner, target.id, cleanName(name, 200), hash, blob.size, t, t)
+    .run();
+  return json({ sound: { id } }, 201);
+}
+
+async function ownSound(env, user, id) {
+  const sound = await env.DB.prepare("SELECT * FROM sounds WHERE id = ? AND owner_id = ?").bind(id, user.id).first();
+  if (!sound) fail(404, "Sonido no encontrado");
+  return sound;
+}
+
+async function updateSound(request, env, user, id) {
+  const sound = await ownSound(env, user, id);
+  const changes = await body(request);
+  const name = changes.name !== undefined ? cleanName(changes.name, 200) : sound.name;
+  let folder = sound.folder_id;
+  if (changes.folder !== undefined) {
+    folder = changes.folder || null;
+    if (folder) await ownSoundFolder(env, user, folder);
+  }
+  await env.DB.prepare("UPDATE sounds SET name = ?, folder_id = ?, updated = ? WHERE id = ?").bind(name, folder, now(), id).run();
+  return json({ ok: true });
+}
+
+async function deleteSound(env, user, id) {
+  await ownSound(env, user, id);
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM shares WHERE item_type = 'sound' AND item_id = ?").bind(id),
+    env.DB.prepare("DELETE FROM sounds WHERE id = ?").bind(id),
+  ]);
   return json({ ok: true });
 }

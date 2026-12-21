@@ -201,6 +201,48 @@ pub(crate) fn cloud_autosave(name: Option<&str>, bytes: &[u8]) {
     }
 }
 
+thread_local! {
+    /// The user files whose bytes this session handed the cloud ([`cloud_sounds`]).
+    static SENT: RefCell<std::collections::HashSet<String>> = RefCell::default();
+}
+
+/// Hands the cloud's `sounds({ paths, files })` the user files a song plays, by their `/` path in the user folder:
+/// every path, and `{ path, bytes }` of those not handed over before in this session.
+pub(crate) fn cloud_sounds(files: std::collections::BTreeMap<String, Vec<u8>>) {
+    let Some(cloud) = cloud() else { return };
+    let Ok(f) = Reflect::get(&cloud, &JsValue::from_str("sounds")) else {
+        return;
+    };
+    if !f.is_function() {
+        return;
+    }
+    let (paths, fresh) = (Array::new(), Array::new());
+    SENT.with_borrow_mut(|sent| {
+        for (path, bytes) in &files {
+            paths.push(&JsValue::from_str(path));
+            if sent.insert(path.clone()) {
+                let file = web_sys::js_sys::Object::new();
+                let _ = Reflect::set(&file, &JsValue::from_str("path"), &JsValue::from_str(path));
+                let _ = Reflect::set(
+                    &file,
+                    &JsValue::from_str("bytes"),
+                    &Uint8Array::from(&bytes[..]),
+                );
+                fresh.push(&file);
+            }
+        }
+    });
+    let request = web_sys::js_sys::Object::new();
+    let _ = Reflect::set(&request, &JsValue::from_str("paths"), &paths);
+    let _ = Reflect::set(&request, &JsValue::from_str("files"), &fresh);
+    if let Err(err) = f
+        .unchecked_into::<web_sys::js_sys::Function>()
+        .call1(&cloud, &request)
+    {
+        web_sys::console::error_1(&JsValue::from_str(&format!("sounds: {}", text(&err))));
+    }
+}
+
 /// Playground's file store (`globalThis.playgroundFiles`), when the page runs inside Playground.
 fn playground_files() -> Option<JsValue> {
     let files = Reflect::get(
@@ -314,6 +356,62 @@ impl WebFiles {
     }
 }
 
+impl WebFiles {
+    /// The cloud's `library()`: its sounds (`[{ path, bytes }]`) come back as [`FileEvent::Library`].
+    fn load_cloud_library(&self) {
+        let Some(cloud) = cloud() else { return };
+        let Ok(f) = Reflect::get(&cloud, &JsValue::from_str("library")) else {
+            return;
+        };
+        if !f.is_function() {
+            return;
+        }
+        let (events, ctx) = (self.events.clone(), self.ctx.clone());
+        wasm_bindgen_futures::spawn_local(async move {
+            let called = f
+                .unchecked_into::<web_sys::js_sys::Function>()
+                .call0(&cloud);
+            let answer = match called {
+                Ok(p) => JsFuture::from(web_sys::js_sys::Promise::resolve(&p)).await,
+                Err(err) => Err(err),
+            };
+            let list = match answer {
+                Ok(list) => list,
+                Err(err) => {
+                    web_sys::console::warn_1(&JsValue::from_str(&format!(
+                        "library: {}",
+                        text(&err)
+                    )));
+                    return;
+                }
+            };
+            let mut files = Vec::new();
+            for entry in list
+                .dyn_ref::<Array>()
+                .map(Array::to_vec)
+                .unwrap_or_default()
+            {
+                let path = Reflect::get(&entry, &JsValue::from_str("path"))
+                    .ok()
+                    .and_then(|p| p.as_string());
+                let bytes = Reflect::get(&entry, &JsValue::from_str("bytes"))
+                    .ok()
+                    .and_then(|b| b.dyn_into::<Uint8Array>().ok());
+                if let (Some(path), Some(bytes)) = (path, bytes) {
+                    files.push((path, bytes.to_vec()));
+                }
+            }
+            if files.is_empty() {
+                return;
+            }
+            events.borrow_mut().push_back(FileEvent::Library(files));
+            if let Some(ctx) = ctx.borrow().as_ref() {
+                ctx.request_repaint();
+            }
+        });
+    }
+}
+
 impl FileProvider for WebFiles {
     fn locate(&mut self, names: Vec<String>) {
         if let Some(files) = playground_files() {
@@ -354,7 +452,11 @@ impl FileProvider for WebFiles {
     }
 
     fn attach(&mut self, ctx: &Context) {
+        let first = self.ctx.borrow().is_none();
         self.ctx.borrow_mut().get_or_insert_with(|| ctx.clone());
+        if first {
+            self.load_cloud_library();
+        }
     }
 
     /// The browser's downloads folder cannot be listed.

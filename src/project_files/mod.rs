@@ -308,6 +308,9 @@ pub enum FileEvent {
     Folder(Vec<(String, String)>),
     /// A folder import's copy ([`FileProvider::copy`]) ended: `None` once every file is in, else why it stopped.
     Copied(Option<String>),
+    /// The web's cloud library sent its sounds: each one's path below the samples folder, and its bytes. They become
+    /// this session's copies there.
+    Library(Vec<(String, Vec<u8>)>),
 }
 
 /// Where project files come from and go to. Requests may finish later (the web reads files asynchronously, and the
@@ -709,6 +712,7 @@ impl ProjectFiles {
         // The web keeps no recent state; under the cloud library's page, the cloud takes the song's unsaved changes.
         #[cfg(target_arch = "wasm32")]
         if self.changed && web::cloud_autosaves() {
+            self.cloud_sounds(&song);
             match (self.codec.write)(&song) {
                 Ok(bytes) => {
                     let name = self.path.as_deref().and_then(Path::file_name);
@@ -717,6 +721,33 @@ impl ProjectFiles {
                 Err(err) => web_sys::console::error_1(&format!("autosave: {err}").into()),
             }
         }
+    }
+
+    /// Hands the cloud the user files `song` plays ([`web::cloud_sounds`]): every path, and the bytes of those not
+    /// sent before in this session.
+    #[cfg(target_arch = "wasm32")]
+    fn cloud_sounds(&self, song: &Song) {
+        let (files, _) = self.user_files_of(&mut song.clone());
+        web::cloud_sounds(files);
+    }
+
+    /// The cloud library's sounds ([`FileEvent::Library`]): kept as this session's copies below the samples folder's
+    /// `Cloud` folder, and SONGS reads again.
+    fn cloud_library(&mut self, files: Vec<(String, Vec<u8>)>) {
+        let Some(user) = self.user.clone() else {
+            return;
+        };
+        let dir = user.join(SAMPLES_FOLDER).join(CLOUD_FOLDER);
+        for (path, bytes) in files {
+            let target = dir.join(&path);
+            if !Self::stays_inside(Path::new(&path)) {
+                continue;
+            }
+            if let Err(err) = self.write_user_file(&target, bytes) {
+                eprintln!("{}: {err}", target.display());
+            }
+        }
+        self.library_changes += 1;
     }
 
     /// Where the recent state goes: [`RECENT_STATE`] in the user root, on disk only. Tests write into temp folders
@@ -977,6 +1008,10 @@ impl ProjectFiles {
             Ok(bytes) if bytes.len() as u64 > MAX_FILE_BYTES => self.save_failed(too_large()),
             Ok(bytes) => {
                 let copy = self.copies.then(|| bytes.clone());
+                #[cfg(target_arch = "wasm32")]
+                if web::cloud_autosaves() {
+                    self.cloud_sounds(&stamped);
+                }
                 self.saving = Some((path.to_owned(), copy, stamped, send));
                 self.provider.save(path, ask, bytes);
             }
@@ -1165,6 +1200,7 @@ impl ProjectFiles {
                 }
                 FileEvent::Failed(title, err) => self.fail(title, err),
                 FileEvent::Located(files) => self.located(song, files),
+                FileEvent::Library(files) => self.cloud_library(files),
                 FileEvent::Folder(files) => self.folder_picked(files),
                 FileEvent::Copied(error) => self.folder_copied(error),
                 // Issue #128: an archive too large to read whole opens streamed from disk.
@@ -1635,6 +1671,9 @@ fn cloud_autosaves() -> bool {
 fn cloud_autosaves() -> bool {
     false
 }
+
+/// The folder in the samples folder that holds the web's cloud library ([`FileEvent::Library`]).
+pub const CLOUD_FOLDER: &str = "Mis sonidos";
 
 /// How long after the last edit the recent state is written ([`ProjectFiles::keep_recent`]).
 pub const AUTOSAVE_SECS: f64 = 1.0;

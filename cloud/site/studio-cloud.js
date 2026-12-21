@@ -7,7 +7,8 @@
   let songId = params.get("song");
   const folder = params.get("folder");
   let readOnly = false;
-  const known = new Map(); // file name in the editor → cloud song id
+  const known = new Map(); // file name in the editor, without its extension → cloud song id
+  const key = (name) => (name ? ycLib.stem(name) : name);
   let boundName = null; // the editor's file name for `songId`, once known
 
   // ---- Status pill and the way back to the library ----
@@ -67,11 +68,11 @@
   // The cloud song a save of the editor's file `name` goes to.
   async function target(name) {
     if (!name) name = boundName;
-    if (name && known.has(name)) return known.get(name);
+    if (name && known.has(key(name))) return known.get(key(name));
     if (songId && !boundName) {
       if (name) {
         boundName = name;
-        known.set(name, songId);
+        known.set(key(name), songId);
       }
       return songId;
     }
@@ -84,7 +85,7 @@
     songId = song.id;
     readOnly = false;
     boundName = name;
-    if (name) known.set(name, songId);
+    if (name) known.set(key(name), songId);
     history.replaceState(null, "", `?song=${encodeURIComponent(songId)}`);
     return songId;
   }
@@ -92,11 +93,54 @@
   async function upload(name, bytes) {
     if (readOnly) throw new Error("Esta canción es solo para ver: guárdala con otro nombre para tener tu copia");
     const id = await target(name);
+    const manifest = await soundsManifest();
     await api(`songs/${encodeURIComponent(id)}/file`, {
       method: "PUT",
       // The editor's untitled names ("New Song (2).flm") keep the name the song has in the library.
       headers: { "content-type": "application/octet-stream", ...(name && !/^New Song( \(\d+\))?\.flm$/.test(name) ? { "x-file-name": encodeURIComponent(name) } : {}) },
       body: bytes,
+    });
+    if (manifest) {
+      await api(`songs/${encodeURIComponent(id)}/sounds`, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ sounds: manifest }),
+      });
+    }
+  }
+
+  // ---- The sounds a song plays: hashed, uploaded once, and listed with the song ----
+  const pathHash = new Map(); // user-folder path → SHA-256 of its bytes
+  let soundPaths = null; // the paths the song plays, as the editor last said
+  let soundsDone = Promise.resolve();
+  function takeSounds({ paths, files }) {
+    soundPaths = [...paths];
+    const fresh = [...files].map((f) => ({ path: f.path, bytes: f.bytes.slice() }));
+    const previous = soundsDone;
+    soundsDone = (async () => {
+      await previous.catch(() => {});
+      if (!fresh.length) return;
+      const hashed = await Promise.all(fresh.map(async (f) => ({ ...f, hash: await ycLib.sha256(f.bytes) })));
+      hashed.forEach((f) => pathHash.set(f.path, f.hash));
+      await ycLib.uploadBlobs(hashed, (done, total) => setStatus(`Subiendo sonidos ${done}/${total}…`));
+    })();
+  }
+  async function soundsManifest() {
+    if (!soundPaths) return null;
+    await soundsDone;
+    return soundPaths.filter((p) => pathHash.has(p)).map((path) => ({ path, hash: pathHash.get(path) }));
+  }
+
+  // Every sound of the user's library (own and shared), for the editor's samples folder.
+  async function library() {
+    const res = await api("sounds/all");
+    const { sounds } = await res.json();
+    if (!sounds.length) return [];
+    let done = 0;
+    return ycLib.each(sounds, 6, async (s) => {
+      const bytes = await ycLib.getBlob(s.hash);
+      if (++done % 10 === 0 && !started) setStatus(`Cargando tus sonidos ${done}/${sounds.length}…`);
+      return { path: s.path, bytes };
     });
   }
 
@@ -146,6 +190,11 @@
       setStatus("Guardado en la nube ✓");
       return { name };
     },
+    // The user files the song plays (paths) and those new since the last call ({ path, bytes }).
+    sounds(request) {
+      takeSounds(request);
+    },
+    library,
     // Edits once they settle.
     autosave({ name, bytes }) {
       if (readOnly) return setStatus("Solo lectura: guarda para tener tu copia", true);
@@ -196,11 +245,27 @@
         return;
       }
       const res = await api(`songs/${encodeURIComponent(songId)}/file`);
-      const bytes = await res.arrayBuffer();
-      const name = `${meta.name}.${meta.ext}`;
+      const bytes = new Uint8Array(await res.arrayBuffer());
+      let name = `${meta.name}.${meta.ext}`;
+      let file = new File([bytes], name, { type: "application/octet-stream" });
+      // A song with its sounds opens as a ZIP of both: the editor puts the sounds in `Unzipped songs/<name>/` and the
+      // song plays them from there.
+      if (meta.sounds?.length && meta.ext !== "zip") {
+        let done = 0;
+        const own = `Unzipped songs/${meta.name}/`;
+        const sounds = await ycLib.each(meta.sounds, 6, async (s) => {
+          const data = await ycLib.getBlob(s.hash);
+          setStatus(`Bajando sonidos ${++done}/${meta.sounds.length}…`);
+          // Paths already inside this song's own folder go back to where the ZIP puts them.
+          const path = s.path.startsWith(own) ? s.path.slice(own.length) : s.path;
+          return { path, bytes: data };
+        });
+        const songPath = `${meta.name}.${meta.ext}`;
+        name = `${meta.name}.zip`;
+        file = new File([ycLib.writeZip([{ path: songPath, bytes }, ...sounds])], name, { type: "application/zip" });
+      }
       boundName = name;
-      known.set(name, songId);
-      const file = new File([bytes], name, { type: "application/octet-stream" });
+      known.set(key(name), songId);
       await editorReady();
       const canvas = document.getElementById("the_canvas_id");
       const drop = () => {

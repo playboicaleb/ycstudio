@@ -17,12 +17,21 @@ for f in "$dist"/*; do
     esac
 done
 # The editor: the cloud hook inline, right after the charset, (deploy/_headers caches every .js for good) before the build's own scripts.
-awk -v hook=cloud/site/studio-cloud.js '
+awk -v lib=cloud/site/yc-lib.js -v hook=cloud/site/studio-cloud.js '
     { sub(/<title>Honeydew<\/title>/, "<title>YC Studio</title>") }
-    /<meta charset/ && !done { print; print "    <script>"; while ((getline line < hook) > 0) print line; print "    </script>"; done = 1; next }
+    /<meta charset/ && !done {
+        print; print "    <script>"
+        while ((getline line < lib) > 0) print line
+        while ((getline line < hook) > 0) print line
+        print "    </script>"; done = 1; next
+    }
     { print }' "$dist/index.html" >"$site/studio.html"
 grep -q 'ycstudioCloud' "$site/studio.html"
 gzip -9 -k -n -f "$site/studio.html"
-cp cloud/site/index.html "$site/"
+# The library page, with the shared code inline where it says <!-- yc-lib -->.
+awk -v lib=cloud/site/yc-lib.js '
+    /<!-- yc-lib -->/ { print "<script>"; while ((getline line < lib) > 0) print line; print "</script>"; next }
+    { print }' cloud/site/index.html >"$site/index.html"
+grep -q 'const ycLib' "$site/index.html"
 cp -r cloud/functions "$site/functions"
 touch "$site/.nojekyll"

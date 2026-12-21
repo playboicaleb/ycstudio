@@ -42,7 +42,7 @@ CREATE TABLE IF NOT EXISTS song_chunks (
 );
 CREATE TABLE IF NOT EXISTS shares (
   id TEXT PRIMARY KEY,
-  item_type TEXT NOT NULL CHECK (item_type IN ('song', 'folder')),
+  item_type TEXT NOT NULL CHECK (item_type IN ('song', 'folder', 'sound', 'sound_folder')),
   item_id TEXT NOT NULL,
   user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   can_edit INTEGER NOT NULL DEFAULT 0,
@@ -50,3 +50,45 @@ CREATE TABLE IF NOT EXISTS shares (
   UNIQUE (item_type, item_id, user_id)
 );
 CREATE INDEX IF NOT EXISTS shares_user ON shares(user_id);
+
+-- Sound files, stored once by their SHA-256 (hex) and named by it: songs and the sound library point at them.
+CREATE TABLE IF NOT EXISTS blobs (
+  hash TEXT PRIMARY KEY,
+  size INTEGER NOT NULL,
+  created INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS blob_chunks (
+  hash TEXT NOT NULL REFERENCES blobs(hash) ON DELETE CASCADE,
+  idx INTEGER NOT NULL,
+  data BLOB NOT NULL,
+  PRIMARY KEY (hash, idx)
+);
+-- The sounds a song plays, by their path in the editor's user folder.
+CREATE TABLE IF NOT EXISTS song_sounds (
+  song_id TEXT NOT NULL REFERENCES songs(id) ON DELETE CASCADE,
+  path TEXT NOT NULL,
+  hash TEXT NOT NULL REFERENCES blobs(hash),
+  PRIMARY KEY (song_id, path)
+);
+-- The sound library ("Sonidos"): folders (kits) and sounds, private unless shared.
+CREATE TABLE IF NOT EXISTS sound_folders (
+  id TEXT PRIMARY KEY,
+  owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  parent_id TEXT REFERENCES sound_folders(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  color INTEGER NOT NULL DEFAULT 0,
+  created INTEGER NOT NULL,
+  updated INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS sound_folders_owner ON sound_folders(owner_id, parent_id);
+CREATE TABLE IF NOT EXISTS sounds (
+  id TEXT PRIMARY KEY,
+  owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  folder_id TEXT REFERENCES sound_folders(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  hash TEXT NOT NULL REFERENCES blobs(hash),
+  size INTEGER NOT NULL,
+  created INTEGER NOT NULL,
+  updated INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS sounds_owner ON sounds(owner_id, folder_id);
