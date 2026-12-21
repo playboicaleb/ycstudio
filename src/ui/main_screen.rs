@@ -617,18 +617,15 @@ impl MainScreen {
         let lead = app.audio.playhead_lead();
         let follow = (audio.filter(|_| playing))
             .map(|s| s.transport_tick.saturating_add_signed(lead) as f64 / f64::from(PPQ));
-        let scroll = self.scroll(
-            ui,
-            ruler_area,
-            track_area,
-            content,
-            (follow, !app.covered),
-            m,
-        );
+        // Reserve the two ruler cells for zoom taps; the grid below keeps its full width.
+        let button_w = ruler_area.height().min(grid.width().max(0.0) / 3.0);
+        let marks = ruler_area
+            .with_min_x(grid.left())
+            .with_max_x(ruler_area.right() - 2.0 * button_w);
+        let scroll = self.scroll(ui, marks, track_area, content, (follow, !app.covered), m);
         let row_h = self.row_h(m);
         let axis = self.axis(grid.left(), m);
         // The ruler row is a `background` panel over the full width; the time ruler starts at the grid.
-        let marks = ruler_area.with_min_x(grid.left());
         ui.painter()
             .rect_filled(ruler_area, 0.0, c.background.to_color32());
         timeline::ruler(
@@ -848,6 +845,21 @@ impl MainScreen {
                 actions.seek = Some(self.knob.drop_tick(ui, &ruler_at, end, x));
             }
             None => {}
+        }
+        for (index, zoom_in) in [false, true].into_iter().enumerate() {
+            let left = marks.right() + index as f32 * button_w;
+            let rect = ruler_area.with_min_x(left).with_max_x(left + button_w);
+            if timeline::zoom_button(ui, rect, zoom_in, &cx) && !app.covered {
+                let mut axes = self.axes(track_area, content, m);
+                let was = axes;
+                let factor = if zoom_in { 1.0 / 1.5 } else { 1.5 };
+                let anchor = axes[X].view.center();
+                axes[X].zoom_about(axes[X].zoom * factor, anchor);
+                self.take(axes, was, m);
+                self.region.view_moved();
+                self.clips.view_moved();
+                ui.ctx().request_repaint();
+            }
         }
         // The keymap's editing actions, after the popups (the snap menu's too), which take Escape first
         // (`ui/edit_keys.rs`); paste and Add clip land on the snap mode's grid, as the insert menu does.

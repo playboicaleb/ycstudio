@@ -86,6 +86,41 @@ pub fn ruler_h(m: &Metrics) -> f32 {
     (RULER_H * m.u_px()).trunc() / m.ppp()
 }
 
+/// A square touch target on the playlist ruler with a magnifying glass and its step direction.
+pub(super) fn zoom_button(ui: &egui::Ui, rect: Rect, zoom_in: bool, cx: &UiCtx) -> bool {
+    let response = ui.interact(rect, Id::new(("playlist zoom", zoom_in)), Sense::click());
+    let painter = ui.painter_at(rect);
+    let colors = &cx.theme.colors;
+    painter.rect_filled(rect, 0.0, colors.background.to_color32());
+    let size = rect.width().min(rect.height());
+    let lens = rect.center() - vec2(0.055, 0.055) * size;
+    let stroke = egui::Stroke::new((size * 0.045).max(1.0), colors.text.to_color32());
+    if response.hovered() {
+        painter.rect_filled(
+            rect.shrink(cx.m.t()),
+            cx.m.t(),
+            colors.menu_fill.to_color32(),
+        );
+    }
+    painter.circle_stroke(lens, size * 0.20, stroke);
+    painter.line_segment(
+        [
+            lens + vec2(0.14, 0.14) * size,
+            lens + vec2(0.33, 0.33) * size,
+        ],
+        stroke,
+    );
+    let h = vec2(size * 0.10, 0.0);
+    painter.line_segment([lens - h, lens + h], stroke);
+    if zoom_in {
+        let v = vec2(0.0, size * 0.10);
+        painter.line_segment([lens - v, lens + v], stroke);
+    }
+    response
+        .on_hover_text(if zoom_in { "Zoom in" } else { "Zoom out" })
+        .clicked()
+}
+
 /// The ruler hairline q = ceil(0.0375·U) px, in points.
 pub fn q(m: &Metrics) -> f32 {
     (Q_U * m.u_px()).ceil() / m.ppp()
