@@ -10,7 +10,11 @@ use std::{
 };
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
-const BASE: &str = "https://ycstudio.pages.dev/api";
+/// The cloud library's API; a build with `YC_API` set (`http://127.0.0.1:8788/api`) tries another one.
+const BASE: &str = match option_env!("YC_API") {
+    Some(base) => base,
+    None => "https://ycstudio.pages.dev/api",
+};
 const PART: usize = 1_000_000;
 const LIMIT: usize = 64 << 20;
 
@@ -57,6 +61,28 @@ pub(super) struct SongInfo {
 #[derive(Deserialize)]
 struct Meta {
     song: SongInfo,
+}
+/// The Plugins tab: recorded instruments, and what friends ask for.
+#[derive(Deserialize)]
+pub(super) struct Plugins {
+    pub plugins: Vec<Plugin>,
+    pub requests: Vec<Request>,
+}
+#[derive(Deserialize)]
+pub(super) struct Plugin {
+    pub name: String,
+    pub source: String,
+    pub percent: Option<u8>,
+    pub owner: String,
+}
+#[derive(Clone, Deserialize)]
+pub(super) struct Request {
+    pub id: String,
+    pub plugin: String,
+    pub note: String,
+    pub username: String,
+    /// 1 for one made to this user, 0 for one of theirs.
+    pub received: u8,
 }
 pub(super) type Sounds = BTreeMap<String, Vec<u8>>;
 
@@ -308,6 +334,35 @@ impl Api {
             }
         }
         Ok(manifest)
+    }
+
+    /// The Plugins tab, once the friends who may see it have this computer's list of instruments (`installed`: name and
+    /// maker, nothing else of them).
+    pub fn plugins(&self, installed: &[(String, String)]) -> Result<Plugins> {
+        let list: Vec<_> = (installed.iter())
+            .map(|(name, vendor)| json!({"name":name,"vendor":vendor}))
+            .collect();
+        send(
+            self.0
+                .put(format!("{BASE}/plugins/pc"))
+                .json(&json!({"plugins":list})),
+        )?;
+        Ok(send(self.0.get(format!("{BASE}/plugins")))?.json()?)
+    }
+
+    /// Keeps a recorded instrument, private until it is shared; one made for a request is its friend's too.
+    pub fn save_plugin(&self, plugin: super::Captured) -> Result<()> {
+        let files = self.upload_sounds(plugin.files.into_iter().collect())?;
+        send(self.0.post(format!("{BASE}/plugins")).json(&json!({
+            "name":plugin.name, "source":plugin.source, "percent":plugin.percent, "files":files,
+            "request":plugin.request,
+        })))?;
+        Ok(())
+    }
+
+    pub fn decline(&self, request: &str) -> Result<()> {
+        send(self.0.delete(format!("{BASE}/plugins/requests/{request}")))?;
+        Ok(())
     }
 
     pub fn save(

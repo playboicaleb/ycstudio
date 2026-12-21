@@ -4,7 +4,7 @@
 use honeydew_audio::multisample::{Note, Slots};
 
 use super::freeze::{index_of, isolate};
-use super::{ChannelKind, Event, Lane, LaneKind, PPQ, Song};
+use super::{Channel, ChannelKind, Event, Lane, LaneKind, ModuleInstance, PPQ, Song};
 use crate::params::{Role, module_spec};
 
 /// How long each note is held, and the time after it for its release, s.
@@ -48,13 +48,40 @@ fn ticks(song: &Song) -> [u32; 2] {
     [ticks(HOLD), ticks(HOLD + TAIL)]
 }
 
-/// Whether channel `index` has an instrument whose notes can be recorded: one in its rack, a plugin's too.
-pub fn records(song: &Song, index: usize) -> bool {
+/// The channel's instrument: the first in its rack.
+pub fn instrument(channel: &Channel) -> Option<&ModuleInstance> {
     let instrument = |id| module_spec(id).is_some_and(|m| m.role == Role::Instrument);
-    song.channels.get(index).is_some_and(|c| {
-        !matches!(c.kind, ChannelKind::Master | ChannelKind::Drums)
-            && c.rack.modules.iter().any(|m| instrument(m.type_id))
+    (channel.rack.modules.iter()).find(|m| instrument(m.type_id))
+}
+
+/// Whether channel `index` has an instrument whose notes can be recorded, a plugin's too.
+pub fn records(song: &Song, index: usize) -> bool {
+    (song.channels.get(index)).is_some_and(|c| {
+        !matches!(c.kind, ChannelKind::Master | ChannelKind::Drums) && instrument(c).is_some()
     })
+}
+
+/// Names the sound of the channel's rack: the same for the same modules with their knobs where they are, a plugin's as
+/// its instance has them now.
+#[cfg(desktop)]
+pub fn sound(channel: &Channel) -> String {
+    use sha2::{Digest, Sha256};
+    let mut modules = channel.rack.modules.clone();
+    crate::plugins::store_copy_states(channel.id, &mut modules);
+    let mut h = Sha256::new();
+    for module in &modules {
+        h.update(module.type_id.to_le_bytes());
+        // To a thousandth: a plugin may report its own back a rounding off.
+        for v in &module.params {
+            h.update(((v * 1000.0).round() as i32).to_le_bytes());
+        }
+        h.update(module.file.custom_data.as_deref().unwrap_or_default());
+        if let Some(plugin) = &module.file.plugin {
+            h.update(plugin.id.as_bytes());
+            h.update(&plugin.state);
+        }
+    }
+    format!("{:x}", h.finalize())
 }
 
 /// The song that plays `notes` in turn on the instrument with its effects of the channel with id `source`, alone at the

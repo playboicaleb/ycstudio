@@ -365,6 +365,10 @@ pub struct Settings {
     /// tag fields into the file ([`crate::project_files::export::tags`]). On by default.
     #[serde(rename = "writeTagsOnExport")]
     pub write_tags: bool,
+    /// The library's `Grabar mientras uso` (YC Studio's own key): a plugin in use is recorded key by key in the
+    /// background (`app/capture.rs`). On by default.
+    #[serde(rename = "recordPluginsInUse")]
+    pub record_plugins: bool,
     /// `Input gain` (our own key; Honeydew change, #129), in dB within [`INPUT_GAIN_DB`]: the audio input is raised or
     /// lowered by it before monitoring, recording and `Calibrate` hear it. 0 by default.
     #[serde(rename = "recInputGainDb")]
@@ -465,6 +469,7 @@ impl Default for Settings {
             picker_keys: true,
             rack_tab_place: 0.5,
             write_tags: true,
+            record_plugins: true,
             input_gain_db: 0.0,
             latency_trim_ms: 0.0,
             value_bubble: true,
@@ -941,6 +946,7 @@ mod tests {
             picker_keys: !d.picker_keys,
             rack_tab_place: 0.25,
             write_tags: !d.write_tags,
+            record_plugins: !d.record_plugins,
             input_gain_db: 6.5,
             latency_trim_ms: -12.5,
             value_bubble: !d.value_bubble,
@@ -1241,6 +1247,7 @@ mod tests {
                 "recMetronome",
                 "reccount",
                 "recentKbdSizeCells",
+                "recordPluginsInUse",
                 "sampleMemoryLimit",
                 "screenOrientation",
                 "showHardwareMeters",

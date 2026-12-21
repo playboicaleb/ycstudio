@@ -85,15 +85,6 @@ impl HoneydewApp {
                     _ => {}
                 };
             }
-            if let (Some(Freezing::Capturing(what)), Some(_)) = (&self.freezing, &done) {
-                let what = what.clone();
-                self.export_over(ctx);
-                return match done {
-                    Some(Done::File(bytes)) => self.capture_rendered(what, bytes),
-                    Some(Done::Failed(error)) => self.capture_failed(&error),
-                    _ => {}
-                };
-            }
             match done {
                 None => return self.navigate(Nav::Open(Overlay::Busy { title })),
                 Some(Done::Stem(name, bytes)) => {

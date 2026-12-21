@@ -1,9 +1,10 @@
 //! The track menu's `Grabar instrumento` (YC Studio's own, [`crate::song::capture`]): the channel's instrument, its
-//! plugins with it, played key by key behind the export's busy screen, cut into an instrument on a worker, and kept in
+//! plugins with it, played key by key in the background, cut into an instrument on a worker, and kept in
 //! `My SoundFonts/Grabados` of the user folder, where the SoundFont Player finds it on every device the folder's
 //! sounds reach. The recording then plays notes it does not hold, and how alike they are to the instrument's own is the
 //! percentage shown and kept in the file.
 
+use std::path::Path;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use eframe::egui;
@@ -11,35 +12,69 @@ use honeydew_audio::multisample::{self, Note, Slots, instrument, likeness};
 use honeydew_audio::sample::{SampleData, decode_with_limit};
 
 use super::HoneydewApp;
-use super::freeze::Freezing;
 use crate::flm::sf2d::Sf2d;
 use crate::project_files::ProjectFiles;
-use crate::project_files::export::{Export, Exporting, Job, NO_AUDIO_RATE, Split};
+use crate::project_files::export::{Done, Export, Exporting, Job, NO_AUDIO_RATE, Split};
 use crate::render::{Remainder, Render, RenderError, RenderRange, RenderSpec};
 use crate::sample_cache::{SampleCache, reader};
+#[cfg(desktop)]
+use crate::song::freeze;
 use crate::song::{ChannelKind, Song, SynthKind, capture};
 use crate::ui::main_menu::library::FORBIDDEN;
 use crate::ui::save_dialog::{ExportFormat, RenderPage};
-use crate::ui::views::{Nav, Overlay, SongEdit};
+use crate::ui::views::SongEdit;
 
-const CUTTING: &str = "Armando el instrumento...";
 const NOTHING: &str = "Este instrumento no suena, no hay nada que grabar";
 const FAILED: &str = "No se pudo grabar el instrumento";
+const BUSY: &str = "Ya se está grabando otro. Espera a que termine.";
+
+/// Who a recording is for.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Whose {
+    /// The user, from the track's menu or `Imitar plugin de PC`.
+    Menu,
+    /// Nobody: a plugin in use is recorded by itself ([`Auto`]).
+    Itself,
+    /// A friend, by the id of their request.
+    #[cfg(desktop)]
+    Friend(String),
+}
 
 /// What is being recorded.
 #[derive(Clone, Debug)]
 pub(super) struct Capture {
     name: String,
+    /// The plugin (or our own instrument) recorded.
+    #[cfg_attr(not(desktop), allow(dead_code))]
+    source: String,
     slots: Slots,
+    asked: Whose,
+}
+
+/// A recording under way. It renders on a worker with instances of its own, so the song plays on.
+pub(super) enum Recording {
+    Rendering(Capture, Box<Exporting>),
+    /// The render is cut into an instrument on a worker.
+    Cutting(Capture, Receiver<Option<Cut>>),
 }
 
 /// The instrument cut from the render, and how it plays the notes it is checked by.
 pub(super) struct Cut {
-    name: String,
     text: String,
     files: Vec<(String, Vec<u8>)>,
     checks: SampleData,
-    slots: Slots,
+}
+
+/// A recorded instrument, as the cloud library takes it.
+#[cfg_attr(not(desktop), allow(dead_code))]
+pub(super) struct Captured {
+    pub name: String,
+    pub source: String,
+    pub percent: Option<u8>,
+    /// Its SFZ, and its samples in a folder beside it.
+    pub files: Vec<(String, Vec<u8>)>,
+    /// The friend's request it answers.
+    pub request: Option<String>,
 }
 
 /// The notes recorded, then the ones the recording is checked by.
@@ -51,8 +86,13 @@ fn all_notes() -> (Vec<Note>, usize) {
 }
 
 impl HoneydewApp {
-    pub(super) fn capture(&mut self, channel: usize) {
-        if self.export.is_some() || self.freezing.is_some() {
+    /// `Grabar instrumento`: channel `channel`'s instrument starts recording in the background.
+    pub(super) fn capture(&mut self, channel: usize, asked: Whose) {
+        let quiet = asked == Whose::Itself;
+        if self.recording.is_some() {
+            if !quiet {
+                self.files.flash(BUSY);
+            }
             return;
         }
         let Some(source) = self.song.channels.get(channel) else {
@@ -63,11 +103,20 @@ impl HoneydewApp {
             return;
         };
         let bad = |c: char| FORBIDDEN.contains(c) || c.is_control();
-        let name = source.name.trim().replace(bad, "_");
-        let name = if name.is_empty() {
-            "Instrumento".into()
-        } else {
-            name
+        let instrument = capture::instrument(source).map_or("", |m| m.title());
+        let mut name = source.name.trim().replace(bad, "_");
+        // A channel nobody named is called by its plugin.
+        if name.is_empty() || name.starts_with(source.kind.label()) && !instrument.is_empty() {
+            name = instrument.trim().replace(bad, "_");
+        }
+        let name = name.trim_start_matches('.').trim();
+        let name = match name {
+            "" => "Instrumento".into(),
+            name => name.chars().take(80).collect::<String>().trim().to_owned(),
+        };
+        let source = match instrument {
+            "" => "Instrumento".into(),
+            name => name.to_owned(),
         };
         self.audio.samples.load(&self.song, &reader(&self.files));
         let rate = match self.song.sample_rate {
@@ -85,71 +134,126 @@ impl HoneydewApp {
             high_quality: true,
             ..RenderPage::default()
         };
-        let slots = capture::slots(&song, rate);
+        let what = Capture {
+            slots: capture::slots(&song, rate),
+            name,
+            source,
+            asked,
+        };
         match Job::new(&song, &self.audio.samples, export, page, rate) {
             Ok(job) => {
-                self.navigate(Nav::Open(Overlay::Busy { title: job.title() }));
-                self.export = Some(Exporting::new(job));
-                self.freezing = Some(Freezing::Capturing(Capture { name, slots }));
+                if !quiet {
+                    let name = &what.name;
+                    self.files
+                        .flash(format!("Grabando «{name}». Puedes seguir trabajando."));
+                }
+                self.recording = Some(Recording::Rendering(what, Box::new(Exporting::new(job))));
             }
-            Err(error) => self.capture_failed(&error),
+            Err(error) => self.capture_failed(&what.asked, &error),
         }
     }
 
-    pub(super) fn capture_failed(&mut self, error: &RenderError) {
-        self.freezing = None;
+    /// What is being recorded and how far it is, 0 to 1.
+    #[cfg(desktop)]
+    pub(super) fn capturing(&self) -> Option<(&str, f32)> {
+        match self.recording.as_ref()? {
+            Recording::Rendering(what, job) => Some((&what.name, job.progress().done)),
+            Recording::Cutting(what, _) => Some((&what.name, 1.0)),
+        }
+    }
+
+    fn capture_failed(&mut self, asked: &Whose, error: &RenderError) {
+        self.recording = None;
         let line = match error {
             RenderError::Silent => NOTHING,
             _ => FAILED,
         };
-        self.files.message = Some(vec![line.into()]);
+        if *asked != Whose::Itself {
+            self.files.message = Some(vec![line.into()]);
+        }
     }
 
-    /// The render of `what` is over: a worker cuts it (the web, which has none, at once).
-    pub(super) fn capture_rendered(&mut self, what: Capture, bytes: Vec<u8>) {
-        let (done, cut) = channel();
-        let work = move || {
-            let _ = done.send(cut_render(what, &bytes));
+    /// Each frame: the recording under way goes on, and one that ended is kept and measured against the original.
+    pub(super) fn capture_frame(&mut self, ctx: &egui::Context) {
+        let cut = match &mut self.recording {
+            None => return,
+            Some(Recording::Rendering(what, job)) => {
+                let done = job.poll(ctx);
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                let what = what.clone();
+                return match done {
+                    None => {}
+                    Some(Done::File(wav)) => {
+                        let (sent, cut) = channel();
+                        let slots = what.slots;
+                        let work = move || {
+                            let _ = sent.send(cut_render(slots, &wav));
+                        };
+                        // The web has no threads.
+                        #[cfg(not(target_arch = "wasm32"))]
+                        std::thread::spawn(work);
+                        #[cfg(target_arch = "wasm32")]
+                        work();
+                        self.recording = Some(Recording::Cutting(what, cut));
+                    }
+                    Some(Done::Failed(error)) => self.capture_failed(&what.asked, &error),
+                    Some(_) => self.capture_failed(&what.asked, &RenderError::Stopped),
+                };
+            }
+            Some(Recording::Cutting(what, cut)) => match cut.try_recv() {
+                Err(TryRecvError::Empty) => {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                    return;
+                }
+                cut => (what.clone(), cut.ok().flatten()),
+            },
         };
-        #[cfg(not(target_arch = "wasm32"))]
-        std::thread::spawn(work);
-        #[cfg(target_arch = "wasm32")]
-        work();
-        self.freezing = Some(Freezing::Cutting(cut));
-        let title = CUTTING.into();
-        self.navigate(Nav::Open(Overlay::Busy { title }));
+        self.recording = None;
+        match cut {
+            (what, Some(cut)) => self.captured(what, cut),
+            (what, None) => self.capture_failed(&what.asked, &RenderError::Silent),
+        }
     }
 
-    /// After the screens, each frame: an instrument that was cut is kept, and measured against the original.
-    pub(super) fn capture_landed(&mut self, ctx: &egui::Context) {
-        let Some(Freezing::Cutting(cut)) = &self.freezing else {
-            return;
-        };
-        ctx.request_repaint();
-        let cut = match cut.try_recv() {
-            Err(TryRecvError::Empty) => return,
-            cut => cut.ok().flatten(),
-        };
-        self.freezing = None;
-        let screen = |o: &Overlay| matches!(o, Overlay::Busy { title } if title == CUTTING);
-        self.nav.overlays.retain(|o| !screen(o));
-        let Some(cut) = cut else {
-            return self.capture_failed(&RenderError::Silent);
-        };
-        let kept = self.files.keep_captured(&cut.name, &cut.files, |folder| {
+    fn captured(&mut self, what: Capture, cut: Cut) {
+        let kept = (self.files).keep_captured(&what.name, &cut.files, |folder| {
             cut.text.replace(FOLDER, folder)
         });
         let Some(path) = kept else { return };
-        let alike = self.captured_likeness(&path, &cut);
-        let shown = path.file_stem().unwrap_or_default().to_string_lossy();
-        let mut lines = vec![format!("\"{shown}\" quedó grabado")];
-        if let Some(alike) = alike {
-            let percent = (100.0 * alike).round();
-            self.files.note_likeness(&path, percent as u8);
+        let alike = self.captured_likeness(&path, &what, &cut);
+        let percent = alike.map(|alike| (100.0 * alike).round() as u8);
+        let name = path.file_stem().unwrap_or_default().to_string_lossy();
+        let mut lines = vec![format!("«{name}» quedó grabado")];
+        if let Some(percent) = percent {
+            self.files.note_likeness(&path, percent);
             lines.push(format!("Se parece {percent}% al original"));
         }
+        #[cfg(desktop)]
+        {
+            let samples = (cut.files.into_iter()).map(|(file, b)| (format!("{name}/{file}"), b));
+            let text = cut.text.replace(FOLDER, &name).into_bytes();
+            let files = std::iter::once((format!("{name}.sfz"), text)).chain(samples);
+            let uploads = self.cloud.upload_captured(Captured {
+                name: name.clone().into_owned(),
+                source: what.source,
+                percent,
+                files: files.collect(),
+                request: match &what.asked {
+                    Whose::Friend(request) => Some(request.clone()),
+                    _ => None,
+                },
+            });
+            lines.push(match uploads {
+                true => "Se está subiendo a tu cuenta, en Plugins".into(),
+                false => "Inicia sesión en la Biblioteca para tenerlo en el celular".into(),
+            });
+        }
+        #[cfg(not(desktop))]
         lines.push("Está en SoundFont Player > Grabados".into());
-        self.files.message = Some(lines);
+        match what.asked {
+            Whose::Itself => self.files.flash(lines.swap_remove(0)),
+            _ => self.files.message = Some(lines),
+        }
     }
 
     /// The recorded instrument the library's page opened the editor with, once it is here: on a channel of its own.
@@ -168,7 +272,7 @@ impl HoneydewApp {
 
     /// How alike the instrument at `path` plays the check notes to how the original did.
     // ponytail: four notes rendered on the UI thread, some tenths of a second; a worker if it is ever felt.
-    fn captured_likeness(&self, path: &std::path::Path, cut: &Cut) -> Option<f32> {
+    fn captured_likeness(&self, path: &Path, what: &Capture, cut: &Cut) -> Option<f32> {
         let mut song = Song {
             tempo_bpm: self.song.tempo_bpm,
             ..Song::default()
@@ -183,7 +287,7 @@ impl HoneydewApp {
             remainder: Remainder::Cut,
             normalize: false,
             high_quality: true,
-            rate: cut.slots.rate,
+            rate: what.slots.rate,
             solo: None,
             master_effects: true,
         };
@@ -204,13 +308,13 @@ impl HoneydewApp {
         Some(likeness(
             [&checks.left[a..], &right[a..]],
             [&played[0][b..], &played[1][b..]],
-            cut.slots.rate,
+            what.slots.rate,
         ))
     }
 }
 
 /// Adds a SoundFont Player channel that plays the recorded instrument at `path` to `song`.
-fn add_player(song: &mut Song, files: &ProjectFiles, path: &std::path::Path) -> Option<usize> {
+fn add_player(song: &mut Song, files: &ProjectFiles, path: &Path) -> Option<usize> {
     let sf2d = Sf2d {
         path: files.shorthand(path)?,
         patch: 0,
@@ -227,19 +331,18 @@ fn add_player(song: &mut Song, files: &ProjectFiles, path: &std::path::Path) -> 
 /// Stands for the samples' folder in [`Cut::text`] until it is known.
 const FOLDER: &str = "\u{1}folder";
 
-fn cut_render(what: Capture, wav: &[u8]) -> Option<Cut> {
+fn cut_render(slots: Slots, wav: &[u8]) -> Option<Cut> {
     let audio = decode_with_limit(wav, usize::MAX).ok()?;
     let right = audio.right.clone().unwrap_or_else(|| audio.left.clone());
     let (notes, recorded) = all_notes();
-    let checks = ((recorded as f64 * what.slots.length).round() as usize).min(audio.left.len());
+    let checks = ((recorded as f64 * slots.length).round() as usize).min(audio.left.len());
     let (l, r) = (&audio.left[..checks], &right[..checks]);
-    let zones = multisample::cut([l, r], &notes[..recorded], what.slots);
+    let zones = multisample::cut([l, r], &notes[..recorded], slots);
     if zones.is_empty() {
         return None;
     }
-    let (text, files) = instrument(FOLDER, &zones, what.slots.rate);
+    let (text, files) = instrument(FOLDER, &zones, slots.rate);
     Some(Cut {
-        name: what.name,
         text,
         files,
         checks: SampleData {
@@ -247,9 +350,60 @@ fn cut_render(what: Capture, wav: &[u8]) -> Option<Cut> {
             right: Some(right[checks..].into()),
             ..audio
         },
-        slots: what.slots,
     })
 }
 
-/// A cut under way.
-pub(super) type Cutting = Receiver<Option<Cut>>;
+/// How often the song's plugins are looked at, s.
+#[cfg(desktop)]
+const LOOK_EVERY: f64 = 20.0;
+/// The sounds already recorded by themselves, a line each, so that the next launch does not record them again.
+#[cfg(desktop)]
+const RECORDED: &str = "ya-grabados.txt";
+
+/// `Grabar mientras uso`: a third-party instrument that has notes, and whose knobs were still between two looks, is
+/// recorded once for each sound of it.
+#[cfg(desktop)]
+#[derive(Default)]
+pub(super) struct Auto {
+    looked: f64,
+    /// Each channel's sound at the last look, by its id.
+    seen: std::collections::HashMap<i32, String>,
+}
+
+#[cfg(desktop)]
+impl HoneydewApp {
+    pub(super) fn auto_capture(&mut self, ctx: &egui::Context) {
+        let now = ctx.input(|i| i.time);
+        let due = now - self.auto_capture.looked >= LOOK_EVERY;
+        if !self.settings.record_plugins || !due || self.recording.is_some() {
+            return;
+        }
+        self.auto_capture.looked = now;
+        let Some(dir) = self.files.soundfonts_dir() else {
+            return;
+        };
+        let list = dir.join(crate::project_files::CAPTURED).join(RECORDED);
+        let recorded = self.files.read_user_file(&list).unwrap_or_default();
+        let mut recorded = String::from_utf8_lossy(&recorded).into_owned();
+        let mut seen = std::collections::HashMap::new();
+        let mut next = None;
+        for (index, channel) in self.song.channels.iter().enumerate() {
+            let theirs = capture::instrument(channel).is_some_and(freeze::third_party);
+            if !theirs || !freeze::has_content(channel) || !capture::records(&self.song, index) {
+                continue;
+            }
+            let sound = capture::sound(channel);
+            let still = self.auto_capture.seen.get(&channel.id) == Some(&sound);
+            // One a look: the others take their turn at the next ones.
+            if still && next.is_none() && !recorded.lines().any(|line| line == sound) {
+                next = Some((index, sound.clone()));
+            }
+            seen.insert(channel.id, sound);
+        }
+        self.auto_capture.seen = seen;
+        let Some((index, sound)) = next else { return };
+        recorded += &format!("{sound}\n");
+        let _ = self.files.write_user_file(&list, recorded.into_bytes());
+        self.capture(index, Whose::Itself);
+    }
+}

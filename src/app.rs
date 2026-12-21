@@ -308,6 +308,11 @@ pub struct HoneydewApp {
     importing: Option<file_drop::Importing>,
     /// A track menu freeze under way.
     freezing: Option<freeze::Freezing>,
+    /// An instrument being recorded key by key, in the background.
+    recording: Option<capture::Recording>,
+    /// What of the song's plugins was recorded by itself.
+    #[cfg(desktop)]
+    auto_capture: capture::Auto,
     #[cfg(all(not(target_arch = "wasm32"), not(mobile)))]
     control: Option<control::Bridge>,
     /// `Install sound library…` running (`app/sounds.rs`).
@@ -346,6 +351,8 @@ impl Default for HoneydewApp {
             show_icon_sheet: false,
             #[cfg(desktop)]
             cloud: Default::default(),
+            #[cfg(desktop)]
+            auto_capture: Default::default(),
             #[cfg(target_os = "macos")]
             mac_update: Default::default(),
             files: ProjectFiles::default(),
@@ -400,6 +407,7 @@ impl Default for HoneydewApp {
             gated: Vec::new(),
             importing: None,
             freezing: None,
+            recording: None,
             #[cfg(all(not(target_arch = "wasm32"), not(mobile)))]
             control: None,
             #[cfg(all(not(target_arch = "wasm32"), not(mobile)))]
@@ -2938,7 +2946,7 @@ impl HoneydewApp {
         self.bundle_wait(ctx, tick);
         self.file_drop(ctx, &metrics, tick);
         self.freeze_landed(ctx, tick);
-        self.capture_landed(ctx);
+        self.capture_frame(ctx);
         self.use_cloud_plugin(tick);
         self.quit(ctx);
         self.flash(ctx, &metrics);

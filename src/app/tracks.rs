@@ -385,7 +385,7 @@ impl HoneydewApp {
                 }
             }
             TrackOp::Freeze => self.freeze(channel),
-            TrackOp::Capture => self.capture(channel),
+            TrackOp::Capture => self.capture(channel, super::capture::Whose::Menu),
             TrackOp::Unfreeze => self.unfreeze(channel, tick),
             // View state the audio never reads, as a hidden track's: an undo step with no rebuild (#83).
             TrackOp::ToggleCollapsed => {

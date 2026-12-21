@@ -65,7 +65,7 @@ fn of_strip(target: Option<AutomationTarget>) -> bool {
 }
 
 /// The module hosts a third-party plugin, which only a desktop with it installed plays.
-fn third_party(module: &ModuleInstance) -> bool {
+pub fn third_party(module: &ModuleInstance) -> bool {
     (module.file.plugin.as_deref()).is_some_and(|p| crate::plugins::builtin::of(p).is_none())
 }
 

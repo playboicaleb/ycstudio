@@ -17,12 +17,12 @@ fn capture(kind: SynthKind) -> Rig {
     rig.frame(vec![]);
     rig.app.track_op(1, 0, TrackOp::Capture, 0);
     for _ in 0..1_000_000 {
-        if rig.app.freezing.is_none() {
+        if rig.app.recording.is_none() {
             break;
         }
         rig.frame(vec![]);
     }
-    assert!(rig.app.freezing.is_none(), "it ends");
+    assert!(rig.app.recording.is_none(), "it ends");
     rig.frame(vec![]);
     rig
 }
@@ -38,7 +38,7 @@ fn message(rig: &Rig) -> Vec<String> {
 fn a_recorded_synth_plays_like_itself_in_the_soundfont_player() {
     let rig = capture(SynthKind::MiniSynth);
     let lines = message(&rig);
-    assert_eq!(lines[0], "\"Mi pad\" quedó grabado", "{lines:?}");
+    assert_eq!(lines[0], "«Mi pad» quedó grabado", "{lines:?}");
     let files = &rig.app.files;
     let path = files.soundfonts_dir().unwrap().join("Grabados/Mi pad.sfz");
     let text = files.read_user_file(&path).unwrap();
@@ -109,4 +109,21 @@ fn a_plugin_from_the_cloud_comes_whole_and_gets_a_channel() {
     assert_eq!(rig.app.files.library_path(&sf2d.path), Some(path));
     rig.frame(vec![]);
     assert_eq!(rig.app.song.channels.len(), 2, "once");
+}
+
+/// A sound is recorded by itself once: what tells one from another is where its instrument's knobs are, not its notes
+/// or its strip.
+#[cfg(desktop)]
+#[test]
+fn a_sound_is_told_by_its_rack_alone() {
+    use crate::song::capture::sound;
+    let mut song = Song::default();
+    song.add_channel(ChannelKind::Synth(SynthKind::MiniSynth));
+    let first = sound(&song.channels[1]);
+    song.channels[1].params.0[0] = 0.2;
+    song.channels[1].name = "Otro".into();
+    song.channels[1].lanes[0].add_clip(0, 4.0);
+    assert_eq!(sound(&song.channels[1]), first);
+    song.channels[1].rack.modules[0].params[3] = 0.123;
+    assert_ne!(sound(&song.channels[1]), first);
 }
