@@ -3,6 +3,164 @@
   <head>
     <meta charset="utf-8" />
     <script>
+// Shared by the library page and the editor's page (both inline it): ZIP reading and writing, SHA-256, and the
+// sound-file store (`/api/blobs`, files named by their SHA-256).
+const ycLib = (() => {
+  const AUDIO = ["wav", "flac", "mp3", "ogg", "m4a", "aif", "aiff"];
+  const PROJECTS = ["flp", "flm"];
+  const ext = (name) => (/\.([^./]+)$/.exec(name)?.[1] || "").toLowerCase();
+  const base = (path) => path.split("/").pop();
+  const stem = (name) => base(name).replace(/\.[^.]+$/, "");
+
+  const CRC = new Uint32Array(256).map((_, n) => {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    return c >>> 0;
+  });
+  function crc32(bytes) {
+    let c = 0xffffffff;
+    for (let i = 0; i < bytes.length; i++) c = CRC[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  }
+
+  async function sha256(bytes) {
+    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+    return [...digest].map((b) => b.toString(16).padStart(2, "0")).join("");
+  }
+
+  async function inflate(bytes) {
+    const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+    return new Uint8Array(await new Response(stream).arrayBuffer());
+  }
+
+  // The files of a ZIP (stored or deflated), without folders, hidden files or macOS's __MACOSX copies.
+  async function readZip(buffer) {
+    const bytes = new Uint8Array(buffer);
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    let end = -1;
+    for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 65557); i--) {
+      if (view.getUint32(i, true) === 0x06054b50) {
+        end = i;
+        break;
+      }
+    }
+    if (end < 0) throw new Error("No es un archivo .zip válido");
+    const count = view.getUint16(end + 10, true);
+    let at = view.getUint32(end + 16, true);
+    const utf8 = new TextDecoder();
+    const files = [];
+    for (let n = 0; n < count; n++) {
+      if (view.getUint32(at, true) !== 0x02014b50) throw new Error("El .zip está dañado");
+      const method = view.getUint16(at + 10, true);
+      const packed = view.getUint32(at + 20, true);
+      const size = view.getUint32(at + 24, true);
+      const nameLen = view.getUint16(at + 28, true);
+      const extraLen = view.getUint16(at + 30, true);
+      const commentLen = view.getUint16(at + 32, true);
+      const local = view.getUint32(at + 42, true);
+      const path = utf8.decode(bytes.subarray(at + 46, at + 46 + nameLen)).replace(/\\/g, "/");
+      at += 46 + nameLen + extraLen + commentLen;
+      const parts = path.split("/").filter(Boolean);
+      if (path.endsWith("/") || !parts.length || parts.some((p) => p.startsWith(".") || p === "__MACOSX" || p === "..")) continue;
+      const start = local + 30 + view.getUint16(local + 26, true) + view.getUint16(local + 28, true);
+      const data = bytes.subarray(start, start + packed);
+      if (method !== 0 && method !== 8) continue;
+      files.push({ path: parts.join("/"), size, read: () => (method === 8 ? inflate(data) : Promise.resolve(data.slice())) });
+    }
+    return files;
+  }
+
+  // A ZIP of `files` ({ path, bytes }), stored (sounds barely compress).
+  function writeZip(files) {
+    const enc = new TextEncoder();
+    const parts = [];
+    const central = [];
+    let offset = 0;
+    for (const { path, bytes } of files) {
+      const name = enc.encode(path);
+      const crc = crc32(bytes);
+      const local = new Uint8Array(30 + name.length);
+      const lv = new DataView(local.buffer);
+      lv.setUint32(0, 0x04034b50, true);
+      lv.setUint16(4, 20, true);
+      lv.setUint16(6, 0x0800, true);
+      lv.setUint32(14, crc, true);
+      lv.setUint32(18, bytes.length, true);
+      lv.setUint32(22, bytes.length, true);
+      lv.setUint16(26, name.length, true);
+      local.set(name, 30);
+      const dir = new Uint8Array(46 + name.length);
+      const dv = new DataView(dir.buffer);
+      dv.setUint32(0, 0x02014b50, true);
+      dv.setUint16(4, 20, true);
+      dv.setUint16(6, 20, true);
+      dv.setUint16(8, 0x0800, true);
+      dv.setUint32(16, crc, true);
+      dv.setUint32(20, bytes.length, true);
+      dv.setUint32(24, bytes.length, true);
+      dv.setUint16(28, name.length, true);
+      dv.setUint32(42, offset, true);
+      dir.set(name, 46);
+      parts.push(local, bytes);
+      central.push(dir);
+      offset += local.length + bytes.length;
+    }
+    const size = central.reduce((n, d) => n + d.length, 0);
+    const end = new Uint8Array(22);
+    const ev = new DataView(end.buffer);
+    ev.setUint32(0, 0x06054b50, true);
+    ev.setUint16(8, files.length, true);
+    ev.setUint16(10, files.length, true);
+    ev.setUint32(12, size, true);
+    ev.setUint32(16, offset, true);
+    return new Blob([...parts, ...central, end]);
+  }
+
+  async function api(path, init = {}) {
+    const res = await fetch(`api/${path}`, { credentials: "same-origin", ...init });
+    if (!res.ok) {
+      let msg = `Error ${res.status}`;
+      try {
+        msg = (await res.json()).error || msg;
+      } catch {}
+      throw new Error(msg);
+    }
+    return res;
+  }
+
+  // Uploads the sound files the store lacks; `files` are { hash, bytes }. `progress(done, total)` after each.
+  async function uploadBlobs(files, progress = () => {}) {
+    const unique = [...new Map(files.map((f) => [f.hash, f])).values()];
+    if (!unique.length) return;
+    const { missing } = await (
+      await api("blobs/missing", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ hashes: unique.map((f) => f.hash) }) })
+    ).json();
+    const todo = unique.filter((f) => missing.includes(f.hash));
+    let done = 0;
+    const worker = async () => {
+      for (let f; (f = todo.shift()); ) {
+        await api(`blobs/${f.hash}`, { method: "PUT", headers: { "content-type": "application/octet-stream" }, body: f.bytes });
+        progress(++done, missing.length);
+      }
+    };
+    await Promise.all([worker(), worker(), worker()]);
+  }
+
+  const getBlob = async (hash) => new Uint8Array(await (await api(`blobs/${hash}`)).arrayBuffer());
+
+  // Runs `fn` over `items`, `n` at a time.
+  async function each(items, n, fn) {
+    const queue = items.map((item, i) => [item, i]);
+    const out = [];
+    const worker = async () => {
+      for (let job; (job = queue.shift()); ) out[job[1]] = await fn(job[0]);
+    };
+    await Promise.all(Array.from({ length: Math.min(n, items.length) }, worker));
+    return out;
+  }
+
+  return { AUDIO, PROJECTS, ext, base, stem, sha256, readZip, writeZip, uploadBlobs, getBlob, each };
+})();
 // The editor under the cloud library: `studio.html?song=<id>` opens that song from the cloud, and every save and
 // autosave goes back to it (`globalThis.ycstudioCloud`, which the app calls; see src/project_files/web.rs). A song the
 // editor saves under another name (Save New, another song opened inside the editor) becomes a new cloud song in the
@@ -12,7 +170,8 @@
   let songId = params.get("song");
   const folder = params.get("folder");
   let readOnly = false;
-  const known = new Map(); // file name in the editor → cloud song id
+  const known = new Map(); // file name in the editor, without its extension → cloud song id
+  const key = (name) => (name ? ycLib.stem(name) : name);
   let boundName = null; // the editor's file name for `songId`, once known
 
   // ---- Status pill and the way back to the library ----
@@ -72,11 +231,11 @@
   // The cloud song a save of the editor's file `name` goes to.
   async function target(name) {
     if (!name) name = boundName;
-    if (name && known.has(name)) return known.get(name);
+    if (name && known.has(key(name))) return known.get(key(name));
     if (songId && !boundName) {
       if (name) {
         boundName = name;
-        known.set(name, songId);
+        known.set(key(name), songId);
       }
       return songId;
     }
@@ -89,7 +248,7 @@
     songId = song.id;
     readOnly = false;
     boundName = name;
-    if (name) known.set(name, songId);
+    if (name) known.set(key(name), songId);
     history.replaceState(null, "", `?song=${encodeURIComponent(songId)}`);
     return songId;
   }
@@ -97,11 +256,54 @@
   async function upload(name, bytes) {
     if (readOnly) throw new Error("Esta canción es solo para ver: guárdala con otro nombre para tener tu copia");
     const id = await target(name);
+    const manifest = await soundsManifest();
     await api(`songs/${encodeURIComponent(id)}/file`, {
       method: "PUT",
       // The editor's untitled names ("New Song (2).flm") keep the name the song has in the library.
       headers: { "content-type": "application/octet-stream", ...(name && !/^New Song( \(\d+\))?\.flm$/.test(name) ? { "x-file-name": encodeURIComponent(name) } : {}) },
       body: bytes,
+    });
+    if (manifest) {
+      await api(`songs/${encodeURIComponent(id)}/sounds`, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ sounds: manifest }),
+      });
+    }
+  }
+
+  // ---- The sounds a song plays: hashed, uploaded once, and listed with the song ----
+  const pathHash = new Map(); // user-folder path → SHA-256 of its bytes
+  let soundPaths = null; // the paths the song plays, as the editor last said
+  let soundsDone = Promise.resolve();
+  function takeSounds({ paths, files }) {
+    soundPaths = [...paths];
+    const fresh = [...files].map((f) => ({ path: f.path, bytes: f.bytes.slice() }));
+    const previous = soundsDone;
+    soundsDone = (async () => {
+      await previous.catch(() => {});
+      if (!fresh.length) return;
+      const hashed = await Promise.all(fresh.map(async (f) => ({ ...f, hash: await ycLib.sha256(f.bytes) })));
+      hashed.forEach((f) => pathHash.set(f.path, f.hash));
+      await ycLib.uploadBlobs(hashed, (done, total) => setStatus(`Subiendo sonidos ${done}/${total}…`));
+    })();
+  }
+  async function soundsManifest() {
+    if (!soundPaths) return null;
+    await soundsDone;
+    return soundPaths.filter((p) => pathHash.has(p)).map((path) => ({ path, hash: pathHash.get(path) }));
+  }
+
+  // Every sound of the user's library (own and shared), for the editor's samples folder.
+  async function library() {
+    const res = await api("sounds/all");
+    const { sounds } = await res.json();
+    if (!sounds.length) return [];
+    let done = 0;
+    return ycLib.each(sounds, 6, async (s) => {
+      const bytes = await ycLib.getBlob(s.hash);
+      if (++done % 10 === 0 && !started) setStatus(`Cargando tus sonidos ${done}/${sounds.length}…`);
+      return { path: s.path, bytes };
     });
   }
 
@@ -151,6 +353,11 @@
       setStatus("Guardado en la nube ✓");
       return { name };
     },
+    // The user files the song plays (paths) and those new since the last call ({ path, bytes }).
+    sounds(request) {
+      takeSounds(request);
+    },
+    library,
     // Edits once they settle.
     autosave({ name, bytes }) {
       if (readOnly) return setStatus("Solo lectura: guarda para tener tu copia", true);
@@ -201,11 +408,27 @@
         return;
       }
       const res = await api(`songs/${encodeURIComponent(songId)}/file`);
-      const bytes = await res.arrayBuffer();
-      const name = `${meta.name}.${meta.ext}`;
+      const bytes = new Uint8Array(await res.arrayBuffer());
+      let name = `${meta.name}.${meta.ext}`;
+      let file = new File([bytes], name, { type: "application/octet-stream" });
+      // A song with its sounds opens as a ZIP of both: the editor puts the sounds in `Unzipped songs/<name>/` and the
+      // song plays them from there.
+      if (meta.sounds?.length && meta.ext !== "zip") {
+        let done = 0;
+        const own = `Unzipped songs/${meta.name}/`;
+        const sounds = await ycLib.each(meta.sounds, 6, async (s) => {
+          const data = await ycLib.getBlob(s.hash);
+          setStatus(`Bajando sonidos ${++done}/${meta.sounds.length}…`);
+          // Paths already inside this song's own folder go back to where the ZIP puts them.
+          const path = s.path.startsWith(own) ? s.path.slice(own.length) : s.path;
+          return { path, bytes: data };
+        });
+        const songPath = `${meta.name}.${meta.ext}`;
+        name = `${meta.name}.zip`;
+        file = new File([ycLib.writeZip([{ path: songPath, bytes }, ...sounds])], name, { type: "application/zip" });
+      }
       boundName = name;
-      known.set(name, songId);
-      const file = new File([bytes], name, { type: "application/octet-stream" });
+      known.set(key(name), songId);
       await editorReady();
       const canvas = document.getElementById("the_canvas_id");
       const drop = () => {
@@ -247,8 +470,8 @@
     <!-- wasm-opt off here: tools/web-dist.sh runs `wasm-opt -O3` itself after Trunk, as OpenPlayground's build does. -->
     
 <script type="module">
-import init, * as bindings from './honeydew-64d8e78d24c48028.js';
-const wasm = await init({ module_or_path: './honeydew-64d8e78d24c48028_bg.wasm' });
+import init, * as bindings from './honeydew-7262f598675e269.js';
+const wasm = await init({ module_or_path: './honeydew-7262f598675e269_bg.wasm' });
 
 
 window.wasmBindings = bindings;
@@ -327,7 +550,7 @@ dispatchEvent(new CustomEvent("TrunkApplicationStarted", {detail: {wasm}}));
         display: none;
       }
     </style>
-  <link rel="modulepreload" href="./honeydew-64d8e78d24c48028.js" crossorigin="anonymous"><link rel="preload" href="./honeydew-64d8e78d24c48028_bg.wasm.gz" as="fetch" crossorigin="anonymous"></head>
+  <link rel="modulepreload" href="./honeydew-7262f598675e269.js" crossorigin="anonymous"><link rel="preload" href="./honeydew-7262f598675e269_bg.wasm.gz" as="fetch" crossorigin="anonymous"></head>
   <body>
     <canvas id="the_canvas_id"></canvas>
     <p id="unsupported">Honeydew needs a newer browser: Chrome 96, Firefox 113 or Safari 16.4, or later.</p>

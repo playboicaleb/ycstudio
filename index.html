@@ -60,9 +60,191 @@
   label.check { display: flex; gap: 8px; align-items: center; color: var(--dim); font-size: 14px; margin: 6px 0; }
   .toast { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(86px + env(safe-area-inset-bottom)); background: #2a2f39;
     padding: 10px 16px; border-radius: 10px; font-size: 14px; z-index: 30; }
+  .play { width: 34px; height: 34px; border-radius: 50%; background: #2b303a; border: 0; color: var(--text); font-size: 12px; flex: none; }
+  .play.on { background: var(--accent); }
+  .cover.kit { font-size: 26px; }
+  .section { color: var(--dim); font-size: 12px; letter-spacing: .06em; text-transform: uppercase; padding: 14px 16px 4px; }
+  .sheet { max-height: 88vh; overflow-y: auto; }
+  .zhead { display: flex; gap: 12px; align-items: center; padding: 0 18px 4px; }
+  .zicon { width: 44px; height: 44px; border-radius: 10px; background: #2b303a; display: grid; place-items: center; font-size: 22px; flex: none; }
+  .zhead b { font-size: 18px; display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sheet h4 { font-size: 12px; letter-spacing: .06em; text-transform: uppercase; color: var(--dim); margin: 16px 18px 6px; }
+  .box { background: var(--bg); border: 1px solid var(--line); border-radius: 14px; margin: 0 18px; overflow: hidden; }
+  .bitem { display: flex; align-items: center; gap: 12px; padding: 11px 12px; border-bottom: 1px solid var(--line); }
+  .bitem:last-child { border-bottom: 0; }
+  .chk { width: 24px; height: 24px; border-radius: 7px; border: 2px solid #4a505c; background: none; flex: none; color: #fff; font-weight: 900; font-size: 13px; padding: 0; }
+  .chk.on { background: var(--accent); border-color: var(--accent); }
+  .sw { width: 46px; height: 28px; border-radius: 14px; background: #3a3f49; border: 0; position: relative; flex: none; padding: 0; }
+  .sw::after { content: ""; position: absolute; left: 3px; top: 3px; width: 22px; height: 22px; border-radius: 50%; background: #fff; transition: left .15s; }
+  .sw.on { background: #30d158; }
+  .sw.on::after { left: 21px; }
+  .dest { padding: 11px 12px; color: var(--dim); font-size: 14px; display: flex; justify-content: space-between; gap: 8px; }
+  .dest b { color: var(--text); font-weight: 600; text-align: right; }
+  .sheet .btn.wide { margin: 16px 18px 0; width: calc(100% - 36px); }
+  .sheet .note.pad { padding: 8px 18px 0; margin: 0; }
 </style>
 </head>
 <body>
+<script>
+// Shared by the library page and the editor's page (both inline it): ZIP reading and writing, SHA-256, and the
+// sound-file store (`/api/blobs`, files named by their SHA-256).
+const ycLib = (() => {
+  const AUDIO = ["wav", "flac", "mp3", "ogg", "m4a", "aif", "aiff"];
+  const PROJECTS = ["flp", "flm"];
+  const ext = (name) => (/\.([^./]+)$/.exec(name)?.[1] || "").toLowerCase();
+  const base = (path) => path.split("/").pop();
+  const stem = (name) => base(name).replace(/\.[^.]+$/, "");
+
+  const CRC = new Uint32Array(256).map((_, n) => {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    return c >>> 0;
+  });
+  function crc32(bytes) {
+    let c = 0xffffffff;
+    for (let i = 0; i < bytes.length; i++) c = CRC[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  }
+
+  async function sha256(bytes) {
+    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+    return [...digest].map((b) => b.toString(16).padStart(2, "0")).join("");
+  }
+
+  async function inflate(bytes) {
+    const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+    return new Uint8Array(await new Response(stream).arrayBuffer());
+  }
+
+  // The files of a ZIP (stored or deflated), without folders, hidden files or macOS's __MACOSX copies.
+  async function readZip(buffer) {
+    const bytes = new Uint8Array(buffer);
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    let end = -1;
+    for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 65557); i--) {
+      if (view.getUint32(i, true) === 0x06054b50) {
+        end = i;
+        break;
+      }
+    }
+    if (end < 0) throw new Error("No es un archivo .zip válido");
+    const count = view.getUint16(end + 10, true);
+    let at = view.getUint32(end + 16, true);
+    const utf8 = new TextDecoder();
+    const files = [];
+    for (let n = 0; n < count; n++) {
+      if (view.getUint32(at, true) !== 0x02014b50) throw new Error("El .zip está dañado");
+      const method = view.getUint16(at + 10, true);
+      const packed = view.getUint32(at + 20, true);
+      const size = view.getUint32(at + 24, true);
+      const nameLen = view.getUint16(at + 28, true);
+      const extraLen = view.getUint16(at + 30, true);
+      const commentLen = view.getUint16(at + 32, true);
+      const local = view.getUint32(at + 42, true);
+      const path = utf8.decode(bytes.subarray(at + 46, at + 46 + nameLen)).replace(/\\/g, "/");
+      at += 46 + nameLen + extraLen + commentLen;
+      const parts = path.split("/").filter(Boolean);
+      if (path.endsWith("/") || !parts.length || parts.some((p) => p.startsWith(".") || p === "__MACOSX" || p === "..")) continue;
+      const start = local + 30 + view.getUint16(local + 26, true) + view.getUint16(local + 28, true);
+      const data = bytes.subarray(start, start + packed);
+      if (method !== 0 && method !== 8) continue;
+      files.push({ path: parts.join("/"), size, read: () => (method === 8 ? inflate(data) : Promise.resolve(data.slice())) });
+    }
+    return files;
+  }
+
+  // A ZIP of `files` ({ path, bytes }), stored (sounds barely compress).
+  function writeZip(files) {
+    const enc = new TextEncoder();
+    const parts = [];
+    const central = [];
+    let offset = 0;
+    for (const { path, bytes } of files) {
+      const name = enc.encode(path);
+      const crc = crc32(bytes);
+      const local = new Uint8Array(30 + name.length);
+      const lv = new DataView(local.buffer);
+      lv.setUint32(0, 0x04034b50, true);
+      lv.setUint16(4, 20, true);
+      lv.setUint16(6, 0x0800, true);
+      lv.setUint32(14, crc, true);
+      lv.setUint32(18, bytes.length, true);
+      lv.setUint32(22, bytes.length, true);
+      lv.setUint16(26, name.length, true);
+      local.set(name, 30);
+      const dir = new Uint8Array(46 + name.length);
+      const dv = new DataView(dir.buffer);
+      dv.setUint32(0, 0x02014b50, true);
+      dv.setUint16(4, 20, true);
+      dv.setUint16(6, 20, true);
+      dv.setUint16(8, 0x0800, true);
+      dv.setUint32(16, crc, true);
+      dv.setUint32(20, bytes.length, true);
+      dv.setUint32(24, bytes.length, true);
+      dv.setUint16(28, name.length, true);
+      dv.setUint32(42, offset, true);
+      dir.set(name, 46);
+      parts.push(local, bytes);
+      central.push(dir);
+      offset += local.length + bytes.length;
+    }
+    const size = central.reduce((n, d) => n + d.length, 0);
+    const end = new Uint8Array(22);
+    const ev = new DataView(end.buffer);
+    ev.setUint32(0, 0x06054b50, true);
+    ev.setUint16(8, files.length, true);
+    ev.setUint16(10, files.length, true);
+    ev.setUint32(12, size, true);
+    ev.setUint32(16, offset, true);
+    return new Blob([...parts, ...central, end]);
+  }
+
+  async function api(path, init = {}) {
+    const res = await fetch(`api/${path}`, { credentials: "same-origin", ...init });
+    if (!res.ok) {
+      let msg = `Error ${res.status}`;
+      try {
+        msg = (await res.json()).error || msg;
+      } catch {}
+      throw new Error(msg);
+    }
+    return res;
+  }
+
+  // Uploads the sound files the store lacks; `files` are { hash, bytes }. `progress(done, total)` after each.
+  async function uploadBlobs(files, progress = () => {}) {
+    const unique = [...new Map(files.map((f) => [f.hash, f])).values()];
+    if (!unique.length) return;
+    const { missing } = await (
+      await api("blobs/missing", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ hashes: unique.map((f) => f.hash) }) })
+    ).json();
+    const todo = unique.filter((f) => missing.includes(f.hash));
+    let done = 0;
+    const worker = async () => {
+      for (let f; (f = todo.shift()); ) {
+        await api(`blobs/${f.hash}`, { method: "PUT", headers: { "content-type": "application/octet-stream" }, body: f.bytes });
+        progress(++done, missing.length);
+      }
+    };
+    await Promise.all([worker(), worker(), worker()]);
+  }
+
+  const getBlob = async (hash) => new Uint8Array(await (await api(`blobs/${hash}`)).arrayBuffer());
+
+  // Runs `fn` over `items`, `n` at a time.
+  async function each(items, n, fn) {
+    const queue = items.map((item, i) => [item, i]);
+    const out = [];
+    const worker = async () => {
+      for (let job; (job = queue.shift()); ) out[job[1]] = await fn(job[0]);
+    };
+    await Promise.all(Array.from({ length: Math.min(n, items.length) }, worker));
+    return out;
+  }
+
+  return { AUDIO, PROJECTS, ext, base, stem, sha256, readZip, writeZip, uploadBlobs, getBlob, each };
+})();
+</script>
 <section id="login" class="login hidden">
   <h1>YC Studio</h1>
   <p class="note" id="login-note">Entra para ver tu biblioteca. Tus canciones son privadas: solo las ve quien tú elijas.</p>
@@ -82,7 +264,8 @@
   </header>
   <nav class="tabs">
     <button class="tab on" data-tab="mine">Proyectos</button>
-    <button class="tab" data-tab="shared">Compartido conmigo</button>
+    <button class="tab" data-tab="sounds">Sonidos</button>
+    <button class="tab" data-tab="shared">Compartido</button>
   </nav>
   <div class="toolbar">
     <div class="crumbs" id="crumbs"></div>
@@ -97,6 +280,7 @@
   <button class="fab" id="new">+ Nuevo</button>
 </main>
 <input type="file" id="file" class="hidden" accept=".flm,.flp,.mid,.midi,.zip" />
+<input type="file" id="sound-files" class="hidden" multiple accept="audio/*,.wav,.flac,.mp3,.ogg,.m4a,.aif,.aiff,.zip" />
 
 <script>
 (() => {
@@ -107,7 +291,17 @@
     "linear-gradient(135deg,#f953c6,#b91d73)", "linear-gradient(135deg,#43cea2,#185a9d)",
   ];
   const params = new URLSearchParams(location.search);
-  const state = { user: null, tab: "mine", folder: params.get("folder") || null, data: null, sort: localStorage.ycSort || "updated", signup: false };
+  // tab: mine (songs), sounds, shared. kind: what the open folder holds, songs or sounds.
+  const state = {
+    user: null,
+    tab: params.get("tab") || "mine",
+    kind: params.get("kind") || (params.get("tab") === "sounds" ? "sounds" : "songs"),
+    folder: params.get("folder") || null,
+    data: null,
+    sort: localStorage.ycSort || "updated",
+    signup: false,
+  };
+  const enc = encodeURIComponent;
 
   async function api(path, init = {}) {
     const opts = { credentials: "same-origin", ...init };
@@ -126,12 +320,59 @@
     return data;
   }
 
-  function toast(text) {
+  function toast(text, ms = 2600) {
     const t = document.createElement("div");
     t.className = "toast";
     t.textContent = text;
     document.body.append(t);
-    setTimeout(() => t.remove(), 2600);
+    setTimeout(() => t.remove(), ms);
+  }
+
+  const appleTouch = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+  // Safari on iPhone and iPad greys out the types it does not know (.flm, .flp): there it offers every file.
+  if (appleTouch) {
+    $("file").removeAttribute("accept");
+    $("sound-files").removeAttribute("accept");
+  }
+
+  // ---- Preview player: one sound at a time ----
+  let playing = null;
+  function play(button, getBytes) {
+    const was = playing;
+    if (playing) {
+      playing.audio.pause();
+      playing.button.classList.remove("on");
+      playing.button.textContent = "▶";
+      URL.revokeObjectURL(playing.url);
+      playing = null;
+    }
+    if (was?.button === button) return;
+    button.textContent = "…";
+    Promise.resolve(getBytes())
+      .then((bytes) => {
+        const url = URL.createObjectURL(new Blob([bytes]));
+        const audio = new Audio(url);
+        playing = { audio, button, url };
+        button.classList.add("on");
+        button.textContent = "■";
+        audio.addEventListener("ended", () => playing?.button === button && play(button));
+        return audio.play();
+      })
+      .catch((err) => {
+        button.textContent = "▶";
+        toast(`No se pudo reproducir: ${err.message}`);
+      });
+  }
+  function playButton(getBytes) {
+    const b = document.createElement("button");
+    b.className = "play";
+    b.type = "button";
+    b.textContent = "▶";
+    b.addEventListener("click", (e) => {
+      e.stopPropagation();
+      play(b, getBytes);
+    });
+    return b;
   }
 
   // ---- Login ----
@@ -165,13 +406,23 @@
     $("app").classList.remove("hidden");
     $("me").textContent = `@${state.user.username}`;
     $("sort").value = state.sort;
+    document.querySelectorAll(".tab").forEach((x) => x.classList.toggle("on", x.dataset.tab === state.tab));
     load();
   }
 
   async function load() {
-    const folder = state.tab === "shared" && !state.folder ? "shared" : state.folder;
+    const atSharedRoot = state.tab === "shared" && !state.folder;
     try {
-      state.data = await api(`library${folder ? `?folder=${encodeURIComponent(folder)}` : ""}`);
+      if (atSharedRoot) {
+        const [songs, sounds] = await Promise.all([api("library?folder=shared"), api("sounds?folder=shared")]);
+        state.data = { shared: true, access: "read", path: [], folders: songs.folders, songs: songs.songs, soundFolders: sounds.folders, sounds: sounds.sounds };
+      } else if (state.kind === "sounds") {
+        const d = await api(`sounds${state.folder ? `?folder=${enc(state.folder)}` : ""}`);
+        state.data = { ...d, folders: [], songs: [], soundFolders: d.folders };
+      } else {
+        const d = await api(`library${state.folder ? `?folder=${enc(state.folder)}` : ""}`);
+        state.data = { ...d, soundFolders: [], sounds: [] };
+      }
     } catch (err) {
       if (state.folder) {
         state.folder = null;
@@ -179,8 +430,11 @@
       }
       return toast(err.message);
     }
-    const url = state.folder ? `?folder=${encodeURIComponent(state.folder)}` : "./";
-    history.replaceState(null, "", url);
+    const q = new URLSearchParams();
+    if (state.tab !== "mine") q.set("tab", state.tab);
+    if (state.folder) q.set("folder", state.folder);
+    if (state.folder && state.kind === "sounds" && state.tab === "shared") q.set("kind", "sounds");
+    history.replaceState(null, "", q.toString() ? `?${q}` : "./");
     render();
   }
 
@@ -191,6 +445,7 @@
     if (days < 7) return d.toLocaleDateString("es", { weekday: "long" });
     return d.toLocaleDateString("es", { day: "numeric", month: "short", year: days > 300 ? "numeric" : undefined });
   }
+  const mb = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1e3))} KB`);
 
   function render() {
     const { data } = state;
@@ -199,10 +454,10 @@
     const crumb = (label, folder) => {
       const b = document.createElement("button");
       b.textContent = label;
-      b.addEventListener("click", () => openFolder(folder));
+      b.addEventListener("click", () => openFolder(folder, state.kind));
       crumbs.append(b);
     };
-    crumb(state.tab === "shared" ? "Compartido" : "Todo", null);
+    crumb({ mine: "Todo", sounds: "Mis sonidos", shared: "Compartido" }[state.tab], null);
     for (const f of data.path) {
       crumbs.append(document.createTextNode("›"));
       crumb(f.name, f.id);
@@ -214,17 +469,32 @@
     }[state.sort];
     const list = $("list");
     list.replaceChildren();
+    const section = (label) => {
+      const li = document.createElement("li");
+      li.className = "section";
+      li.textContent = label;
+      list.append(li);
+    };
+    const hasSongs = data.folders.length || data.songs.length;
+    const hasSounds = data.soundFolders.length || data.sounds.length;
+    if (data.shared && hasSongs && hasSounds) section("Canciones");
     for (const f of [...data.folders].sort(by)) list.append(folderRow(f));
     for (const s of [...data.songs].sort(by)) list.append(songRow(s));
-    const empty = !data.folders.length && !data.songs.length;
+    if (data.shared && hasSongs && hasSounds) section("Sonidos");
+    for (const f of [...data.soundFolders].sort(by)) list.append(soundFolderRow(f));
+    for (const s of [...data.sounds].sort(by)) list.append(soundRow(s));
+    const empty = !hasSongs && !hasSounds;
     $("empty").classList.toggle("hidden", !empty);
-    $("empty").textContent = state.tab === "shared" && !state.folder
-      ? "Nadie te ha compartido nada todavía."
-      : "Vacío. Toca + Nuevo para crear una canción o una carpeta.";
+    $("empty").textContent =
+      state.tab === "shared" && !state.folder
+        ? "Nadie te ha compartido nada todavía."
+        : state.kind === "sounds"
+          ? "Sin sonidos. Toca + Nuevo para subir drums, 808s o un .zip con un kit."
+          : "Vacío. Toca + Nuevo para crear una canción o una carpeta.";
     $("new").classList.toggle("hidden", state.tab === "shared" && (!state.folder || data.access === "read"));
   }
 
-  function row(cover, title, sub, onOpen, onMore) {
+  function row(cover, title, sub, onOpen, onMore, extra) {
     const li = document.createElement("li");
     li.className = "row";
     const main = document.createElement("div");
@@ -244,20 +514,20 @@
       e.stopPropagation();
       onMore();
     });
-    li.append(cover, main, more);
+    li.append(cover, main, ...(extra ? [extra] : []), more);
     li.addEventListener("click", onOpen);
     return li;
   }
 
   const lock = (item) => (item.shared ? "👥" : "🔒");
+  const ownerOf = (item) => (item.owner_id !== state.user.id ? `@${item.owner} · ` : "");
 
   function folderRow(f) {
     const cover = document.createElement("div");
     cover.className = "cover folder";
     cover.textContent = "📁";
-    const owner = f.owner_id !== state.user.id ? `@${f.owner} · ` : "";
-    const sub = `${lock(f)} ${owner}${f.songs} ${f.songs === 1 ? "canción" : "canciones"} · ${when(f.updated)}`;
-    return row(cover, f.name, sub, () => openFolder(f.id), () => folderMenu(f));
+    const sub = `${lock(f)} ${ownerOf(f)}${f.songs} ${f.songs === 1 ? "canción" : "canciones"} · ${when(f.updated)}`;
+    return row(cover, f.name, sub, () => openFolder(f.id, "songs"), () => folderMenu(f));
   }
 
   function songRow(s) {
@@ -269,13 +539,31 @@
     return row(cover, s.name, sub, () => openSong(s.id), () => songMenu(s));
   }
 
-  function openFolder(id) {
+  function soundFolderRow(f) {
+    const cover = document.createElement("div");
+    cover.className = "cover kit";
+    cover.style.background = COLORS[(f.color || 0) % COLORS.length];
+    cover.textContent = "🥁";
+    const sub = `${lock(f)} ${ownerOf(f)}${f.sounds} ${f.sounds === 1 ? "sonido" : "sonidos"} · ${when(f.updated)}`;
+    return row(cover, f.name, sub, () => openFolder(f.id, "sounds"), () => soundFolderMenu(f));
+  }
+
+  function soundRow(s) {
+    const button = playButton(() => ycLib.getBlob(s.hash));
+    const sub = `${lock(s)} ${ownerOf(s)}${mb(s.size)} · ${when(s.updated)}`;
+    const li = row(button, s.name, sub, () => button.click(), () => soundMenu(s));
+    return li;
+  }
+
+  function openFolder(id, kind) {
     state.folder = id;
+    state.kind = kind;
+    if (!id && state.tab !== "shared") state.kind = state.tab === "sounds" ? "sounds" : "songs";
     load();
   }
 
   function openSong(id) {
-    location.href = `studio.html?song=${encodeURIComponent(id)}`;
+    location.href = `studio.html?song=${enc(id)}`;
   }
 
   // ---- Sheets ----
@@ -284,9 +572,11 @@
     bg.className = "sheet-bg";
     const box = document.createElement("div");
     box.className = "sheet";
-    const h = document.createElement("h3");
-    h.textContent = title;
-    box.append(h);
+    if (title) {
+      const h = document.createElement("h3");
+      h.textContent = title;
+      box.append(h);
+    }
     const close = () => bg.remove();
     build(box, close);
     bg.append(box);
@@ -341,7 +631,22 @@
     });
   }
 
-  $("new").addEventListener("click", () =>
+  $("new").addEventListener("click", () => {
+    if (state.kind === "sounds") {
+      return sheet("Nuevo", (box, close) => {
+        item(box, "⬆️  Subir sonidos (o un .zip con un kit)", () => {
+          close();
+          $("sound-files").click();
+        });
+        item(box, "📁  Carpeta nueva", () => {
+          close();
+          ask("Nombre de la carpeta", "Mi kit", async (name) => {
+            await api("sound-folders", { json: { name, parent: state.folder } });
+            load();
+          });
+        });
+      });
+    }
     sheet("Nuevo", (box, close) => {
       item(box, "🎵  Canción nueva", () => {
         close();
@@ -357,30 +662,27 @@
           load();
         });
       });
-      item(box, "⬆️  Importar archivo (FL .flp, .flm, MIDI)", () => {
+      item(box, "⬆️  Importar archivo (FL .flp, .zip, .flm, MIDI)", () => {
         close();
         $("file").click();
       });
-    }),
-  );
+    });
+  });
 
-  // Safari on iPhone and iPad greys out the types it does not know (.flm, .flp): there it offers every file.
-  if (/iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1)) {
-    $("file").removeAttribute("accept");
-  }
   $("file").addEventListener("change", async () => {
     const file = $("file").files[0];
     $("file").value = "";
     if (!file) return;
-    let ext = file.name.split(".").pop().toLowerCase();
+    let ext = ycLib.ext(file.name);
     if (ext === "midi") ext = "mid";
-    if (!["flm", "flp", "mid", "zip"].includes(ext)) return toast("Elige un archivo .flp, .flm, MIDI o .zip");
+    if (ext === "zip") return zipSheet(file);
+    if (!["flm", "flp", "mid"].includes(ext)) return toast("Elige un archivo .flp, .zip, .flm o MIDI");
     try {
       toast("Subiendo…");
-      const { song } = await api("songs", { json: { name: file.name, folder: state.folder, ext } });
-      await api(`songs/${encodeURIComponent(song.id)}/file`, {
+      const { song } = await api("songs", { json: { name: file.name, folder: state.kind === "songs" ? state.folder : null, ext } });
+      await api(`songs/${enc(song.id)}/file`, {
         method: "PUT",
-        headers: { "content-type": "application/octet-stream", "x-file-name": encodeURIComponent(file.name.replace(/\.midi$/i, ".mid")) },
+        headers: { "content-type": "application/octet-stream", "x-file-name": enc(file.name.replace(/\.midi$/i, ".mid")) },
         body: await file.arrayBuffer(),
       });
       toast("Importado ✓");
@@ -390,6 +692,198 @@
     }
   });
 
+  $("sound-files").addEventListener("change", async () => {
+    const files = [...$("sound-files").files];
+    $("sound-files").value = "";
+    const zip = files.find((f) => ycLib.ext(f.name) === "zip");
+    if (zip) return zipSheet(zip);
+    const audio = files.filter((f) => ycLib.AUDIO.includes(ycLib.ext(f.name)));
+    if (!audio.length) return toast("Elige archivos de audio (WAV, MP3, M4A…) o un .zip");
+    try {
+      const hashed = await Promise.all(
+        audio.map(async (f) => {
+          const bytes = new Uint8Array(await f.arrayBuffer());
+          return { name: f.name, bytes, hash: await ycLib.sha256(bytes) };
+        }),
+      );
+      await ycLib.uploadBlobs(hashed, (d, t) => toast(`Subiendo ${d}/${t}…`, 900));
+      for (const f of hashed) await api("sounds", { json: { name: f.name, folder: state.folder, hash: f.hash } });
+      toast(`${hashed.length} ${hashed.length === 1 ? "sonido guardado" : "sonidos guardados"} ✓`);
+      load();
+    } catch (err) {
+      toast(err.message);
+    }
+  });
+
+  // ---- A .zip: its projects and its sounds, to pick from ----
+  async function zipSheet(file) {
+    let entries;
+    try {
+      entries = await ycLib.readZip(await file.arrayBuffer());
+    } catch (err) {
+      return toast(err.message);
+    }
+    const projects = entries.filter((e) => ycLib.PROJECTS.includes(ycLib.ext(e.path)));
+    const audio = entries.filter((e) => ycLib.AUDIO.includes(ycLib.ext(e.path)));
+    if (!projects.length && !audio.length) return toast("Ese .zip no trae proyectos ni sonidos");
+    const zipName = ycLib.stem(file.name);
+    // Groups by the first folder, below a folder that holds everything.
+    const roots = new Set(audio.map((e) => (e.path.includes("/") ? e.path.split("/")[0] : "")));
+    const strip = roots.size === 1 && !roots.has("") && audio.every((e) => e.path.split("/").length > 2) ? [...roots][0].length + 1 : 0;
+    const groups = new Map();
+    for (const e of audio) {
+      const rel = e.path.slice(strip);
+      const group = rel.includes("/") ? rel.split("/")[0] : "Sueltos";
+      if (!groups.has(group)) groups.set(group, []);
+      groups.get(group).push(e);
+    }
+    const pickedProjects = new Set(projects.map((p) => p.path));
+    const pickedGroups = new Set(groups.keys());
+    const total = entries.reduce((n, e) => n + e.size, 0);
+
+    sheet(null, (box, close) => {
+      const headRow = document.createElement("div");
+      headRow.className = "zhead";
+      headRow.innerHTML = '<div class="zicon">🗜️</div><div style="min-width:0"><b></b><div class="note"></div></div>';
+      headRow.querySelector("b").textContent = file.name;
+      headRow.querySelector(".note").textContent = [
+        projects.length && `${projects.length} ${projects.length === 1 ? "proyecto" : "proyectos"}`,
+        audio.length && `${audio.length} sonidos`,
+        mb(total),
+      ].filter(Boolean).join(" · ");
+      box.append(headRow);
+
+      const toggle = (on, set, key, cls) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = `${cls}${on ? " on" : ""}`;
+        if (cls === "chk") b.textContent = on ? "✓" : "";
+        b.addEventListener("click", (e) => {
+          e.stopPropagation();
+          const now = !set.has(key);
+          if (now) set.add(key);
+          else set.delete(key);
+          b.classList.toggle("on", now);
+          if (cls === "chk") b.textContent = now ? "✓" : "";
+        });
+        return b;
+      };
+
+      if (projects.length) {
+        const h = document.createElement("h4");
+        h.textContent = projects.length === 1 ? "Proyecto" : "Proyectos";
+        const b = document.createElement("div");
+        b.className = "box";
+        for (const p of projects) {
+          const r = document.createElement("div");
+          r.className = "bitem";
+          const c = document.createElement("div");
+          c.className = "cover";
+          c.style.cssText = `width:40px;height:40px;font-size:15px;background:${COLORS[1]}`;
+          c.textContent = ycLib.ext(p.path) === "flp" ? "FL" : "♪";
+          const m = document.createElement("div");
+          m.className = "main";
+          m.innerHTML = '<div class="title"></div><div class="sub"></div>';
+          m.querySelector(".title").textContent = ycLib.base(p.path);
+          m.querySelector(".sub").textContent = `${ycLib.ext(p.path) === "flp" ? "FL Studio" : "Proyecto"} · con los sonidos del zip`;
+          r.append(c, m, toggle(true, pickedProjects, p.path, "sw"));
+          b.append(r);
+        }
+        const d = document.createElement("div");
+        d.className = "dest";
+        d.innerHTML = "<span>Abrir como canción en</span><b></b>";
+        d.querySelector("b").textContent = state.kind === "songs" && state.data.path.length ? `${state.data.path.at(-1).name} ›` : "Proyectos ›";
+        b.append(d);
+        box.append(h, b);
+      }
+
+      if (groups.size) {
+        const h = document.createElement("h4");
+        h.textContent = "Sonidos";
+        const b = document.createElement("div");
+        b.className = "box";
+        for (const [name, files] of groups) {
+          const r = document.createElement("div");
+          r.className = "bitem";
+          const m = document.createElement("div");
+          m.className = "main";
+          m.innerHTML = '<div class="title"></div><div class="sub"></div>';
+          m.querySelector(".title").textContent = name;
+          m.querySelector(".sub").textContent = `${files.length} ${files.length === 1 ? "sonido" : "sonidos"} · ${files.slice(0, 3).map((f) => ycLib.stem(f.path)).join(", ")}${files.length > 3 ? "…" : ""}`;
+          r.append(toggle(true, pickedGroups, name, "chk"), m, playButton(() => files[0].read()));
+          b.append(r);
+        }
+        const d = document.createElement("div");
+        d.className = "dest";
+        d.innerHTML = "<span>Guardar en</span><b></b>";
+        d.querySelector("b").textContent = `Mis sonidos › ${zipName} ›`;
+        b.append(d);
+        box.append(h, b);
+      }
+
+      const go = document.createElement("button");
+      go.className = "btn wide";
+      go.textContent = "Importar";
+      const note = document.createElement("p");
+      note.className = "note pad";
+      note.textContent = "La canción se abre con sus sonidos. Los que marques quedan en Sonidos para usarlos en otras canciones. Todo privado hasta que lo compartas.";
+      box.append(go, note);
+      go.addEventListener("click", async () => {
+        if (!pickedProjects.size && !pickedGroups.size) return toast("Marca algo para importar");
+        go.disabled = true;
+        try {
+          await importZip({ zipName, projects: projects.filter((p) => pickedProjects.has(p.path)), audio, groups, pickedGroups, status: (t) => (go.textContent = t) });
+          close();
+          toast("Importado ✓");
+          if (pickedProjects.size === 1 && importZip.lastSong) return openSong(importZip.lastSong);
+          load();
+        } catch (err) {
+          go.disabled = false;
+          go.textContent = "Importar";
+          toast(err.message, 4000);
+        }
+      });
+    });
+  }
+
+  async function importZip({ zipName, projects, audio, groups, pickedGroups, status }) {
+    // The sounds the import needs: all of them for a project (it may play any), else the groups picked.
+    const wanted = projects.length ? audio : [...pickedGroups].flatMap((g) => groups.get(g));
+    let n = 0;
+    const read = await ycLib.each(wanted, 4, async (e) => {
+      const bytes = await e.read();
+      status(`Preparando ${++n}/${wanted.length}…`);
+      return { path: e.path, bytes, hash: await ycLib.sha256(bytes) };
+    });
+    const byPath = new Map(read.map((f) => [f.path, f]));
+    await ycLib.uploadBlobs(read, (d, t) => status(`Subiendo ${d}/${t}…`));
+    importZip.lastSong = null;
+    for (const p of projects) {
+      status("Guardando canción…");
+      const name = ycLib.base(p.path);
+      const ext = ycLib.ext(name);
+      const { song } = await api("songs", { json: { name, folder: state.kind === "songs" ? state.folder : null, ext } });
+      await api(`songs/${enc(song.id)}/file`, {
+        method: "PUT",
+        headers: { "content-type": "application/octet-stream", "x-file-name": enc(name) },
+        body: await p.read(),
+      });
+      await api(`songs/${enc(song.id)}/sounds`, { method: "PUT", json: { sounds: read.map((f) => ({ path: f.path, hash: f.hash })) } });
+      importZip.lastSong = song.id;
+    }
+    if (pickedGroups.size) {
+      status("Guardando sonidos…");
+      const { folder: kit } = await api("sound-folders", { json: { name: zipName, parent: null } });
+      for (const g of pickedGroups) {
+        const into = g === "Sueltos" ? kit.id : (await api("sound-folders", { json: { name: g, parent: kit.id } })).folder.id;
+        for (const e of groups.get(g)) {
+          await api("sounds", { json: { name: ycLib.base(e.path), folder: into, hash: byPath.get(e.path).hash } });
+        }
+      }
+    }
+  }
+
+  // ---- Menus ----
   function songMenu(s) {
     const mine = s.owner_id === state.user.id;
     const canEdit = mine || s.can_edit || state.data.access === "edit" || state.data.access === "own";
@@ -398,14 +892,14 @@
       if (canEdit) item(box, "Renombrar", () => {
         close();
         ask("Renombrar", s.name, async (name) => {
-          await api(`songs/${encodeURIComponent(s.id)}`, { method: "PATCH", json: { name } });
+          await api(`songs/${enc(s.id)}`, { method: "PATCH", json: { name } });
           load();
         });
       });
       item(box, "Duplicar", async () => {
         close();
         try {
-          await api(`songs/${encodeURIComponent(s.id)}/duplicate`, { method: "POST" });
+          await api(`songs/${enc(s.id)}/duplicate`, { method: "POST" });
           toast(mine ? "Duplicada ✓" : "Copia guardada en tus proyectos ✓");
           load();
         } catch (err) {
@@ -416,18 +910,12 @@
       if (mine) item(box, "Compartir", () => { close(); shareSheet("song", s); });
       item(box, "Descargar archivo", async () => {
         close();
-        const res = await fetch(`api/songs/${encodeURIComponent(s.id)}/file`, { credentials: "same-origin" });
-        const url = URL.createObjectURL(await res.blob());
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = `${s.name}.${s.ext}`;
-        a.click();
-        setTimeout(() => URL.revokeObjectURL(url), 5000);
+        download(`api/songs/${enc(s.id)}/file`, `${s.name}.${s.ext}`);
       });
       if (mine) item(box, "Borrar", () => {
         close();
         confirmSheet(`¿Borrar "${s.name}"? No se puede deshacer.`, "Borrar canción", async () => {
-          await api(`songs/${encodeURIComponent(s.id)}`, { method: "DELETE" });
+          await api(`songs/${enc(s.id)}`, { method: "DELETE" });
           load();
         });
       }, true);
@@ -435,15 +923,25 @@
     });
   }
 
+  async function download(url, name) {
+    const res = await fetch(url, { credentials: "same-origin" });
+    const href = URL.createObjectURL(await res.blob());
+    const a = document.createElement("a");
+    a.href = href;
+    a.download = name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(href), 5000);
+  }
+
   function folderMenu(f) {
     const mine = f.owner_id === state.user.id;
     sheet(f.name, (box, close) => {
-      item(box, "Abrir", () => { close(); openFolder(f.id); });
+      item(box, "Abrir", () => { close(); openFolder(f.id, "songs"); });
       if (mine) {
         item(box, "Renombrar", () => {
           close();
           ask("Renombrar carpeta", f.name, async (name) => {
-            await api(`folders/${encodeURIComponent(f.id)}`, { method: "PATCH", json: { name } });
+            await api(`folders/${enc(f.id)}`, { method: "PATCH", json: { name } });
             load();
           });
         });
@@ -452,7 +950,7 @@
         item(box, "Borrar", () => {
           close();
           confirmSheet(`¿Borrar "${f.name}" y todo lo que tiene dentro? No se puede deshacer.`, "Borrar carpeta", async () => {
-            await api(`folders/${encodeURIComponent(f.id)}`, { method: "DELETE" });
+            await api(`folders/${enc(f.id)}`, { method: "DELETE" });
             load();
           });
         }, true);
@@ -461,16 +959,70 @@
     });
   }
 
-  // Moves into one of the user's own folders, browsing from the top.
+  function soundFolderMenu(f) {
+    const mine = f.owner_id === state.user.id;
+    sheet(f.name, (box, close) => {
+      item(box, "Abrir", () => { close(); openFolder(f.id, "sounds"); });
+      if (mine) {
+        item(box, "Renombrar", () => {
+          close();
+          ask("Renombrar", f.name, async (name) => {
+            await api(`sound-folders/${enc(f.id)}`, { method: "PATCH", json: { name } });
+            load();
+          });
+        });
+        item(box, "Mover a carpeta", () => { close(); moveSheet("sound_folder", f); });
+        item(box, "Compartir", () => { close(); shareSheet("sound_folder", f); });
+        item(box, "Borrar", () => {
+          close();
+          confirmSheet(`¿Borrar "${f.name}" y todos sus sonidos? No se puede deshacer.`, "Borrar carpeta", async () => {
+            await api(`sound-folders/${enc(f.id)}`, { method: "DELETE" });
+            load();
+          });
+        }, true);
+      }
+      item(box, "Cancelar", close);
+    });
+  }
+
+  function soundMenu(s) {
+    const mine = s.owner_id === state.user.id;
+    sheet(s.name, (box, close) => {
+      if (mine) {
+        item(box, "Renombrar", () => {
+          close();
+          ask("Renombrar", s.name, async (name) => {
+            await api(`sounds/${enc(s.id)}`, { method: "PATCH", json: { name } });
+            load();
+          });
+        });
+        item(box, "Mover a carpeta", () => { close(); moveSheet("sound", s); });
+        item(box, "Compartir", () => { close(); shareSheet("sound", s); });
+      }
+      item(box, "Descargar", () => { close(); download(`api/blobs/${s.hash}`, s.name); });
+      if (mine) item(box, "Borrar", () => {
+        close();
+        confirmSheet(`¿Borrar "${s.name}"?`, "Borrar sonido", async () => {
+          await api(`sounds/${enc(s.id)}`, { method: "DELETE" });
+          load();
+        });
+      }, true);
+      item(box, "Cancelar", close);
+    });
+  }
+
+  // Moves into one of the user's own folders (songs' or sounds'), browsing from the top.
   async function moveSheet(type, thing) {
+    const sounds = type === "sound" || type === "sound_folder";
     const pick = async (parent, trail) => {
-      const data = await api(`library${parent ? `?folder=${encodeURIComponent(parent)}` : ""}`);
-      sheet(`Mover "${thing.name}" a: ${trail.join(" › ") || "Todo"}`, (box, close) => {
+      const data = await api(`${sounds ? "sounds" : "library"}${parent ? `?folder=${enc(parent)}` : ""}`);
+      sheet(`Mover "${thing.name}" a: ${trail.join(" › ") || (sounds ? "Mis sonidos" : "Todo")}`, (box, close) => {
         item(box, "✅  Mover aquí", async () => {
           close();
           try {
-            const path = type === "song" ? `songs/${encodeURIComponent(thing.id)}` : `folders/${encodeURIComponent(thing.id)}`;
-            await api(path, { method: "PATCH", json: type === "song" ? { folder: parent } : { parent } });
+            const path = { song: "songs", folder: "folders", sound: "sounds", sound_folder: "sound-folders" }[type];
+            const isFolder = type === "folder" || type === "sound_folder";
+            await api(`${path}/${enc(thing.id)}`, { method: "PATCH", json: isFolder ? { parent } : { folder: parent } });
             toast("Movido ✓");
             load();
           } catch (err) {
@@ -487,15 +1039,15 @@
   }
 
   async function shareSheet(type, thing) {
-    const { shares } = await api(`shares?type=${type}&id=${encodeURIComponent(thing.id)}`);
+    const { shares } = await api(`shares?type=${type}&id=${enc(thing.id)}`);
     sheet(`Compartir "${thing.name}"`, (box, close) => {
       const body = document.createElement("form");
       body.className = "body";
       const note = document.createElement("p");
       note.className = "note";
-      note.textContent = type === "folder"
+      note.textContent = type === "folder" || type === "sound_folder"
         ? "Quien elijas verá esta carpeta y todo lo que tiene dentro. Lo demás sigue privado."
-        : "Solo esta canción. Lo demás sigue privado.";
+        : "Solo esto. Lo demás sigue privado.";
       body.append(note);
       for (const s of shares) {
         const r = document.createElement("div");
@@ -506,7 +1058,7 @@
         x.type = "button";
         x.textContent = "Quitar";
         x.addEventListener("click", async () => {
-          await api(`shares/${encodeURIComponent(s.id)}`, { method: "DELETE" });
+          await api(`shares/${enc(s.id)}`, { method: "DELETE" });
           close();
           shareSheet(type, thing);
           load();
@@ -550,6 +1102,7 @@
       document.querySelectorAll(".tab").forEach((x) => x.classList.toggle("on", x === t));
       state.tab = t.dataset.tab;
       state.folder = null;
+      state.kind = state.tab === "sounds" ? "sounds" : "songs";
       load();
     }),
   );
