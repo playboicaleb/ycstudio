@@ -63,7 +63,15 @@ async function route(request, env, path, user) {
   if (head === "login" && method === "POST") return login(request, env);
   if (head === "logout" && method === "POST") return logout(request, env);
   if (head === "me" && method === "GET") return json({ user: user && { id: user.id, username: user.username } });
+  // The background Worker goes on with an import by its token, without a session.
+  if (head === "drive-imports" && id && sub === "step" && method === "POST") return driveStep(request, env, user, id);
   if (!user) fail(401, "Inicia sesión");
+  if (head === "drive-imports") {
+    if (!id && method === "GET") return driveImports(env, user);
+    if (!id && method === "POST") return createDriveImport(request, env, user);
+    if (id && !sub && method === "PATCH") return resumeDriveImport(env, user, id);
+    if (id && !sub && method === "DELETE") return deleteDriveImport(env, user, id);
+  }
   if (head === "library" && method === "GET") return library(request, env, user);
   if (head === "folders") {
     if (!id && method === "POST") return createFolder(request, env, user);
@@ -654,6 +662,187 @@ async function driveFile(request, id) {
   const size = res.headers.get("content-length");
   if (size) headers["x-file-size"] = size;
   return new Response(res.body, { headers });
+}
+
+// The server copies a folder's sounds from Drive itself, so a phone neither carries them nor has to stay: the client
+// lists the files once, then each `step` copies one part of one file (a Worker on the free plan has little CPU time a
+// request). The open page asks for steps, and so does the background Worker (cloud/import-cron).
+
+const STORE_LIMIT = 450_000_000; // the free plan's database holds 500 MB; songs still need room to save
+const DRIVE_LEASE = 90_000; // a step that takes longer is given to another
+const DRIVE_TRIES = 8;
+const IMPORT_COLUMNS = "id, name, state, total, done, skipped";
+
+async function driveImports(env, user) {
+  const rows = await env.DB.prepare(`SELECT ${IMPORT_COLUMNS} FROM drive_imports WHERE owner_id = ? AND state != 'done' ORDER BY created`).bind(user.id).all();
+  return json({ imports: rows.results });
+}
+
+async function createDriveImport(request, env, user) {
+  const { name, files } = await body(request);
+  if (!Array.isArray(files) || !files.length || files.length > 3000) fail(400, "Datos no válidos");
+  const t = now();
+  const folder = (folderId, parent, folderName) =>
+    env.DB.prepare("INSERT INTO sound_folders (id, owner_id, parent_id, name, color, created, updated) VALUES (?, ?, ?, ?, ?, ?, ?)").bind(
+      folderId, user.id, parent, cleanName(folderName), crypto.getRandomValues(new Uint8Array(1))[0] % 8, t, t,
+    );
+  const id = newId();
+  const kit = newId();
+  const title = cleanName(name);
+  const statements = [
+    env.DB.prepare("DELETE FROM drive_imports WHERE state = 'done' AND created < ?").bind(t - 7 * 86400_000),
+    folder(kit, null, title),
+  ];
+  const folders = new Map([["", kit]]);
+  const folderOf = (dir) => {
+    if (!folders.has(dir)) {
+      const cut = dir.lastIndexOf("/");
+      const parent = folderOf(dir.slice(0, Math.max(0, cut)));
+      const folderId = newId();
+      statements.push(folder(folderId, parent, dir.slice(cut + 1)));
+      folders.set(dir, folderId);
+    }
+    return folders.get(dir);
+  };
+  const items = files.map((f) => {
+    const dir = String(f?.dir ?? "");
+    if (!DRIVE_ID.test(f?.id ?? "") || dir.length > 1000 || dir.split("/").length > 20) fail(400, "Datos no válidos");
+    return { id: f.id, key: /^[A-Za-z0-9_-]{1,100}$/.test(f.key ?? "") ? f.key : null, folder: folderOf(dir), name: cleanName(f.name, 200) };
+  });
+  if (folders.size > 400) fail(400, "Son demasiadas carpetas");
+  statements.push(
+    env.DB.prepare("INSERT INTO drive_imports (id, owner_id, token, name, total, created) VALUES (?, ?, ?, ?, ?, ?)").bind(
+      id, user.id, bytesToHex(crypto.getRandomValues(new Uint8Array(32))), title, items.length, t,
+    ),
+    env.DB.prepare(
+      `INSERT INTO drive_import_items (import_id, idx, drive_id, resource_key, folder_id, name)
+       SELECT ?, key, value ->> 'id', value ->> 'key', value ->> 'folder', value ->> 'name' FROM json_each(?)`,
+    ).bind(id, JSON.stringify(items)),
+  );
+  await env.DB.batch(statements);
+  return json({ import: await env.DB.prepare(`SELECT ${IMPORT_COLUMNS} FROM drive_imports WHERE id = ?`).bind(id).first() }, 201);
+}
+
+async function resumeDriveImport(env, user, id) {
+  await env.DB.prepare("UPDATE drive_imports SET state = 'running' WHERE id = ? AND owner_id = ? AND state = 'full'").bind(id, user.id).run();
+  return json({ ok: true });
+}
+
+// Stops an import: what it copied stays.
+async function deleteDriveImport(env, user, id) {
+  await env.DB.prepare("DELETE FROM drive_imports WHERE id = ? AND owner_id = ?").bind(id, user.id).run();
+  return json({ ok: true });
+}
+
+async function driveStep(request, env, user, id) {
+  const job = await env.DB.prepare("SELECT * FROM drive_imports WHERE id = ?").bind(id).first();
+  const token = request.headers.get("x-import-token") || "";
+  if (!job || !(job.owner_id === user?.id || sameText(token, job.token))) fail(404, "No existe");
+  const reply = async (more = {}) =>
+    json({ import: await env.DB.prepare(`SELECT ${IMPORT_COLUMNS} FROM drive_imports WHERE id = ?`).bind(id).first(), ...more });
+  if (job.state !== "running") return reply();
+  const t = now();
+  const claimed = await env.DB.prepare(
+    `UPDATE drive_import_items SET lease = ?1 WHERE import_id = ?2 AND idx =
+       (SELECT idx FROM drive_import_items WHERE import_id = ?2 AND status = 0 AND lease < ?3 ORDER BY lease, idx LIMIT 1)
+     RETURNING *`,
+  )
+    .bind(t + DRIVE_LEASE, id, t)
+    .all();
+  const item = claimed.results[0];
+  // All taken by other steps, or waiting to be tried again.
+  if (!item) return reply({ wait: true });
+  const mine = [id, item.idx];
+  if (claimed.meta?.size_after > STORE_LIMIT) {
+    await env.DB.batch([
+      env.DB.prepare("UPDATE drive_imports SET state = 'full' WHERE id = ?").bind(id),
+      env.DB.prepare("UPDATE drive_import_items SET lease = 0 WHERE import_id = ? AND idx = ?").bind(...mine),
+    ]);
+    return reply();
+  }
+  // Counts the item once, whoever ends it, and the import with its last one.
+  const end = (status) => [
+    env.DB.prepare(
+      `UPDATE drive_imports SET ${status === 1 ? "done = done + 1" : "skipped = skipped + 1"},
+         state = CASE WHEN done + skipped + 1 >= total THEN 'done' ELSE state END
+       WHERE id = ?1 AND EXISTS (SELECT 1 FROM drive_import_items WHERE import_id = ?1 AND idx = ?2 AND status = 0)`,
+    ).bind(...mine),
+    env.DB.prepare("UPDATE drive_import_items SET status = ? WHERE import_id = ? AND idx = ?").bind(status, ...mine),
+  ];
+  // Later, further apart each time; then without it.
+  const again = async () => {
+    if (item.tries + 1 >= DRIVE_TRIES) await env.DB.batch(end(2));
+    else
+      await env.DB.prepare("UPDATE drive_import_items SET tries = tries + 1, lease = ? WHERE import_id = ? AND idx = ?")
+        .bind(now() + 5000 * 2 ** item.tries, ...mine)
+        .run();
+    return reply({ wait: true });
+  };
+
+  const url = driveUrl("https://drive.usercontent.google.com/download", request, item.drive_id);
+  if (item.resource_key) url.searchParams.set("resourcekey", item.resource_key);
+  url.searchParams.set("export", "download");
+  url.searchParams.set("confirm", "t");
+  const from = item.part * CHUNK;
+  let res;
+  let bytes;
+  try {
+    res = await fetch(url, { headers: { range: `bytes=${from}-${from + CHUNK - 1}` } });
+    const isFile = res.headers.get("content-disposition");
+    if (res.status === 206 && isFile) bytes = new Uint8Array(await res.arrayBuffer());
+    else {
+      await res.body?.cancel();
+      if (res.status === 429 || res.status >= 500) return again();
+      // Private, gone, blocked for today, or empty (no range of it exists).
+      await env.DB.batch(end(2));
+      return reply();
+    }
+  } catch {
+    return again();
+  }
+  const size = Number(/\/(\d+)$/.exec(res.headers.get("content-range") || "")?.[1]);
+  if (!size || size > MAX_BLOB) {
+    await env.DB.batch(end(2));
+    return reply();
+  }
+  if (bytes.length !== Math.min(CHUNK, size - from)) return again();
+  // A file of one part is named by its SHA-256 as ever. Hashing a bigger one whole takes more than a step has: its name
+  // is the hash of which Drive file it is, in which version.
+  const parts = Math.ceil(size / CHUNK);
+  const named = parts === 1 ? bytes : new TextEncoder().encode(`drive:${item.drive_id}:${size}:${res.headers.get("last-modified")}`);
+  const hash = bytesToHex(new Uint8Array(await crypto.subtle.digest("SHA-256", named)));
+  const have = await env.DB.prepare("SELECT ready FROM blobs WHERE hash = ?").bind(hash).first();
+  const last = have?.ready || item.part === parts - 1;
+  const statements = [];
+  if (!have?.ready)
+    statements.push(
+      env.DB.prepare("INSERT OR IGNORE INTO blobs (hash, size, created, ready) VALUES (?, ?, ?, 0)").bind(hash, size, t),
+      env.DB.prepare("INSERT OR REPLACE INTO blob_chunks (hash, idx, data) VALUES (?, ?, ?)").bind(hash, item.part, bytes),
+    );
+  if (!last)
+    statements.push(env.DB.prepare("UPDATE drive_import_items SET part = ?, tries = 0, lease = 0 WHERE import_id = ? AND idx = ? AND status = 0").bind(item.part + 1, ...mine));
+  else {
+    if (!have?.ready) {
+      // Every part must be of this version: a file changed on Drive half way starts again.
+      const others = await env.DB.prepare("SELECT count(*) n FROM blob_chunks WHERE hash = ? AND idx < ?").bind(hash, parts - 1).first();
+      if (others.n !== parts - 1) {
+        await env.DB.prepare("UPDATE drive_import_items SET part = 0 WHERE import_id = ? AND idx = ?").bind(...mine).run();
+        return again();
+      }
+      statements.push(env.DB.prepare("UPDATE blobs SET size = ?, ready = 1 WHERE hash = ?").bind(size, hash));
+    }
+    statements.push(
+      // Not twice, and not into a folder deleted meanwhile.
+      env.DB.prepare(
+        `INSERT INTO sounds (id, owner_id, folder_id, name, hash, size, created, updated)
+         SELECT ?1, owner_id, id, ?2, ?3, ?4, ?5, ?5 FROM sound_folders WHERE id = ?6
+           AND EXISTS (SELECT 1 FROM drive_import_items WHERE import_id = ?7 AND idx = ?8 AND status = 0)`,
+      ).bind(newId(), item.name, hash, size, t, item.folder_id, ...mine),
+      ...end(1),
+    );
+  }
+  await env.DB.batch(statements);
+  return reply();
 }
 
 // ---- Sound files (blobs) ----

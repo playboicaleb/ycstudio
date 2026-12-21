@@ -103,3 +103,32 @@ CREATE TABLE IF NOT EXISTS sounds (
   updated INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS sounds_owner ON sounds(owner_id, folder_id);
+
+-- Imports of a Google Drive folder's sounds, which the server copies itself, a part of a file at a time
+-- (functions/api, "Google Drive"). `token` lets the background Worker (cloud/import-cron) go on with one.
+CREATE TABLE IF NOT EXISTS drive_imports (
+  id TEXT PRIMARY KEY,
+  owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  token TEXT NOT NULL,
+  name TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'running', -- running, full (no room left), done
+  total INTEGER NOT NULL,
+  done INTEGER NOT NULL DEFAULT 0,
+  skipped INTEGER NOT NULL DEFAULT 0,
+  created INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS drive_imports_owner ON drive_imports(owner_id);
+CREATE TABLE IF NOT EXISTS drive_import_items (
+  import_id TEXT NOT NULL REFERENCES drive_imports(id) ON DELETE CASCADE,
+  idx INTEGER NOT NULL,
+  drive_id TEXT NOT NULL,
+  resource_key TEXT,
+  folder_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  status INTEGER NOT NULL DEFAULT 0, -- 0 to do, 1 done, 2 skipped
+  part INTEGER NOT NULL DEFAULT 0, -- the next part to copy
+  tries INTEGER NOT NULL DEFAULT 0,
+  lease INTEGER NOT NULL DEFAULT 0, -- not to be taken before this time
+  PRIMARY KEY (import_id, idx)
+);
+CREATE INDEX IF NOT EXISTS drive_import_items_next ON drive_import_items(import_id, status, lease, idx);

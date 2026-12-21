@@ -82,6 +82,11 @@
   .dest b { color: var(--text); font-weight: 600; text-align: right; }
   .sheet .btn.wide { margin: 16px 18px 0; width: calc(100% - 36px); }
   .progress { margin: 16px 18px 0; }
+  .importing { margin: 10px 16px; padding: 12px 14px; background: var(--bg); border: 1px solid var(--line); border-radius: 14px; }
+  .importing .progress { margin: 8px 0 0; }
+  .importing .head { display: flex; gap: 10px; align-items: center; }
+  .importing .head b { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .importing button { background: none; border: 0; color: var(--dim); font: inherit; padding: 4px; }
   .progress .bar { height: 10px; border-radius: 5px; background: var(--line); overflow: hidden; }
   .progress .bar i { display: block; height: 100%; width: 0; background: var(--accent); border-radius: 5px; transition: width .25s; }
   .progress .row { display: flex; justify-content: space-between; margin-top: 8px; font-size: 14px; color: var(--dim); }
@@ -121,6 +126,7 @@
       <option value="created">Creación</option>
     </select>
   </div>
+  <div id="imports"></div>
   <ul id="list"></ul>
   <div class="empty hidden" id="empty"></div>
   <button class="fab" id="new">+ Nuevo</button>
@@ -150,6 +156,8 @@
     signup: false,
   };
   const enc = encodeURIComponent;
+  // The background Worker (cloud/import-cron) is deployed: an import goes on with the page closed.
+  const BACKGROUND_IMPORTS = false;
 
   async function api(path, init = {}) {
     const opts = { credentials: "same-origin", ...init };
@@ -256,6 +264,90 @@
     $("sort").value = state.sort;
     document.querySelectorAll(".tab").forEach((x) => x.classList.toggle("on", x.dataset.tab === state.tab));
     load();
+    loadImports();
+  }
+
+  // ---- Drive imports the server is doing: this page shows them, and hurries them while it is open ----
+  const IMPORT_HANDS = 5; // steps asked for at a time
+  const importing = new Map(); // id → its card's update
+  async function loadImports() {
+    try {
+      const { imports } = await api("drive-imports");
+      imports.forEach(showImport);
+    } catch {}
+  }
+  function showImport(job) {
+    if (importing.has(job.id)) return importing.get(job.id)(job);
+    const card = document.createElement("div");
+    card.className = "importing";
+    card.innerHTML = '<div class="head"><b></b><button type="button"></button></div><div class="progress"><div class="bar"><i></i></div><div class="row"><span></span><b></b></div></div>';
+    const button = card.querySelector("button");
+    let now = job;
+    const update = (next) => {
+      // Answers may come out of order.
+      if (next.state === now.state && next.done + next.skipped < now.done + now.skipped) return;
+      now = next;
+      const pct = Math.floor((100 * (now.done + now.skipped)) / now.total);
+      card.querySelector(".head b").textContent = now.name;
+      card.querySelector("i").style.width = `${pct}%`;
+      card.querySelector(".row b").textContent = `${pct}%`;
+      card.querySelector(".row span").textContent =
+        now.state === "full" ? "La nube está llena. Borra algo y toca Seguir." : `${now.done} de ${now.total} sonidos · ${BACKGROUND_IMPORTS ? "puedes salirte" : "si sales, sigue al volver"}`;
+      button.textContent = now.state === "full" ? "Seguir" : "Detener";
+    };
+    importing.set(job.id, update);
+    update(job);
+    $("imports").append(card);
+    let stopped = false;
+    const finish = () => {
+      stopped = true;
+      importing.delete(job.id);
+      card.remove();
+    };
+    const hand = async () => {
+      let misses = 0;
+      while (!stopped && now.state === "running") {
+        if (document.hidden) {
+          await new Promise((r) => document.addEventListener("visibilitychange", r, { once: true }));
+          continue;
+        }
+        try {
+          const { import: next, wait } = await api(`drive-imports/${enc(job.id)}/step`, { method: "POST" });
+          misses = 0;
+          if (stopped) return;
+          update(next);
+          if (wait && next.state === "running") await new Promise((r) => setTimeout(r, 4000));
+        } catch (err) {
+          if (err.message === "No existe") return finish();
+          await new Promise((r) => setTimeout(r, Math.min(60000, 2000 * 2 ** misses++)));
+        }
+      }
+      if (stopped || now.state !== "done") return;
+      finish();
+      toast(`${now.name}: ${now.done} sonidos guardados ✓${now.skipped ? ` (${now.skipped} no se pudieron bajar)` : ""}`, 6000);
+      if (state.kind === "sounds") load();
+    };
+    const go = () => {
+      for (let i = 0; i < IMPORT_HANDS; i++) hand();
+    };
+    button.addEventListener("click", async () => {
+      try {
+        if (now.state === "full") {
+          await api(`drive-imports/${enc(job.id)}`, { method: "PATCH" });
+          now = { ...now, state: "running" };
+          update(now);
+          return go();
+        }
+        confirmSheet("¿Detener la importación? Lo que ya subió se queda.", "Detener", async () => {
+          await api(`drive-imports/${enc(job.id)}`, { method: "DELETE" });
+          finish();
+          load();
+        });
+      } catch (err) {
+        toast(err.message);
+      }
+    });
+    go();
   }
 
   async function load() {
@@ -717,15 +809,15 @@
     // Drive lets two files of a folder have one name; a song or a kit does not.
     const taken = new Set();
     const entries = [];
-    const add = (path, size, read) => {
+    const add = (path, size, read, drive) => {
       const dot = path.lastIndexOf(".");
       let at = path;
       for (let n = 2; taken.has(at); n++) at = `${path.slice(0, dot)} (${n})${path.slice(dot)}`;
       taken.add(at);
-      entries.push({ path: at, size, read });
+      entries.push({ path: at, size, read, drive });
     };
     const zips = files.filter((f) => ycLib.ext(f.path) === "zip");
-    for (const f of files) if (ycLib.ext(f.path) !== "zip") add(f.path, 0, () => driveRead(f));
+    for (const f of files) if (ycLib.ext(f.path) !== "zip") add(f.path, 0, () => driveRead(f), { id: f.id, key: f.key });
     for (const [i, f] of zips.entries()) {
       status(`Abriendo .zip ${i + 1} de ${zips.length}…`);
       const dir = f.path.slice(0, -4);
@@ -855,6 +947,28 @@
       go.addEventListener("click", async () => {
         if (!pickedProjects.size && !pickedGroups.size) return toast("Marca algo para importar");
         const bg = box.parentElement;
+        // Only sounds, all of them files on Drive: the server copies them itself.
+        const picked = [...pickedGroups].flatMap((g) => groups.get(g).map((e) => ({ e, g })));
+        if (!pickedProjects.size && picked.every(({ e }) => e.drive)) {
+          go.disabled = true;
+          try {
+            const files = picked.map(({ e, g }) => ({
+              ...e.drive,
+              name: ycLib.base(e.path),
+              dir: g === "Sueltos" ? "" : e.path.slice(strip).split("/").slice(0, -1).join("/"),
+            }));
+            const { import: job } = await api("drive-imports", { json: { name: zipName, files } });
+            close();
+            toast(BACKGROUND_IMPORTS ? "Importando. Puedes salirte: sigue solo." : "Importando…", 4000);
+            showImport(job);
+            load();
+          } catch (err) {
+            toast(err.message, 5000);
+          } finally {
+            go.disabled = false;
+          }
+          return;
+        }
         go.hidden = true;
         bar.hidden = false;
         if (bg) bg.dataset.busy = "1";
