@@ -38,6 +38,8 @@ jobs:
           codesign --force --deep --sign - "$app"
           codesign --verify --deep --strict --verbose=2 "$app"
           ditto -c -k --keepParent "$app" YC-Studio-Mac.zip
+          # What the app's self-update reads (src/app/mac_update.rs): run number, SHA-256, size.
+          printf '%s\n%s\n%s\n' "$GITHUB_RUN_NUMBER" "$(shasum -a 256 YC-Studio-Mac.zip | cut -d' ' -f1)" "$(stat -f%z YC-Studio-Mac.zip)" > YC-Studio-Mac.txt
       - uses: actions/upload-artifact@v4
         with:
           name: ycstudio-mac
@@ -54,3 +56,5 @@ jobs:
           fi
           gh release edit mac-latest --notes "En el primer inicio, abre Ajustes del Sistema > Privacidad y seguridad y pulsa Abrir igualmente si macOS bloquea la aplicación."
           gh release upload mac-latest YC-Studio-Mac.zip --clobber
+          # After the zip, so an app never sees a newer run number with the older zip.
+          gh release upload mac-latest YC-Studio-Mac.txt --clobber

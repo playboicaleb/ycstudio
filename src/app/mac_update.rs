@@ -1,0 +1,213 @@
+//! YC Studio's own updates on the Mac: the app replaces itself with the newest build of the `mac-latest` release, so
+//! the owner never downloads it by hand again.
+//!
+//! The Mac workflow publishes `YC-Studio-Mac.zip` and, beside it, `YC-Studio-Mac.txt`: the build's run number, the
+//! zip's SHA-256 and its size, one per line. At start, and every few hours while open, a worker reads that file; a run
+//! newer than this build's (`GITHUB_RUN_NUMBER` at compile time) downloads the zip, checks its size and hash, and
+//! unpacks it next to nothing the user owns (a temporary folder). The swap waits for the user: a small notice offers
+//! `Reiniciar para actualizar`, and quitting installs it too. A download the app makes itself carries no quarantine,
+//! so the new build opens without macOS's warning. `~/Documents/YC Studio` is never touched. Any failure keeps the
+//! running version and tries again at the next check.
+use super::HoneydewApp;
+use eframe::egui;
+use sha2::{Digest, Sha256};
+use std::io::Read;
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::Duration;
+
+const BASE: &str = "https://github.com/playboicaleb/ycstudio/releases/download/mac-latest";
+/// Between two checks while the app stays open.
+const EVERY: f64 = 4. * 3600.;
+/// A sane bound on the download.
+const LIMIT: u64 = 512 << 20;
+
+/// This build's run number of the Mac workflow; a local build has none and never updates itself.
+fn this_run() -> Option<u64> {
+    option_env!("GITHUB_RUN_NUMBER")?.parse().ok()
+}
+
+enum State {
+    Idle,
+    Checking,
+    /// A newer build, unpacked: the `.app` inside this folder.
+    Ready(PathBuf),
+    Installing,
+}
+
+static STATE: Mutex<State> = Mutex::new(State::Idle);
+
+#[derive(Default)]
+pub(super) struct MacUpdate {
+    next_check: f64,
+}
+
+/// The bundle this process runs from: `…/YC Studio.app` from `…/YC Studio.app/Contents/MacOS/<exe>`.
+fn running_bundle() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
+    let bundle = exe.parent()?.parent()?.parent()?.to_path_buf();
+    (bundle.extension()? == "app").then_some(bundle)
+}
+
+fn get(client: &reqwest::blocking::Client, url: &str, limit: u64) -> Result<Vec<u8>, String> {
+    let response = client.get(url).send().map_err(|e| e.to_string())?;
+    if !response.status().is_success() {
+        return Err(format!("{} {url}", response.status()));
+    }
+    let mut data = Vec::new();
+    response
+        .take(limit + 1)
+        .read_to_end(&mut data)
+        .map_err(|e| e.to_string())?;
+    if data.len() as u64 > limit {
+        return Err("too large".into());
+    }
+    Ok(data)
+}
+
+/// Downloads and unpacks a newer build, if there is one: the folder holding its `.app`.
+fn fetch(own: u64) -> Result<Option<PathBuf>, String> {
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(600))
+        .user_agent("YC-Studio-updater")
+        .build()
+        .map_err(|e| e.to_string())?;
+    let info = String::from_utf8(get(&client, &format!("{BASE}/YC-Studio-Mac.txt"), 4096)?)
+        .map_err(|e| e.to_string())?;
+    let mut lines = info.lines().map(str::trim);
+    let run: u64 = lines
+        .next()
+        .and_then(|l| l.parse().ok())
+        .ok_or("bad info")?;
+    let hash = lines
+        .next()
+        .filter(|h| h.len() == 64)
+        .ok_or("bad hash")?
+        .to_lowercase();
+    let size: u64 = lines
+        .next()
+        .and_then(|l| l.parse().ok())
+        .ok_or("bad size")?;
+    if run <= own {
+        return Ok(None);
+    }
+    let zip = get(&client, &format!("{BASE}/YC-Studio-Mac.zip"), LIMIT)?;
+    if zip.len() as u64 != size || format!("{:x}", Sha256::digest(&zip)) != hash {
+        return Err("the download does not match its hash".into());
+    }
+    let dir = std::env::temp_dir().join(format!("yc-studio-update-{run}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let archive = dir.join("YC-Studio-Mac.zip");
+    std::fs::write(&archive, zip).map_err(|e| e.to_string())?;
+    let unpacked = dir.join("app");
+    let status = std::process::Command::new("/usr/bin/ditto")
+        .args(["-x", "-k"])
+        .arg(&archive)
+        .arg(&unpacked)
+        .status()
+        .map_err(|e| e.to_string())?;
+    let _ = std::fs::remove_file(&archive);
+    if !status.success() || !unpacked.join("YC Studio.app/Contents/MacOS").is_dir() {
+        return Err("the download did not unpack".into());
+    }
+    Ok(Some(unpacked))
+}
+
+fn check(ctx: &egui::Context) {
+    let Some(own) = this_run() else { return };
+    {
+        let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        if !matches!(*state, State::Idle) {
+            return;
+        }
+        *state = State::Checking;
+    }
+    let ctx = ctx.clone();
+    std::thread::spawn(move || {
+        let result = fetch(own);
+        let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        *state = match result {
+            Ok(Some(dir)) => State::Ready(dir),
+            Ok(None) => State::Idle,
+            Err(err) => {
+                eprintln!("update: {err}");
+                State::Idle
+            }
+        };
+        ctx.request_repaint();
+    });
+}
+
+/// Swaps the running bundle for the unpacked one once this process has quit, and opens it again if `relaunch`. A
+/// detached shell does it: it waits for this process to end, moves the old bundle aside, moves the new one in, and
+/// puts the old one back if that fails.
+fn install(relaunch: bool) -> bool {
+    let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    let State::Ready(dir) = &*state else {
+        return false;
+    };
+    let (Some(bundle), new) = (running_bundle(), dir.join("YC Studio.app")) else {
+        return false;
+    };
+    let script = r#"
+        while kill -0 "$1" 2>/dev/null; do sleep 0.2; done
+        old="$2.old-$$"
+        mv "$2" "$old" || exit 1
+        if mv "$3" "$2"; then rm -rf "$old" "$4"; else mv "$old" "$2"; fi
+        [ "$5" = 1 ] && open "$2"
+    "#;
+    let started = std::process::Command::new("/bin/sh")
+        .args(["-c", script, "yc-update"])
+        .arg(std::process::id().to_string())
+        .arg(&bundle)
+        .arg(&new)
+        .arg(dir)
+        .arg(if relaunch { "1" } else { "0" })
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .is_ok();
+    if started {
+        *state = State::Installing;
+    }
+    started
+}
+
+/// At quit: a downloaded update goes in, without opening the app again.
+pub(super) fn at_exit() {
+    install(false);
+}
+
+fn is_ready() -> bool {
+    matches!(
+        *STATE.lock().unwrap_or_else(|e| e.into_inner()),
+        State::Ready(_)
+    )
+}
+
+impl HoneydewApp {
+    /// Each frame: the periodic check, and the notice once an update is ready.
+    pub(super) fn mac_update_ui(&mut self, ctx: &egui::Context) {
+        let now = ctx.input(|i| i.time);
+        if now >= self.mac_update.next_check {
+            self.mac_update.next_check = now + EVERY;
+            check(ctx);
+        }
+        if !is_ready() {
+            return;
+        }
+        egui::Area::new("mac update notice".into())
+            .anchor(egui::Align2::RIGHT_BOTTOM, [-12., -12.])
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.label("Hay una versión nueva de YC Studio.");
+                    if ui.button("Reiniciar para actualizar").clicked() && install(true) {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                });
+            });
+    }
+}
