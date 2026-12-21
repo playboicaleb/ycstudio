@@ -25,11 +25,20 @@ jobs:
       - run: cargo build --release --locked --target aarch64-apple-darwin --bins
       - name: Package
         shell: bash
-        run: bash tools/package-desktop.sh ycstudio-mac target/aarch64-apple-darwin/release
+        run: |
+          app="YC Studio.app"
+          mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+          cp assets/macos/Info.plist "$app/Contents/"
+          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "honeydew") | .version')
+          plutil -insert CFBundleShortVersionString -string "$version" "$app/Contents/Info.plist"
+          plutil -insert CFBundleVersion -string "$GITHUB_RUN_NUMBER" "$app/Contents/Info.plist"
+          cp target/aarch64-apple-darwin/release/{honeydew-native,honeydew-import} "$app/Contents/MacOS/"
+          cp LICENSE THIRD_PARTY_NOTICES.md "$app/Contents/Resources/"
+          ditto -c -k --keepParent "$app" YC-Studio-Mac.zip
       - uses: actions/upload-artifact@v4
         with:
           name: ycstudio-mac
-          path: ycstudio-mac-no-sounds.tar.gz
+          path: YC-Studio-Mac.zip
           retention-days: 30
       - name: Publish rolling Mac download
         env:
@@ -40,4 +49,4 @@ jobs:
           if ! gh release view mac-latest >/dev/null 2>&1; then
             gh release create mac-latest --verify-tag --prerelease --title "YC Studio for Mac" --notes "Latest Apple Silicon build."
           fi
-          gh release upload mac-latest ycstudio-mac-no-sounds.tar.gz --clobber
+          gh release upload mac-latest YC-Studio-Mac.zip --clobber

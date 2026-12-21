@@ -19,6 +19,11 @@ fn main() -> eframe::Result {
         // A landscape phone shape: about 36.6 U x 16.9 U at U = 32.
         viewport: eframe::egui::ViewportBuilder::default()
             .with_inner_size([1170.0, 540.0])
+            .with_title(if cfg!(desktop) {
+                "YC Studio"
+            } else {
+                honeydew::APP_NAME
+            })
             // Wayland ignores the window icon: the compositor takes the `Icon=` of the desktop entry named after the
             // app_id (`assets/linux/honeydew.desktop`, installed by `tools/install-desktop-entry.sh`). On X11 the
             // app_id is also the WM_CLASS, which the entry's `StartupWMClass` matches.

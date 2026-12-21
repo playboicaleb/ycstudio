@@ -496,6 +496,23 @@ pub fn user_dir() -> Option<PathBuf> {
         None => old,
         // Tests never touch the user's folders.
         Some(new) if cfg!(test) => new,
+        #[cfg(desktop)]
+        Some(new) if new.symlink_metadata().is_ok() => new,
+        #[cfg(desktop)]
+        Some(new) if new.with_file_name("Honeydew").is_dir() => {
+            let previous = new.with_file_name("Honeydew");
+            match std::fs::rename(&previous, &new) {
+                Ok(()) => new,
+                Err(err) => {
+                    eprintln!(
+                        "Could not move {} to {}: {err}",
+                        previous.display(),
+                        new.display()
+                    );
+                    previous
+                }
+            }
+        }
         Some(new) => migrate_user_dir(&old, &new, |from, to| std::fs::rename(from, to)),
     });
     Some(dir.clone())
@@ -515,7 +532,7 @@ fn new_user_dir() -> Option<PathBuf> {
 fn new_user_dir() -> Option<PathBuf> {
     #[cfg(windows)]
     if let Some(documents) = known_documents() {
-        return Some(documents.join(crate::APP_NAME));
+        return Some(documents.join("YC Studio"));
     }
     // Tests never read the user's files (`user-dirs.dirs`).
     let read = |path: &Path| match cfg!(test) {
@@ -523,7 +540,7 @@ fn new_user_dir() -> Option<PathBuf> {
         false => std::fs::read_to_string(path).ok(),
     };
     let documents = documents_dir_from(|key| std::env::var_os(key), read)?;
-    Some(documents.join(crate::APP_NAME))
+    Some(documents.join("YC Studio"))
 }
 
 /// The documents folder, from the environment variables `var` reads and the file `read` reads: `Documents` in the
@@ -2357,7 +2374,14 @@ mod tests {
         assert_eq!(dir.parent(), user_dir().as_deref(), "{dir:?}");
         assert!(dir.ends_with(SONGS_FOLDER), "{dir:?}");
         let app = dir.parent().unwrap().to_string_lossy().to_lowercase();
-        assert!(app.contains("honeydew"), "{dir:?}");
+        assert!(
+            app.contains(if cfg!(desktop) {
+                "yc studio"
+            } else {
+                "honeydew"
+            }),
+            "{dir:?}"
+        );
     }
 
     /// Every file below `dir`, relative to it, sorted; a folder holding nothing as `<folder>/`.
