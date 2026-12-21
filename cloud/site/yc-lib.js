@@ -192,5 +192,120 @@ const ycLib = (() => {
     return out;
   }
 
-  return { AUDIO, PROJECTS, ext, base, stem, sha256, readZip, writeZip, uploadBlobs, getBlob, each };
+  // ---- "Desde un audio": one recorded note as an instrument ----
+
+  // The pitch of `x` at `rate` in Hz, or null without one: the normalised difference of YIN, whose first deep dip is the
+  // period.
+  function pitchOf(x, rate) {
+    const size = Math.min(4096, x.length >> 1);
+    if (size < 256) return null;
+    const most = Math.min(size, Math.floor(rate / 27));
+    const least = Math.floor(rate / 2500);
+    const d = new Float32Array(most + 1);
+    let sum = 0;
+    for (let lag = 1; lag <= most; lag++) {
+      let diff = 0;
+      for (let i = 0; i < size; i++) diff += (x[i] - x[i + lag]) ** 2;
+      sum += diff;
+      d[lag] = sum ? (diff * lag) / sum : 1;
+    }
+    for (let lag = Math.max(2, least); lag < most; lag++) {
+      if (d[lag] > 0.18) continue;
+      while (lag + 1 < most && d[lag + 1] < d[lag]) lag++;
+      const [a, b, c] = [d[lag - 1], d[lag], d[lag + 1]];
+      const bend = a - 2 * b + c;
+      return rate / (lag + (bend ? (0.5 * (a - c)) / bend : 0));
+    }
+    return null;
+  }
+
+  function wav16(channels, rate) {
+    const [n, count] = [channels[0].length, channels.length];
+    const out = new Uint8Array(44 + n * count * 2);
+    const view = new DataView(out.buffer);
+    const tag = (at, s) => [...s].forEach((c, i) => (out[at + i] = c.charCodeAt(0)));
+    tag(0, "RIFF");
+    view.setUint32(4, out.length - 8, true);
+    tag(8, "WAVEfmt ");
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, count, true);
+    view.setUint32(24, rate, true);
+    view.setUint32(28, rate * count * 2, true);
+    view.setUint16(32, count * 2, true);
+    view.setUint16(34, 16, true);
+    tag(36, "data");
+    view.setUint32(40, n * count * 2, true);
+    for (let i = 0, at = 44; i < n; i++) for (const c of channels) {
+      view.setInt16(at, Math.round(Math.max(-1, Math.min(1, c[i])) * 32767), true);
+      at += 2;
+    }
+    return out;
+  }
+
+  // An instrument named `name` of the note in `channels` (one or two Float32Arrays at `rate`): { files, note }, its SFZ
+  // and its sample. A note that holds is looped, so a longer one goes on. Throws when it hears no note.
+  const NOTES = ["Do", "Do#", "Re", "Re#", "Mi", "Fa", "Fa#", "Sol", "Sol#", "La", "La#", "Si"];
+  function noteInstrument(name, channels, rate) {
+    const peak = channels.reduce((m, c) => c.reduce((n, x) => Math.max(n, Math.abs(x)), m), 0);
+    if (peak < 0.001) throw new Error("Ese audio está en silencio");
+    const loud = (i) => channels.some((c) => Math.abs(c[i]) > peak * 0.02);
+    let from = 0;
+    while (!loud(from)) from++;
+    let to = channels[0].length;
+    while (!loud(to - 1)) to--;
+    from = Math.max(0, from - Math.round(rate * 0.002));
+    to = Math.min(to, from + rate * 12);
+    const cut = channels.map((c) => Float32Array.from(c.subarray(from, to), (x) => (x / peak) * 0.9));
+    const n = cut[0].length;
+    const mono = cut[0].map((x, i) => (cut.length > 1 ? (x + cut[1][i]) / 2 : x));
+    // Heard at several places past the attack; the middle one, so a slide or a breath does not decide.
+    const heard = [];
+    for (let at = 0.08; at < 0.7; at += 0.06) {
+      const hz = pitchOf(mono.subarray(Math.floor(n * at), Math.floor(n * at) + 8192), rate);
+      if (hz) heard.push(hz);
+    }
+    if (heard.length < 2) throw new Error("No se oye una nota clara. Usa un audio con una sola nota, sin batería ni acordes.");
+    const hz = heard.sort((a, b) => a - b)[heard.length >> 1];
+    const midi = 69 + 12 * Math.log2(hz / 440);
+    const key = Math.round(midi);
+    const rms = (a, b) => Math.sqrt(mono.subarray(a, b).reduce((s, x) => s + x * x, 0) / (b - a));
+    let loop = "";
+    const [a, b] = [Math.floor(n * 0.4), Math.floor(n * 0.85)];
+    const [start, end] = [rms(a, a + ((b - a) >> 2)), rms(b - ((b - a) >> 2), b)];
+    if (n > rate * 0.8 && end > start * 0.5 && end < start * 2) {
+      const period = rate / hz;
+      const fade = Math.min(Math.round(rate * 0.12), a);
+      // Where the sound a loop back is most like the end's: whole periods, near the longest.
+      let best = { score: -1, length: 0 };
+      const span = Math.min(2048, fade);
+      for (let k = Math.floor((b - a) / period); k > 0 && k * period > (b - a) / 3; k--) {
+        const length = Math.round(k * period);
+        let [ab, aa, bb] = [0, 0, 0];
+        for (let i = 0; i < span; i++) {
+          const [x, y] = [mono[b - span + i], mono[b - length - span + i]];
+          ab += x * y;
+          aa += x * x;
+          bb += y * y;
+        }
+        const score = ab / Math.sqrt(aa * bb || 1);
+        if (score > best.score) best = { score, length };
+      }
+      if (best.length) {
+        for (const c of cut) for (let i = 0; i < fade; i++) {
+          const t = i / fade;
+          c[b - fade + i] = c[b - fade + i] * (1 - t) + c[b - best.length - fade + i] * t;
+        }
+        loop = ` loop_mode=loop_continuous loop_start=${b - best.length} loop_end=${b - 1}`;
+      }
+    }
+    const sample = `${name}/nota.wav`;
+    const sfz = `<region> sample=${sample} pitch_keycenter=${key} tune=${-Math.round((midi - key) * 100)}${loop} ampeg_release=0.3\n`;
+    return {
+      note: `${NOTES[key % 12]}${Math.floor(key / 12) - 1}`,
+      files: [{ path: `${name}.sfz`, bytes: new TextEncoder().encode(sfz) }, { path: sample, bytes: wav16(cut, rate) }],
+    };
+  }
+
+  return { noteInstrument, AUDIO, PROJECTS, ext, base, stem, sha256, readZip, writeZip, uploadBlobs, getBlob, each };
 })();

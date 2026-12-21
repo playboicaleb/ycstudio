@@ -64,6 +64,11 @@
     padding: 10px 16px; border-radius: 10px; font-size: 14px; z-index: 30; }
   .play { width: 34px; height: 34px; border-radius: 50%; background: #2b303a; border: 0; color: var(--text); font-size: 12px; flex: none; }
   .play.on { background: var(--accent); }
+  .ring { width: 42px; height: 42px; border-radius: 50%; flex: none; display: grid; place-items: center;
+    background: conic-gradient(var(--c) calc(var(--p) * 1%), var(--line) 0); }
+  .ring span { width: 34px; height: 34px; border-radius: 50%; background: var(--bg); display: grid; place-items: center; font-size: 11px; font-weight: 700; }
+  .pick { max-height: 46vh; overflow-y: auto; }
+  .tabs { overflow-x: auto; scrollbar-width: none; }
   .cover.kit { font-size: 26px; }
   .section { color: var(--dim); font-size: 12px; letter-spacing: .06em; text-transform: uppercase; padding: 14px 16px 4px; }
   .sheet { max-height: 88vh; overflow-y: auto; }
@@ -119,6 +124,7 @@
   <nav class="tabs">
     <button class="tab on" data-tab="mine">Proyectos</button>
     <button class="tab" data-tab="sounds">Sonidos</button>
+    <button class="tab" data-tab="plugins">Plugins</button>
     <button class="tab" data-tab="shared">Compartido</button>
   </nav>
   <div class="toolbar">
@@ -137,6 +143,7 @@
 <input type="file" id="file" class="hidden" accept=".flm,.flp,.mid,.midi,.zip" />
 <!-- No accept filter: iPhone greys out audio types it does not know. -->
 <input type="file" id="beat-file" class="hidden" />
+<input type="file" id="note-file" class="hidden" accept="audio/*,.wav,.flac,.mp3,.ogg,.m4a,.aif,.aiff" />
 <input type="file" id="sound-files" class="hidden" multiple accept="audio/*,.wav,.flac,.mp3,.ogg,.m4a,.aif,.aiff,.zip" />
 
 <script>
@@ -152,13 +159,14 @@
   const state = {
     user: null,
     tab: params.get("tab") || "mine",
-    kind: params.get("kind") || (params.get("tab") === "sounds" ? "sounds" : "songs"),
+    kind: params.get("kind") || ({ sounds: "sounds", plugins: "plugins" }[params.get("tab")] ?? "songs"),
     folder: params.get("folder") || null,
     data: null,
     sort: localStorage.ycSort || "updated",
     signup: false,
   };
   const enc = encodeURIComponent;
+  const kindOf = (tab) => ({ sounds: "sounds", plugins: "plugins" })[tab] ?? "songs";
   // The background Worker (cloud/import-cron) is deployed: an import goes on with the page closed.
   const BACKGROUND_IMPORTS = true;
 
@@ -192,6 +200,7 @@
   if (appleTouch) {
     $("file").removeAttribute("accept");
     $("sound-files").removeAttribute("accept");
+    $("note-file").removeAttribute("accept");
   }
 
   // ---- Preview player: one sound at a time ----
@@ -359,6 +368,9 @@
       if (atSharedRoot) {
         const [songs, sounds] = await Promise.all([api("library?folder=shared"), api("sounds?folder=shared")]);
         state.data = { shared: true, access: "read", path: [], folders: songs.folders, songs: songs.songs, soundFolders: sounds.folders, sounds: sounds.sounds };
+      } else if (state.kind === "plugins") {
+        const d = await api("plugins");
+        state.data = { ...d, access: "own", path: [], folders: [], songs: [], soundFolders: [], sounds: [] };
       } else if (state.kind === "sounds") {
         const d = await api(`sounds${state.folder ? `?folder=${enc(state.folder)}` : ""}`);
         state.data = { ...d, folders: [], songs: [], soundFolders: d.folders };
@@ -400,7 +412,7 @@
       b.addEventListener("click", () => openFolder(folder, state.kind));
       crumbs.append(b);
     };
-    crumb({ mine: "Todo", sounds: "Mis sonidos", shared: "Compartido" }[state.tab], null);
+    crumb({ mine: "Todo", sounds: "Mis sonidos", plugins: "Mis plugins", shared: "Compartido" }[state.tab], null);
     for (const f of data.path) {
       crumbs.append(document.createTextNode("›"));
       crumb(f.name, f.id);
@@ -426,14 +438,18 @@
     if (data.shared && hasSongs && hasSounds) section("Sonidos");
     for (const f of [...data.soundFolders].sort(by)) list.append(soundFolderRow(f));
     for (const s of [...data.sounds].sort(by)) list.append(soundRow(s));
-    const empty = !hasSongs && !hasSounds;
+    if (state.kind === "plugins") pluginRows(data, by, list, section);
+    const empty = !hasSongs && !hasSounds && !list.children.length;
     $("empty").classList.toggle("hidden", !empty);
     $("empty").textContent =
       state.tab === "shared" && !state.folder
         ? "Nadie te ha compartido nada todavía."
+        : state.kind === "plugins"
+          ? "Aquí salen los plugins que grabes en la Mac. Toca Imitar plugin para pedir uno o hacerlo desde un audio."
         : state.kind === "sounds"
           ? "Sin sonidos. Toca + Nuevo para subir drums, 808s o un .zip con un kit."
           : "Vacío. Toca + Nuevo para crear una canción o una carpeta.";
+    $("new").textContent = state.kind === "plugins" ? "🎛 Imitar plugin" : "+ Nuevo";
     $("new").classList.toggle("hidden", state.tab === "shared" && (!state.folder || data.access === "read"));
   }
 
@@ -498,10 +514,229 @@
     return li;
   }
 
+  // ---- Plugins: instruments recorded on the computer or made from a note ----
+  function pluginRows(data, by, list, section) {
+    const asked = data.requests.filter((r) => r.received);
+    if (asked.length) section("Te piden");
+    for (const r of asked) list.append(requestRow(r, `@${r.username} pide ${r.plugin}`, r.note || "Sin nota"));
+    const ring = (percent) => {
+      const el = document.createElement("div");
+      el.className = "ring";
+      el.style.setProperty("--p", percent);
+      el.style.setProperty("--c", percent >= 95 ? "#30d158" : "var(--accent)");
+      el.innerHTML = "<span></span>";
+      el.firstChild.textContent = `${percent}%`;
+      return el;
+    };
+    const mine = data.requests.filter((r) => !r.received);
+    if (data.plugins.length && (asked.length || mine.length)) section("Instrumentos");
+    for (const p of [...data.plugins].sort(by)) {
+      const cover = document.createElement("div");
+      cover.className = "cover kit";
+      cover.style.background = COLORS[(p.color || 0) % COLORS.length];
+      cover.textContent = "🎹";
+      const open = () => pluginSheet(p);
+      list.append(row(cover, p.name, `${lock(p)} ${ownerOf(p)}${p.source}`, open, open, p.percent == null ? null : ring(p.percent)));
+    }
+    if (mine.length) section("Tus pedidos");
+    const says = { open: "Esperando a", done: "Listo, te lo pasó", no: "No pudo:" };
+    for (const r of mine) list.append(requestRow(r, r.plugin, `${says[r.state]} @${r.username}${r.note ? ` · ${r.note}` : ""}`));
+  }
+
+  function requestRow(r, title, sub) {
+    const cover = document.createElement("div");
+    cover.className = "cover folder";
+    cover.textContent = r.state === "done" ? "✅" : "🙏";
+    const open = () =>
+      sheet(title, (box, close) => {
+        const p = document.createElement("p");
+        p.className = "note pad";
+        p.textContent = r.received ? `${r.note ? `“${r.note}”. ` : ""}Ábrelo en la Mac, en Plugins, para grabarlo y pasárselo.` : sub;
+        box.append(p);
+        item(box, r.received ? "Decir que no" : "Quitar pedido", async () => {
+          close();
+          await api(`plugins/requests/${enc(r.id)}`, { method: "DELETE" }).catch((err) => toast(err.message));
+          load();
+        }, true);
+        item(box, "Cerrar", close);
+      });
+    return row(cover, title, sub, open, open);
+  }
+
+  function pluginSheet(p) {
+    const mine = p.owner_id === state.user.id;
+    sheet(p.name, (box, close) => {
+      const note = document.createElement("p");
+      note.className = "note pad";
+      note.textContent = `${p.source}${p.percent == null ? "" : ` · Se parece ${p.percent}% al original`}`;
+      box.append(note);
+      item(box, "🎵  Usar en una canción nueva", async () => {
+        close();
+        try {
+          const { song } = await api("songs", { json: { name: p.name, folder: null } });
+          location.href = `studio.html?song=${enc(song.id)}&plugin=${enc(p.id)}`;
+        } catch (err) {
+          toast(err.message);
+        }
+      });
+      if (mine) {
+        const folder = { id: p.id, name: p.name };
+        item(box, "Compartir", () => { close(); shareSheet("sound_folder", folder); });
+        item(box, "Renombrar", () => {
+          close();
+          ask("Renombrar", p.name, async (name) => {
+            await api(`sound-folders/${enc(p.id)}`, { method: "PATCH", json: { name } });
+            load();
+          });
+        });
+        item(box, "Borrar", () => {
+          close();
+          confirmSheet(`¿Borrar "${p.name}"? Las canciones que ya lo usan no cambian.`, "Borrar plugin", async () => {
+            await api(`sound-folders/${enc(p.id)}`, { method: "DELETE" });
+            load();
+          });
+        }, true);
+      }
+      item(box, "Cancelar", close);
+    });
+  }
+
+  function imitateSheet() {
+    const { pcs, viewers } = state.data;
+    sheet("Imitar plugin", (box, close) => {
+      for (const pc of pcs) item(box, `💻  De la PC de @${pc.username}`, () => { close(); pcSheet(pc); });
+      item(box, "🎤  Desde un audio", () => { close(); $("note-file").click(); });
+      const note = document.createElement("p");
+      note.className = "note pad";
+      note.textContent =
+        "«Desde un audio» toma una sola nota y la vuelve un instrumento. Para grabar un plugin tuyo completo, abre YC Studio en la Mac y entra a Plugins.";
+      box.append(note);
+      item(box, "👥  Quién ve los plugins de mi PC", () => { close(); viewersSheet(viewers); });
+      item(box, "Cancelar", close);
+    });
+  }
+
+  async function pcSheet(pc) {
+    let plugins;
+    try {
+      ({ plugins } = await api(`plugins/pc/${enc(pc.id)}`));
+    } catch (err) {
+      return toast(err.message);
+    }
+    sheet(`Plugins de @${pc.username}`, (box, close) => {
+      const search = document.createElement("input");
+      search.className = "field";
+      search.placeholder = "Buscar";
+      const body = document.createElement("div");
+      body.className = "body";
+      body.append(search);
+      const items = document.createElement("div");
+      items.className = "pick";
+      const show = () => {
+        items.replaceChildren();
+        const q = search.value.trim().toLowerCase();
+        for (const p of plugins.filter((p) => `${p.name} ${p.vendor}`.toLowerCase().includes(q)).slice(0, 200))
+          item(items, p.vendor ? `${p.name} · ${p.vendor}` : p.name, () => { close(); wishSheet(pc, p.name); });
+        if (!items.children.length) items.textContent = "Nada con ese nombre";
+      };
+      search.addEventListener("input", show);
+      show();
+      box.append(body, items);
+      item(box, "Cancelar", close);
+    });
+  }
+
+  function wishSheet(pc, plugin) {
+    sheet(`Pedir ${plugin} a @${pc.username}`, (box, close) => {
+      const body = document.createElement("form");
+      body.className = "body";
+      const input = document.createElement("textarea");
+      input.className = "field";
+      input.rows = 3;
+      input.maxLength = 500;
+      input.placeholder = "¿Qué sonido quieres? Ej: un pad oscuro y ancho, preset Night Drive";
+      const err = document.createElement("div");
+      err.className = "err";
+      const go = document.createElement("button");
+      go.className = "btn";
+      go.textContent = "Enviar pedido";
+      body.append(input, err, go);
+      body.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        try {
+          await api("plugins/requests", { json: { to: pc.id, plugin, note: input.value } });
+          close();
+          toast("Pedido enviado ✓");
+          load();
+        } catch (er) {
+          err.textContent = er.message;
+        }
+      });
+      box.append(body);
+    });
+  }
+
+  function viewersSheet(viewers) {
+    sheet("Quién ve los plugins de tu PC", (box, close) => {
+      const note = document.createElement("p");
+      note.className = "note pad";
+      note.textContent = "Solo ven los nombres, para poder pedirte un sonido. La lista sube cuando abres Plugins en la Mac.";
+      box.append(note);
+      const rows = document.createElement("div");
+      rows.className = "body";
+      for (const v of viewers) {
+        const r = document.createElement("div");
+        r.className = "share-row";
+        r.innerHTML = '<span></span><button type="button">Quitar</button>';
+        r.firstChild.textContent = `@${v.username}`;
+        r.lastChild.addEventListener("click", async () => {
+          close();
+          await api(`plugins/viewers/${enc(v.id)}`, { method: "DELETE" }).catch((err) => toast(err.message));
+          load();
+        });
+        rows.append(r);
+      }
+      box.append(rows);
+      item(box, "Agregar a un amigo", () => {
+        close();
+        ask("Usuario de tu amigo", "", async (name) => {
+          await api("plugins/viewers", { json: { username: name.replace(/^@/, "") } });
+          toast("Ya puede ver tu lista ✓");
+          load();
+        });
+      });
+      item(box, "Cerrar", close);
+    });
+  }
+
+  $("note-file").addEventListener("change", () => {
+    const file = $("note-file").files[0];
+    $("note-file").value = "";
+    if (!file) return;
+    ask("Nombre del instrumento", ycLib.stem(file.name), async (typed) => {
+      const name = typed.replace(/[\/\\:*?"<>|\u0000-\u001f]/g, " ").replace(/^[.\s]+/, "").trim().slice(0, 80);
+      if (!name) throw new Error("Falta el nombre");
+      const ctx = new (window.OfflineAudioContext || window.webkitOfflineAudioContext)(2, 1, 44100);
+      let audio;
+      try {
+        audio = await ctx.decodeAudioData(await file.arrayBuffer());
+      } catch {
+        throw new Error("No se pudo leer ese audio");
+      }
+      const channels = Array.from({ length: Math.min(2, audio.numberOfChannels) }, (_, i) => audio.getChannelData(i));
+      const { files, note } = ycLib.noteInstrument(name, channels, audio.sampleRate);
+      const hashed = await Promise.all(files.map(async (f) => ({ ...f, hash: await ycLib.sha256(f.bytes) })));
+      await ycLib.uploadBlobs(hashed);
+      await api("plugins", { json: { name, source: "Desde un audio", files: hashed.map(({ path, hash }) => ({ path, hash })) } });
+      toast(`Listo, la nota era ${note} ✓`, 4000);
+      load();
+    });
+  });
+
   function openFolder(id, kind) {
     state.folder = id;
     state.kind = kind;
-    if (!id && state.tab !== "shared") state.kind = state.tab === "sounds" ? "sounds" : "songs";
+    if (!id && state.tab !== "shared") state.kind = kindOf(state.tab);
     load();
   }
 
@@ -575,6 +810,7 @@
   }
 
   $("new").addEventListener("click", () => {
+    if (state.kind === "plugins") return imitateSheet();
     if (state.kind === "sounds") {
       return sheet("Nuevo", (box, close) => {
         item(box, "⬆️  Subir sonidos (o un .zip con un kit)", () => {
@@ -1308,7 +1544,7 @@
       document.querySelectorAll(".tab").forEach((x) => x.classList.toggle("on", x === t));
       state.tab = t.dataset.tab;
       state.folder = null;
-      state.kind = state.tab === "sounds" ? "sounds" : "songs";
+      state.kind = kindOf(state.tab);
       load();
     }),
   );
@@ -1318,7 +1554,7 @@
   });
   $("me").addEventListener("click", () =>
     sheet(`@${state.user.username}`, (box, close) => {
-      item(box, "Google Drive", () => { close(); driveSheet(); });
+      item(box, "Google Drive", () => { close(); googleSheet(); });
       item(box, "Cerrar sesión", async () => {
         await api("logout", { method: "POST" });
         location.href = "./";
@@ -1330,7 +1566,7 @@
 
   // ---- The user's own Drive as the store of their sounds ----
   const gigas = (n) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.round(n / 1e6)} MB`);
-  async function driveSheet() {
+  async function googleSheet() {
     let at;
     try {
       at = await api("google");
@@ -1411,7 +1647,7 @@
   const driveAnswer = new URLSearchParams(location.search).get("drive");
   if (driveAnswer) history.replaceState(null, "", "./");
   function driveAnswered() {
-    if (driveAnswer === "ok") driveSheet();
+    if (driveAnswer === "ok") googleSheet();
     else if (driveAnswer === "scope") toast("Faltó marcar el permiso de Drive. Inténtalo otra vez y marca la casilla.", 7000);
     else if (driveAnswer) toast("No se conectó tu Drive. Inténtalo otra vez.", 6000);
   }

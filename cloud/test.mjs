@@ -282,3 +282,28 @@ test("a plugin's files stay inside its folder", async () => {
   for (const path of ["../x.sfz", "a/b/c.sfz", "x.wav", "/x.sfz", ".sfz", "a\\b.sfz"])
     assert.equal((await ana("POST", "plugins", { name: "x", source: "x", files: [{ path, hash }] })).status, 400, path);
 });
+
+test("a note becomes an instrument in tune, looped when it holds", () => {
+  const lib = new Function(`${readFileSync(join(here, "site/yc-lib.js"), "utf8")}; return ycLib;`)();
+  const tone = (hz, seconds, level = () => 0.5) =>
+    Float32Array.from({ length: 44100 * seconds }, (_, i) => level(i / 44100) * (Math.sin((2 * Math.PI * hz * i) / 44100) + 0.4 * Math.sin((4 * Math.PI * hz * i) / 44100)));
+  for (const [hz, key, note] of [[55, 33, "La1"], [265, 60, "Do4"], [1046.5, 84, "Do6"]]) {
+    const { files, note: heard } = lib.noteInstrument("Pad", [tone(hz, 2)], 44100);
+    const sfz = new TextDecoder().decode(files[0].bytes);
+    assert.equal(heard, note);
+    const tune = Number(/tune=(-?\d+)/.exec(sfz)[1]);
+    const right = -1200 * Math.log2(hz / (440 * 2 ** ((key - 69) / 12)));
+    assert.ok(sfz.includes(`pitch_keycenter=${key} `) && Math.abs(tune - right) <= 3, `${hz}: ${sfz} ${right}`);
+    const [from, to] = [/loop_start=(\d+)/, /loop_end=(\d+)/].map((r) => Number(r.exec(sfz)[1]));
+    const pcm = new Int16Array(files[1].bytes.buffer, 44);
+    // The jump back is no bigger than the wave's own steps.
+    const steepest = Math.max(...pcm.subarray(from, from + 2000).map((x, i) => Math.abs(pcm[from + i + 1] - x)));
+    assert.ok(Math.abs(pcm[from] - pcm[to]) <= steepest * 1.6, `${hz}: click`);
+  }
+  const pluck = lib.noteInstrument("Bell", [tone(440, 2, (t) => Math.exp(-4 * t))], 44100);
+  assert.ok(!new TextDecoder().decode(pluck.files[0].bytes).includes("loop"));
+  let seed = 1;
+  const hiss = Float32Array.from({ length: 44100 }, () => ((seed = (seed * 16807) % 2147483647) / 2147483647) - 0.5);
+  assert.throws(() => lib.noteInstrument("x", [hiss], 44100), /nota clara/);
+  assert.throws(() => lib.noteInstrument("x", [new Float32Array(1000)], 44100), /silencio/);
+});

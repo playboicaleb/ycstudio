@@ -146,9 +146,19 @@
   const libraryHash = new Map(); // path → SHA-256
   async function library() {
     const res = await api("sounds/all");
-    const { sounds } = await res.json();
+    const { sounds, plugins = [] } = await res.json();
     for (const s of sounds) libraryHash.set(s.path, s.hash);
-    return [...libraryHash.keys()];
+    // Recorded plugins go in the SoundFont Player's folder, each in one of its own (src/project_files, CLOUD_PLUGINS).
+    for (const p of plugins) for (const f of p.files) libraryHash.set(`\u0001plugins/${p.folder}/${f.path}`, f.hash);
+    const list = [...libraryHash.keys()];
+    // "Usar en una canción": the editor opens a new song with it on a channel; a reload does not add it again.
+    const use = plugins.find((p) => p.id === params.get("plugin"));
+    if (use) {
+      setStatus(`Bajando ${use.folder}…`);
+      list.push(`\u0001use/\u0001plugins/${use.folder}/${use.main}`);
+      history.replaceState(null, "", songId ? `?song=${encodeURIComponent(songId)}` : location.pathname);
+    }
+    return list;
   }
   async function fetchSound(path) {
     const hash = libraryHash.get(path);
