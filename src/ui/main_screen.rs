@@ -618,10 +618,15 @@ impl MainScreen {
         let follow = (audio.filter(|_| playing))
             .map(|s| s.transport_tick.saturating_add_signed(lead) as f64 / f64::from(PPQ));
         // Reserve the two ruler cells for zoom taps; the grid below keeps its full width.
-        let button_w = ruler_area.height().min(grid.width().max(0.0) / 3.0);
+        let right = ruler_area
+            .right()
+            .min(app.regions.screen.right() - m.u(2.1));
+        let button_w = ruler_area
+            .height()
+            .min((right - grid.left()).max(0.0) / 3.0);
         let marks = ruler_area
             .with_min_x(grid.left())
-            .with_max_x(ruler_area.right() - 2.0 * button_w);
+            .with_max_x(right - 2.0 * button_w);
         let scroll = self.scroll(ui, marks, track_area, content, (follow, !app.covered), m);
         let row_h = self.row_h(m);
         let axis = self.axis(grid.left(), m);
