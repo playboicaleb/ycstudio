@@ -397,6 +397,16 @@
           load();
         });
       });
+      item(box, "Duplicar", async () => {
+        close();
+        try {
+          await api(`songs/${encodeURIComponent(s.id)}/duplicate`, { method: "POST" });
+          toast(mine ? "Duplicada ✓" : "Copia guardada en tus proyectos ✓");
+          load();
+        } catch (err) {
+          toast(err.message);
+        }
+      });
       if (mine) item(box, "Mover a carpeta", () => { close(); moveSheet("song", s); });
       if (mine) item(box, "Compartir", () => { close(); shareSheet("song", s); });
       item(box, "Descargar archivo", async () => {

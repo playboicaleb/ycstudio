@@ -45,7 +45,6 @@
       await flush();
       location.href = "./" + (currentFolder ? `?folder=${encodeURIComponent(currentFolder)}` : "");
     });
-    setStatus(songId ? "Abriendo…" : "Nueva canción");
   });
   let currentFolder = folder;
 
@@ -158,6 +157,32 @@
     if (running) e.preventDefault();
   });
 
+  // ---- Loading and errors, shown in the pill (a blank editor otherwise says nothing on a phone) ----
+  let started = false;
+  const t0 = Date.now();
+  addEventListener("error", (e) => setStatus(`Error: ${e.message || e.type}`, true));
+  addEventListener("unhandledrejection", (e) => setStatus(`Error: ${e.reason?.message || e.reason}`, true));
+  const consoleError = console.error;
+  console.error = (...args) => {
+    if (!started) setStatus(`Error: ${args.map(String).join(" ").slice(0, 140)}`, true);
+    consoleError.apply(console, args);
+  };
+  addEventListener("DOMContentLoaded", () => {
+    const tick = () => {
+      if (started) return;
+      const canvas = document.getElementById("the_canvas_id");
+      if (canvas && canvas.width !== 300 && canvas.width > 0) {
+        started = true;
+        if (/^Cargando/.test(document.getElementById("yc-status")?.textContent || "")) setStatus(songId ? "Listo" : "Nueva canción");
+        return;
+      }
+      const el = document.getElementById("yc-status");
+      if (el && !el.classList.contains("err")) setStatus(`Cargando editor… ${Math.round((Date.now() - t0) / 1000)} s`);
+      setTimeout(tick, 1000);
+    };
+    tick();
+  });
+
   // ---- Opening the song: a drop of its file on the editor, once the editor listens ----
   async function open() {
     if (!songId) return;
@@ -167,7 +192,7 @@
       currentFolder = meta.access === "own" ? meta.folder_id : currentFolder;
       document.title = `${meta.name} · YC Studio`;
       if (!meta.size) {
-        setStatus(readOnly ? "Solo lectura" : "Nueva canción");
+        if (started) setStatus(readOnly ? "Solo lectura" : "Nueva canción");
         return;
       }
       const res = await api(`songs/${encodeURIComponent(songId)}/file`);

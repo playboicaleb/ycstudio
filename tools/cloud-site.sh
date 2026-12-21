@@ -16,10 +16,10 @@ for f in "$dist"/*; do
     *) cp -r "$f" "$site/" ;;
     esac
 done
-# The editor: the cloud hook inline (deploy/_headers caches every .js for good) before the build's own scripts.
+# The editor: the cloud hook inline, right after the charset, (deploy/_headers caches every .js for good) before the build's own scripts.
 awk -v hook=cloud/site/studio-cloud.js '
     { sub(/<title>Honeydew<\/title>/, "<title>YC Studio</title>") }
-    /<head>/ && !done { print; print "    <script>"; while ((getline line < hook) > 0) print line; print "    </script>"; done = 1; next }
+    /<meta charset/ && !done { print; print "    <script>"; while ((getline line < hook) > 0) print line; print "    </script>"; done = 1; next }
     { print }' "$dist/index.html" >"$site/studio.html"
 grep -q 'ycstudioCloud' "$site/studio.html"
 gzip -9 -k -n -f "$site/studio.html"
