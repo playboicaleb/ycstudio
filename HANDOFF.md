@@ -2,10 +2,8 @@
 
 Update this file after each task (DONE + commit hash). The full task descriptions are below the list.
 
-0. TODO Two `cargo test --lib` failures from the ruler zoom buttons (they narrow the ruler/playhead area):
-   `app::tests::editor_wiring::the_playlists_playhead_shows_only_over_the_grid_and_fades_in_there` and
-   `ui::main_screen::tests::the_time_ruler_and_the_grid_start_t_after_the_column_on_a_background_ruler_row`.
-   Decide whether the layout or the test is wrong and fix it, so CI goes green.
+0. DONE Two lib tests updated for the ruler zoom buttons (the ruler and its playhead disc now end where the buttons
+   start).
 1. DONE (b76f23a) Push the ruler zoom fix.
 2. DONE (9021d4a) Ad-hoc sign the Mac app and zip it with ditto (still to confirm on the owner's Mac).
 3. DONE (2536f72) Cloud library with login as the start screen, saved

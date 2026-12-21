@@ -6575,8 +6575,10 @@ mod tests {
             Rect::from_min_max(pos2(0.0, 0.0), pos2(1170.0, TOP)),
             c.background.to_color32()
         )));
+        // It ends where the two zoom buttons start, kept 2.1 U clear of the screen's right edge.
+        let marks_right = 1170.0 - 2.1 * 32.0 - 2.0 * TOP;
         assert!(rects.contains(&(
-            Rect::from_min_max(pos2(50.0, 0.0), pos2(1170.0, TOP)),
+            Rect::from_min_max(pos2(50.0, 0.0), pos2(marks_right, TOP)),
             c.background.to_color32()
         )));
         // The lanes too: the clip's lane (the MiniSynth's, not the current track: `controlFill`) starts at the grid.
