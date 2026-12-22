@@ -11,7 +11,7 @@
 //! The view takes the whole screen over the transport bar; the keys go meanwhile (`app/panel.rs`).
 
 use eframe::egui::{
-    Align2, Color32, Id, Painter, Pos2, Rect, Sense, Ui, UiBuilder, Vec2, pos2, vec2,
+    Align2, Color32, Id, Painter, Pos2, Rect, Sense, Stroke, Ui, UiBuilder, Vec2, pos2, vec2,
 };
 use honeydew_audio::device::AudioCommand;
 
@@ -896,15 +896,21 @@ fn show_footer(state: &mut State, ui: &mut Ui, app: &mut AppCtx, rect: Rect) {
     let (m, cx) = (app.cx.m, app.cx);
     let colors = &cx.theme.colors;
     let ink = colors.text.to_color32();
-    let hit = rect.with_min_x(rect.right() - m.u(5.6));
+    let reach = if rect.width() >= m.u(10.0) { 5.6 } else { 1.6 };
+    let hit = rect.with_min_x(rect.right() - m.u(reach));
     let response = ui.interact(hit, Id::new("channel_rack_add"), Sense::click());
     let center = Pos2::new(hit.right() - m.u(0.8), hit.center().y);
     ui.painter().circle_filled(center, m.u(0.45), ink);
-    let plus = Rect::from_center_size(center, Vec2::splat(m.u(0.9)));
-    let dark = colors.background.to_color32();
-    draw_icon(ui.painter(), plus, IconId::AddSmall, dark, 0.5, m);
-    let (at, font) = (center - vec2(m.u(0.7), 0.0), m.font_id(FontSize::Pt10));
-    (ui.painter()).text(at, Align2::RIGHT_CENTER, "Agregar sonido", font, ink);
+    let stroke = Stroke::new(m.u(0.08), colors.background.to_color32());
+    let arm = m.u(0.2);
+    for reach in [vec2(arm, 0.0), vec2(0.0, arm)] {
+        (ui.painter()).line_segment([center - reach, center + reach], stroke);
+    }
+    // Beside an open instrument the library's button takes the words' place.
+    if rect.width() >= m.u(10.0) {
+        let (at, font) = (center - vec2(m.u(0.7), 0.0), m.font_id(FontSize::Pt10));
+        (ui.painter()).text(at, Align2::RIGHT_CENTER, "Agregar sonido", font, ink);
+    }
     state.add_open |= response.clicked();
     if state.add_open {
         let screen = app.regions.screen;
