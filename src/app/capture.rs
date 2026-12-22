@@ -268,6 +268,9 @@ impl HoneydewApp {
         let Some(path) = self.files.take_use_plugin() else {
             return;
         };
+        if path.as_os_str() == crate::project_files::USE_AUTOTUNE {
+            return self.use_autotune(tick);
+        }
         let preset = path.extension().is_some_and(|e| e == "flmpst");
         let added = match preset {
             true => add_voice(&mut self.song, &self.files, &path),
@@ -276,6 +279,18 @@ impl HoneydewApp {
         let Some(channel) = added else { return };
         let name = path.file_stem().unwrap_or_default().to_string_lossy();
         self.song.channels[channel].name = name.into_owned();
+        self.selected_channel = channel;
+        self.song_edited(SongEdit::Final, tick);
+    }
+
+    /// Our Autotune on a new channel, for a voice.
+    pub(super) fn use_autotune(&mut self, tick: u64) {
+        let end = self.song.channels.len();
+        let Some(channel) = self.song.insert_channel(end, ChannelKind::AudioClip) else {
+            return;
+        };
+        self.song.channels[channel].rack.add(AUTOTUNE);
+        self.song.channels[channel].name = "Voz".into();
         self.selected_channel = channel;
         self.song_edited(SongEdit::Final, tick);
     }

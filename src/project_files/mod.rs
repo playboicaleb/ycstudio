@@ -766,6 +766,10 @@ impl ProjectFiles {
     fn cloud_library(&mut self, files: Vec<String>) {
         for path in files {
             if let Some(path) = path.strip_prefix(CLOUD_USE) {
+                if path == USE_AUTOTUNE {
+                    self.use_plugin = Some(path.into());
+                    continue;
+                }
                 self.use_plugin = self.cloud_target(path);
                 continue;
             }
@@ -1863,6 +1867,9 @@ fn is_preset(path: &str) -> bool {
 const CLOUD_PLUGINS: &str = "\u{1}plugins/";
 /// Starts an entry of that list that is no file: the instrument (its SFZ's path) the editor was opened to play.
 const CLOUD_USE: &str = "\u{1}use/";
+
+/// Stands for our own Autotune in a [`CLOUD_USE`] entry: it is in the app, not a file.
+pub(crate) const USE_AUTOTUNE: &str = "\u{1}autotune";
 
 /// Why a sound of the cloud library does not read before it came ([`ProjectFiles::fetch`]).
 pub const NOT_HERE: &str = "Se está bajando. Tócalo otra vez en un momento.";

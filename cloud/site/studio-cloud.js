@@ -153,6 +153,11 @@
     const list = [...libraryHash.keys()];
     // "Usar en una canción": the editor opens a new song with it on a channel; a reload does not add it again.
     const use = plugins.find((p) => p.id === params.get("plugin"));
+    // Our own Autotune is in the editor already.
+    if (params.get("plugin") === "autotune") {
+      list.push("\u0001use/\u0001autotune");
+      history.replaceState(null, "", songId ? `?song=${encodeURIComponent(songId)}` : location.pathname);
+    }
     if (use) {
       setStatus(`Bajando ${use.folder}…`);
       list.push(`\u0001use/\u0001plugins/${use.folder}/${use.main}`);

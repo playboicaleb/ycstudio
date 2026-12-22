@@ -54,6 +54,8 @@ enum Action {
     Imitate(String, Option<Request>),
     /// "+ Instalar": a picked plugin file goes to the user's plugin folder.
     Install,
+    /// Our own Autotune on a new track of the open song.
+    Autotune,
 }
 
 /// `Imitar plugin de PC`: a plugin on a track of its own while the user looks for the sound to record.
@@ -61,6 +63,8 @@ struct Imitating {
     channel: i32,
     name: String,
     request: Option<Request>,
+    /// An effect's instance id: it is imitated on a voice, not recorded.
+    effect: Option<i32>,
 }
 
 /// What a frame's replies leave for the app to do.
@@ -402,6 +406,10 @@ impl HoneydewApp {
             Some(Action::Beat) => self.song_from_beat(ctx),
             Some(Action::Editor) => self.cloud.home = false,
             Some(Action::Save) => self.cloud_save(ctx, true),
+            Some(Action::Autotune) => {
+                self.cloud.home = false;
+                self.use_autotune(0);
+            }
             Some(Action::Install) => self.install_plugin(),
             Some(Action::Imitate(uid, request)) => self.imitate(ctx, &uid, request),
             None => {}
@@ -695,7 +703,6 @@ impl HoneydewApp {
             });
             let wanted = search.trim().to_lowercase();
             let list: Vec<_> = (plugins::available().into_iter())
-                .filter(|p| p.kind == PluginKind::Instrument)
                 .filter(|p| {
                     format!("{} {}", p.name, p.vendor)
                         .to_lowercase()
@@ -706,14 +713,24 @@ impl HoneydewApp {
                 if list.is_empty() {
                     ui.label(match plugins::scanning() {
                         true => "Buscando los plugins de esta PC…",
-                        false => "No hay instrumentos con ese nombre.",
+                        false => "No hay plugins con ese nombre.",
                     });
                 }
-                for p in list {
-                    let text = format!("{}    {} · {}", p.name, p.vendor, p.format);
-                    let size = egui::vec2(ui.available_width(), 32.);
-                    if ui.add(egui::Button::new(text).min_size(size)).clicked() {
-                        action = Some(Action::Imitate(p.uid, None));
+                let (instruments, effects): (Vec<_>, Vec<_>) =
+                    (list.into_iter()).partition(|p| p.kind == PluginKind::Instrument);
+                for (title, list) in [
+                    ("Instrumentos", instruments),
+                    ("Efectos (por ahora solo se imitan los autotunes)", effects),
+                ] {
+                    if !list.is_empty() {
+                        ui.strong(title);
+                    }
+                    for p in list {
+                        let text = format!("{}    {} · {}", p.name, p.vendor, p.format);
+                        let size = egui::vec2(ui.available_width(), 32.);
+                        if ui.add(egui::Button::new(text).min_size(size)).clicked() {
+                            action = Some(Action::Imitate(p.uid, None));
+                        }
                     }
                 }
             });
@@ -775,6 +792,12 @@ impl HoneydewApp {
                 }
                 ui.separator();
             }
+            ui.horizontal(|ui| {
+                ui.label("Autotune    De la app");
+                if ui.button("Usar en esta canción").clicked() {
+                    action = Some(Action::Autotune);
+                }
+            });
             if list.plugins.is_empty() {
                 ui.label("Aquí salen los plugins que grabes. Suenan en el celular sin el plugin.");
             }
@@ -801,7 +824,13 @@ impl HoneydewApp {
         self.cloud.home = false;
         let mut song = self.song.clone();
         let at = song.channels.len();
-        let Some(index) = song.insert_channel(at, ChannelKind::Instrument) else {
+        let effect =
+            (plugins::available().iter()).any(|p| p.uid == uid && p.kind == PluginKind::Effect);
+        let kind = match effect {
+            true => ChannelKind::AudioClip,
+            false => ChannelKind::Instrument,
+        };
+        let Some(index) = song.insert_channel(at, kind) else {
             return self.files.flash("Esta canción ya no acepta más pistas");
         };
         let channel = &mut song.channels[index];
@@ -811,7 +840,7 @@ impl HoneydewApp {
             Ok(module) => module,
             Err(why) => return self.files.flash(why),
         };
-        let title = crate::song::capture::instrument(channel)
+        let title = (channel.rack.get(module))
             .map_or("Plugin", |m| m.title())
             .to_owned();
         channel.name = title.clone();
@@ -823,6 +852,7 @@ impl HoneydewApp {
             channel: id,
             name: title,
             request,
+            effect: effect.then_some(module),
         });
         ctx.request_repaint();
     }
@@ -840,10 +870,22 @@ impl HoneydewApp {
                         if let Some(asked) = &at.request {
                             ui.label(format!("@{}: “{}”", asked.username, asked.note));
                         }
-                        ui.label("Pon el sonido que quieras en el plugin y toca Grabar.");
+                        let voice = at.effect.is_some();
+                        ui.label(match voice {
+                            true => {
+                                "Pon una voz sola en esta pista, ajusta el plugin y toca Imitar."
+                            }
+                            false => "Pon el sonido que quieras en el plugin y toca Grabar.",
+                        });
                         ui.horizontal(|ui| {
-                            ui.add(egui::TextEdit::singleline(&mut at.name).desired_width(180.));
-                            if ui.button("● Grabar").clicked() {
+                            if !voice {
+                                let name = egui::TextEdit::singleline(&mut at.name);
+                                ui.add(name.desired_width(180.));
+                            }
+                            if ui
+                                .button(if voice { "Imitar" } else { "● Grabar" })
+                                .clicked()
+                            {
                                 answer = Some(true);
                             }
                             if ui.button("Cancelar").clicked() {
@@ -863,6 +905,14 @@ impl HoneydewApp {
                 .files
                 .flash("Ya se está grabando otro. Espera a que termine.");
         }
+        let sings = |at: &Imitating| {
+            (self.song.channels.iter())
+                .any(|c| c.id == at.channel && crate::song::freeze::has_content(c))
+        };
+        let empty = |at: &Imitating| at.effect.is_some() && !sings(at);
+        if record && self.cloud.imitating.as_ref().is_some_and(empty) {
+            return self.files.flash("Pon primero una voz en esta pista");
+        }
         let Some(at) = self.cloud.imitating.take() else {
             return;
         };
@@ -870,6 +920,10 @@ impl HoneydewApp {
         let Some(index) = found else { return };
         if !record {
             return self.delete_channel(index, 0);
+        }
+        if let Some(module) = at.effect {
+            self.files.imitate = Some((at.channel, module));
+            return;
         }
         if !at.name.trim().is_empty() {
             self.song.channels[index].name = at.name.trim().into();

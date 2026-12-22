@@ -531,7 +531,15 @@
       return el;
     };
     const mine = data.requests.filter((r) => !r.received);
-    if (data.plugins.length && (asked.length || mine.length)) section("Instrumentos");
+    if (state.tab === "plugins") {
+      section("De la app");
+      const cover = document.createElement("div");
+      cover.className = "cover kit";
+      cover.style.background = COLORS[4];
+      cover.textContent = "🎤";
+      list.append(row(cover, "Autotune", "Incluido · para tu voz", autotuneSheet, autotuneSheet));
+    }
+    if (data.plugins.length) section("Tuyos y compartidos");
     for (const p of [...data.plugins].sort(by)) {
       const cover = document.createElement("div");
       cover.className = "cover kit";
@@ -565,6 +573,26 @@
     return row(cover, title, sub, open, open);
   }
 
+  // Our own Autotune, which the editor holds.
+  function autotuneSheet() {
+    sheet("Autotune", (box, close) => {
+      const note = document.createElement("p");
+      note.className = "note pad";
+      note.textContent = "En una canción que ya tienes: abre los efectos de tu voz, toca Add Module y busca Autotune, o usa un preset de voz.";
+      box.append(note);
+      item(box, "🎵  Usar en una canción nueva", () => { close(); useInSong("Autotune", "autotune"); });
+      item(box, "Cancelar", close);
+    });
+  }
+  async function useInSong(name, plugin) {
+    try {
+      const { song } = await api("songs", { json: { name, folder: null } });
+      location.href = `studio.html?song=${enc(song.id)}&plugin=${enc(plugin)}`;
+    } catch (err) {
+      toast(err.message);
+    }
+  }
+
   function pluginSheet(p) {
     const mine = p.owner_id === state.user.id;
     sheet(p.name, (box, close) => {
@@ -572,15 +600,7 @@
       note.className = "note pad";
       note.textContent = `${p.source}${p.percent == null ? "" : ` · Se parece ${p.percent}% al original`}`;
       box.append(note);
-      item(box, "🎵  Usar en una canción nueva", async () => {
-        close();
-        try {
-          const { song } = await api("songs", { json: { name: p.name, folder: null } });
-          location.href = `studio.html?song=${enc(song.id)}&plugin=${enc(p.id)}`;
-        } catch (err) {
-          toast(err.message);
-        }
-      });
+      item(box, "🎵  Usar en una canción nueva", () => { close(); useInSong(p.name, p.id); });
       if (mine) {
         const folder = { id: p.id, name: p.name };
         item(box, "Compartir", () => { close(); shareSheet("sound_folder", folder); });

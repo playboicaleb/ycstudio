@@ -33,6 +33,10 @@ Update this file after each task (DONE + commit hash). The full task description
    `crates/audio/src/autotune_fit.rs`); "+ Instalar"; requests from friends. No list of known plugins and no licence
    checks: the owner settled that.
 6e. DONE Voice presets, one tap (`src/ui/views/rack/voice_presets.rs`).
+6g. TODO, next update (Caleb: "para la siguiente update"; do NOT publish before). Written on `update-masiva`, compiles
+   and passes clippy, not tested in the GUI or the browser: our Autotune in the Plugins section (web row opens
+   `studio.html?plugin=autotune`; Mac row "Usar en esta canción") and effects in "Imitar plugin de PC" (put a voice on
+   the track, tap Imitar). Left: tests, a look on both, publish.
 6f. TODO, next update: harmonies and doubler (Quackapella's `quack-dsp`, GPL-3), a copy made of several effects (EQ,
    saturation, doubler in the search), "Buscar parecido": the recorded sound most like an audio, for a .flp whose plugin
    is missing.
