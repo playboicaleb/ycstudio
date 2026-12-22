@@ -17,8 +17,11 @@ pub mod gm_waveshapes;
 pub mod gmsynth;
 pub mod half_time;
 // YC Studio
+pub mod automap;
+pub mod automap_make;
 pub mod autotune;
 pub mod autotune_fit;
+pub mod autotune_map;
 pub mod input;
 pub mod instrument;
 pub mod lemon;

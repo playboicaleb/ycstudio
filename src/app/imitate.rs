@@ -14,7 +14,7 @@ use honeydew_audio::sample::decode_with_limit;
 
 use super::HoneydewApp;
 use super::capture::{BUSY, Captured, Recording};
-use crate::plugins::map::Mapper;
+use crate::plugins::mapping::{self, Mapped, Mapping};
 use crate::project_files::export::{Done, Export, Exporting, Job, NO_AUDIO_RATE, Split};
 use crate::render::{Remainder, RenderError};
 use crate::sample_cache::reader;
@@ -26,7 +26,7 @@ use crate::ui::save_dialog::{ExportFormat, RenderPage};
 const SILENT: &str = "Esta pista no suena. Pon una voz antes de imitar.";
 const NO_VOICE: &str = "No se oye una voz cantando en esta pista. Pon una voz sola, sin beat.";
 const FAILED_MAP: &str = "No se pudo mapear el plugin";
-const MAP_RATE: u32 = 48_000;
+const NOT_HEARD: &str = "No suena, o su voz no se oye. Ponlo como te gusta y prueba otra vez.";
 const FAILED: &str = "No se pudo imitar el plugin";
 
 /// A fit under way. The song plays on: the renders have plugin instances of their own.
@@ -45,6 +45,33 @@ enum Step {
     After(Box<Exporting>, Vec<u8>),
     /// How far the worker is, in thousandths, and what it finds.
     Search(Arc<AtomicU32>, Receiver<Option<Fit>>),
+}
+
+/// The preset a mapped plugin always has: as it stood when it was mapped.
+const GENERAL: &str = "General";
+
+/// `name` as a file or folder may be called.
+fn file_name(name: &str) -> String {
+    let name = name.replace(|c: char| FORBIDDEN.contains(c) || c.is_control(), "_");
+    match name.trim_start_matches('.').trim() {
+        "" => "Plugin".into(),
+        name => name.to_owned(),
+    }
+}
+
+/// `Mapear perillas` under way.
+pub(super) struct MappingOf {
+    /// The plugin's name.
+    pub name: String,
+    /// The module as it was asked for on, its state in it.
+    module: ModuleInstance,
+    /// The song's modules of the plugin, by their presets' names.
+    presets: Vec<(String, ModuleInstance)>,
+    /// A corrector's: the name of our Autotune's preset that copies how it stands.
+    copy: Option<String>,
+    pub mapping: Mapping,
+    /// The fiftieths last shown.
+    shown: u32,
 }
 
 impl Fitting {
@@ -72,31 +99,13 @@ impl HoneydewApp {
         let Some(name) = channel.and_then(|c| Some(c.rack.get(module)?.title().to_owned())) else {
             return;
         };
-        if (channel.and_then(|c| c.rack.get(module)))
-            .is_some_and(|m| m.type_id == PLUGIN_INSTRUMENT)
-        {
-            return self.map_knobs(source, module, &name);
-        }
         let songs =
             [false, true].map(|through| capture::up_to(&self.song, source, module, through));
         let [Some(before), Some(after)] = songs else {
             return;
         };
-        let kept = (channel.and_then(|c| c.rack.get(module))).map_or_else(
-            || preset_name(&name, "", &[]),
-            |m| {
-                let plugin = m.file.plugin.as_deref();
-                let settings: Vec<(&str, String)> = (plugin.iter())
-                    .flat_map(|p| p.params.iter().enumerate())
-                    .filter_map(|(i, param)| {
-                        let value = *m.params.get(1 + i)?;
-                        let text = crate::plugins::param_text(source, module, 1 + i, value)?;
-                        Some((param.name.as_str(), text))
-                    })
-                    .collect();
-                preset_name(&name, plugin.map_or("", |p| &p.vendor), &settings)
-            },
-        );
+        let kept = (channel.and_then(|c| c.rack.get(module)))
+            .map_or_else(String::new, |m| copy_name(source, m));
         match self.voice_job(&before) {
             Ok(job) => {
                 self.files
@@ -108,78 +117,176 @@ impl HoneydewApp {
         }
     }
 
-    /// `Mapear perillas`: the plugin's knobs, with the presets of it the song plays.
-    fn map_knobs(&mut self, source: i32, module: i32, name: &str) {
+    /// A card's `Mapear perillas`, once: the plugin as it stands is the sound its knobs are turned from.
+    pub(super) fn map_asked(&mut self) {
+        let Some((source, module)) = self.files.map_knobs.take() else {
+            return;
+        };
         let mut song = self.song.clone();
         crate::plugins::store_states(&mut song);
         let channel = song.channels.iter().find(|c| c.id == source);
-        let plugin = channel.and_then(|c| c.rack.get(module)?.file.plugin.as_deref());
-        let Some(plugin) = plugin else { return };
-        let modules =
-            (song.channels.iter()).flat_map(|c| c.rack.modules.iter().map(move |m| (c, m)));
-        let presets = modules
-            .filter_map(|(c, m)| Some((c, m.file.plugin.as_deref()?)))
-            .filter(|(_, p)| p.name == plugin.name && p.format == plugin.format)
-            .map(|(c, p)| (c.name.clone(), p.state.to_vec()))
-            .collect();
-        let mapper = crate::plugins::fresh(plugin, MAP_RATE).map(|p| Mapper::new(p, name, presets));
-        match mapper {
-            Ok(Some(mapper)) => {
-                (self.files).flash(format!("Mapeando «{name}». Deja la app abierta."));
-                self.recording = Some(Recording::Mapping(name.into(), Box::new(mapper)));
+        let Some(module) = channel.and_then(|c| c.rack.get(module)).cloned() else {
+            return;
+        };
+        let Some(plugin) = module.file.plugin.as_deref() else {
+            return;
+        };
+        let name = plugin.name.clone();
+        if self.mappings.iter().any(|of| of.name == name) {
+            self.files.flash(format!("«{name}» ya se está mapeando"));
+            return;
+        }
+        let instrument = module.type_id == PLUGIN_INSTRUMENT;
+        // Every sound the song makes with it becomes a preset, named as its track.
+        let mut presets: Vec<(String, ModuleInstance)> = Vec::new();
+        for channel in &song.channels {
+            let of = |m: &&ModuleInstance| {
+                m.type_id == module.type_id
+                    && (m.file.plugin.as_ref()).is_some_and(|p| p.uid() == plugin.uid())
+            };
+            for theirs in channel.rack.modules.iter().filter(of) {
+                let name = match channel.name.trim() {
+                    "" => "Preset",
+                    name => name,
+                };
+                let taken = |n: &str| n == GENERAL || presets.iter().any(|p| p.0 == n);
+                let name = crate::token_map::free(name, |n| taken(n));
+                presets.push((name, theirs.clone()));
+            }
+        }
+        let copy = (!instrument).then(|| copy_name(source, &module));
+        let mapping = crate::plugins::fresh(plugin, mapping::RATE)
+            .map(|p| Mapping::new(p, &name, instrument, plugin.state.to_vec()));
+        match mapping {
+            Ok(Some(mapping)) => {
+                (self.files).flash(format!("Mapeando «{name}» solo. Deja la app abierta."));
+                self.mappings.push(MappingOf {
+                    name,
+                    module,
+                    presets,
+                    copy,
+                    mapping,
+                    shown: 0,
+                });
             }
             Ok(None) => self.files.message = Some(vec![FAILED_MAP.into()]),
             Err(error) => self.files.message = Some(vec![FAILED_MAP.into(), error]),
         }
     }
 
-    /// Each frame of a map under way: a slice of it, and at the end its file, shown in the Finder.
+    /// Each frame: a slice of every map under way, and one that ended takes its place among the user's plugins.
     pub(super) fn mapping_frame(&mut self, ctx: &egui::Context) {
-        let Some(Recording::Mapping(name, mapper)) = &mut self.recording else {
+        if self.mappings.is_empty() {
             return;
-        };
+        }
         ctx.request_repaint();
-        let before = (mapper.progress() * 20.0) as u32;
-        let done = mapper.work(std::time::Duration::from_millis(40));
-        let now = (mapper.progress() * 20.0) as u32;
-        if now != before {
-            self.files.flash(format!("Mapeando «{name}»: {}%", 5 * now));
-        }
-        if !done {
-            return;
-        }
-        let Some(Recording::Mapping(name, mapper)) = self.recording.take() else {
-            return;
-        };
-        let file: String = (name.chars())
-            .map(|c| {
-                if FORBIDDEN.contains(c) || c.is_control() {
-                    '_'
-                } else {
-                    c
-                }
-            })
-            .collect();
-        let folder = self
-            .files
-            .soundfonts_dir()
-            .and_then(|d| Some(d.parent()?.join("Mapas")));
-        let path = folder.map(|folder| folder.join(format!("{file}.zip")));
-        let zip = crate::zip::write(&mapper.finish()).ok();
-        let kept = path.zip(zip).and_then(|(path, zip)| {
-            self.files.write_user_file(&path, zip).ok()?;
-            Some(path)
-        });
-        self.files.message = Some(match kept {
-            Some(path) => {
-                let _ = crate::ui::main_menu::reveal(&path);
-                vec![
-                    format!("«{name}» quedó mapeado"),
-                    "Arrastra el archivo que se abrió en Finder al chat con Claude".into(),
-                ]
+        let slice = std::time::Duration::from_millis(40) / self.mappings.len() as u32;
+        let mut ended = None;
+        let mut moved = false;
+        for (i, of) in self.mappings.iter_mut().enumerate() {
+            if let Some(mapped) = of.mapping.work(slice) {
+                ended = Some((i, mapped));
+                break;
             }
-            None => vec![FAILED_MAP.into()],
+            let now = (of.mapping.progress().1 * 50.0) as u32;
+            moved |= now != of.shown;
+            of.shown = now;
+        }
+        if moved {
+            let line = |of: &MappingOf| {
+                let (what, at) = of.mapping.progress();
+                format!("«{}» {:.0}% ({what})", of.name, 100.0 * at)
+            };
+            let lines: Vec<String> = self.mappings.iter().map(line).collect();
+            self.files.flash(format!("Mapeando {}", lines.join(" · ")));
+        }
+        let Some((i, mapped)) = ended else { return };
+        let of = self.mappings.remove(i);
+        match mapped {
+            Some(mapped) => self.mapped(of, mapped),
+            None => {
+                let title = format!("{FAILED_MAP} «{}»", of.name);
+                self.files.message = Some(vec![title, NOT_HEARD.into()]);
+            }
+        }
+    }
+
+    /// The plugin with its map, on this computer and in the user's account: as it was mapped, [`GENERAL`], and as the
+    /// song uses it, each a preset of the one plugin.
+    fn mapped(&mut self, of: MappingOf, mapped: Mapped) {
+        let percent = (100.0 * mapped.likeness).round() as u8;
+        let presets = std::iter::once((GENERAL.to_owned(), of.module)).chain(of.presets);
+        let mut names = Vec::new();
+        let mut uploads = false;
+        for (name, mut module) in presets {
+            module.file.custom_data = Some(mapped.data.clone());
+            module.file.preset_name.clone_from(&name);
+            match self.keep_preset(&of.name, &name, percent, &module) {
+                Some(sent) => uploads = sent,
+                None => {
+                    self.files.message = Some(vec![FAILED_MAP.into()]);
+                    return;
+                }
+            }
+            // Our Autotune where the corrector stands.
+            if name == GENERAL
+                && let Some(copy) = &of.copy
+                && let Some(map) = crate::plugins::maps::corrector(&module)
+            {
+                let mut ours = ModuleInstance::new(AUTOTUNE, 0);
+                let values = module.params.get(1..).unwrap_or_default();
+                ours.params = map.params(values).to_vec();
+                self.keep_preset("Skatotune", copy, percent, &ours);
+                names.push(copy.clone());
+            }
+            names.push(name);
+        }
+        self.maps_looked = f64::NEG_INFINITY;
+        let mut lines = vec![
+            format!("«{}» quedó mapeado", of.name),
+            format!(
+                "{} perillas. Se parece {percent}% en ajustes que no había medido",
+                mapped.knobs
+            ),
+            format!("Presets: {}", names.join(", ")),
+        ];
+        lines.extend(mapped.notes);
+        lines.push(match uploads {
+            true => "Se está subiendo a tu cuenta, en Plugins".into(),
+            false => "Inicia sesión en la Biblioteca para tenerlo en el celular".into(),
         });
+        self.files.message = Some(lines);
+    }
+
+    /// Keeps `module` as the preset `name` of `plugin`, lists it, and sends it to the account; whether it goes up.
+    /// `None` when it could not be written.
+    fn keep_preset(
+        &mut self,
+        plugin: &str,
+        name: &str,
+        percent: u8,
+        module: &ModuleInstance,
+    ) -> Option<bool> {
+        let [folder, name] = [plugin, name].map(file_name);
+        let file = format!("{name}.flmpst");
+        let bytes = crate::flm::write_preset(module).ok()?;
+        let dir = self.files.captured_presets()?.join(&folder).join(&name);
+        (self.files.write_user_file(&dir.join(&file), bytes.clone())).ok()?;
+        let path = format!(
+            "{}{folder}/{name}/{file}",
+            crate::project_files::CLOUD_PLUGINS
+        );
+        let title = crate::plugins::cloud::title(&folder, &name);
+        let instrument = module.type_id == PLUGIN_INSTRUMENT;
+        let kind = crate::plugins::cloud::Kind::Preset(Box::new(module.clone()));
+        crate::plugins::cloud::register(&path, &title, instrument, kind);
+        Some(self.cloud.upload_captured(Captured {
+            name,
+            source: folder,
+            percent: Some(percent),
+            files: vec![(file, bytes)],
+            request: None,
+        }))
     }
 
     fn voice_job(&mut self, song: &Song) -> Result<Box<Exporting>, RenderError> {
@@ -233,7 +340,7 @@ impl HoneydewApp {
                     self.recording = Some(Recording::Fitting(fitting));
                     return;
                 }
-                Ok(Some(found)) => return self.fitted(&fitting.name, &fitting.kept, &found),
+                Ok(Some(found)) => return self.fitted(&fitting.kept, &found),
                 Ok(None) => {
                     self.files.message = Some(vec![NO_VOICE.into()]);
                     return;
@@ -265,7 +372,7 @@ impl HoneydewApp {
     }
 
     /// Keeps what was found as a preset of our Autotune, `kept` ([`preset_name`]), and sends it to the account.
-    fn fitted(&mut self, plugin: &str, kept: &str, found: &Fit) {
+    fn fitted(&mut self, kept: &str, found: &Fit) {
         let bad = |c: char| FORBIDDEN.contains(c) || c.is_control();
         let name = kept.replace(bad, "_");
         let name = match name.trim_start_matches('.').trim() {
@@ -308,6 +415,20 @@ impl HoneydewApp {
             },
         ]);
     }
+}
+
+/// [`preset_name`] of the running plugin of `module`, on the channel with id `channel`.
+fn copy_name(channel: i32, module: &ModuleInstance) -> String {
+    let plugin = module.file.plugin.as_deref();
+    let settings: Vec<(&str, String)> = (plugin.iter())
+        .flat_map(|p| p.params.iter().enumerate())
+        .filter_map(|(i, param)| {
+            let value = *module.params.get(1 + i)?;
+            let text = crate::plugins::param_text(channel, module.instance_id, 1 + i, value)?;
+            Some((param.name.as_str(), text))
+        })
+        .collect();
+    preset_name(module.title(), plugin.map_or("", |p| &p.vendor), &settings)
 }
 
 /// The name of the preset that copies `plugin`: whose copy it is, and the settings it had, so that it is told apart

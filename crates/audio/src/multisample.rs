@@ -139,7 +139,11 @@ fn release(audio: [&[f32]; 2], hold: usize, rate: u32) -> f32 {
 }
 
 /// Where a note that holds its level loops, its end crossfaded into its start; `None` for one that dies away.
-fn find_loop(audio: &mut [Vec<f32>; 2], hold: usize, rate: u32) -> Option<(usize, usize)> {
+pub(crate) fn find_loop(
+    audio: &mut [Vec<f32>; 2],
+    hold: usize,
+    rate: u32,
+) -> Option<(usize, usize)> {
     let window = rate as usize / 25;
     // Too short a hold to tell.
     if hold < 12 * window {
@@ -307,7 +311,7 @@ pub fn only(text: &str, notes: &[(u8, u8)], from: &str) -> String {
 }
 
 /// The bands [`likeness`] hears in, and its frame.
-const BANDS: usize = 32;
+pub(crate) const BANDS: usize = 32;
 const FRAME: usize = 4096;
 /// The difference in a band, dB, at which nothing is alike.
 const UNLIKE_DB: f64 = 24.0;
@@ -315,8 +319,12 @@ const UNLIKE_DB: f64 = 24.0;
 /// How alike `a` and `b` sound, 0 to 1: the level of 32 bands from 40 Hz to 16 kHz over time, each frame's difference
 /// weighed by how loud the band is in it. Phase, and what is 60 dB under the loudest, does not count.
 pub fn likeness(a: [&[f32]; 2], b: [&[f32]; 2], rate: u32) -> f32 {
-    let (a, b) = (bands(a, rate), bands(b, rate));
-    let loudest = (a.iter().chain(&b).flatten()).fold(0.0f64, |m, &x| m.max(x));
+    bands_alike(&bands(a, rate), &bands(b, rate))
+}
+
+/// [`likeness`] of two sounds' [`bands`].
+pub(crate) fn bands_alike(a: &[[f64; BANDS]], b: &[[f64; BANDS]]) -> f32 {
+    let loudest = (a.iter().chain(b).flatten()).fold(0.0f64, |m, &x| m.max(x));
     if loudest <= 0.0 {
         return 1.0;
     }
@@ -339,7 +347,7 @@ pub fn likeness(a: [&[f32]; 2], b: [&[f32]; 2], rate: u32) -> f32 {
 }
 
 /// The power of each band, a frame each [`FRAME`] / 2.
-fn bands([left, right]: [&[f32]; 2], rate: u32) -> Vec<[f64; BANDS]> {
+pub(crate) fn bands([left, right]: [&[f32]; 2], rate: u32) -> Vec<[f64; BANDS]> {
     let n = left.len().min(right.len());
     let edge = |band: usize| 40.0 * 400f64.powf(band as f64 / BANDS as f64);
     let bin = |hz: f64| hz * FRAME as f64 / f64::from(rate);

@@ -9,7 +9,7 @@ use crate::autotune::{
     AMOUNT, AutotuneState, DEFAULTS, FLEX, FORMANT, HUMANIZE, KEEP_VIBRATO, KEY, MODE, PARAMS,
     RETUNE, SCALE, SCALES, SEMITONES, TRACKING, TRANSPOSE, VIBRATO, VOICE,
 };
-use crate::multisample::likeness;
+use crate::multisample::{BANDS, bands, bands_alike};
 
 /// How much of the voice is heard.
 const SECONDS: f64 = 12.0;
@@ -74,9 +74,9 @@ pub fn fit(
     }
     let target = Target {
         dry,
-        wet,
         heard,
         rate,
+        bands: bands(wet, rate),
     };
     let steps: [(usize, &[f32]); 10] = [
         (VOICE, &[0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0]),
@@ -137,34 +137,22 @@ fn semitones(st: f32) -> f32 {
     0.5 + st / (2.0 * SEMITONES)
 }
 
-struct Target<'a> {
-    dry: [&'a [f32]; 2],
-    wet: [&'a [f32]; 2],
-    heard: Vec<Option<f64>>,
-    rate: u32,
+pub(crate) struct Target<'a> {
+    pub dry: [&'a [f32]; 2],
+    pub heard: Vec<Option<f64>>,
+    pub rate: u32,
+    /// `wet`'s own [`bands`].
+    pub bands: Vec<[f64; BANDS]>,
 }
 
 impl Target<'_> {
-    fn likeness(&self, params: &[f32; PARAMS]) -> f32 {
-        let mut state = AutotuneState::new(params, self.rate as f32);
-        let late = state.latency();
-        let [l, r] = self.dry;
-        let mut out = [
-            Vec::with_capacity(l.len() + late),
-            Vec::with_capacity(l.len() + late),
-        ];
-        let silence = vec![0.0; late];
-        for (l, r) in [(l, r), (&silence[..], &silence[..])] {
-            for (l, r) in l.chunks(1024).zip(r.chunks(1024)) {
-                state.prepare_block(l, r);
-                for (&l, &r) in l.iter().zip(r) {
-                    let (l, r) = state.process_frame(l, r);
-                    out[0].push(l);
-                    out[1].push(r);
-                }
-            }
-        }
-        let out = [&out[0][late..], &out[1][late..]];
+    pub(crate) fn likeness(&self, params: &[f32; PARAMS]) -> f32 {
+        let out = corrected(self.dry, params, self.rate);
+        self.against([&out[0], &out[1]])
+    }
+
+    /// How alike `out` is, 0 to 1.
+    pub(crate) fn against(&self, out: [&[f32]; 2]) -> f32 {
         let played = pitches(out, f64::from(self.rate));
         let (mut off, mut count) = (0.0, 0);
         for (a, b) in played.iter().zip(&self.heard) {
@@ -177,12 +165,32 @@ impl Target<'_> {
             count += 1;
         }
         let pitch = 1.0 - off / f64::from(count.max(1));
-        let spectrum = f64::from(likeness(out, self.wet, self.rate));
+        let spectrum = f64::from(bands_alike(&bands(out, self.rate), &self.bands));
         (PITCH_SHARE * pitch + (1.0 - PITCH_SHARE) * spectrum) as f32
     }
 }
 
-fn mono([l, r]: [&[f32]; 2], frames: usize) -> Vec<f32> {
+/// The voice `dry` through our Autotune at `params`, on time.
+pub(crate) fn corrected(dry: [&[f32]; 2], params: &[f32; PARAMS], rate: u32) -> [Vec<f32>; 2] {
+    let mut state = AutotuneState::new(params, rate as f32);
+    let late = state.latency();
+    let [l, r] = dry;
+    let mut out = [(); 2].map(|()| Vec::with_capacity(l.len() + late));
+    let silence = vec![0.0; late];
+    for (l, r) in [(l, r), (&silence[..], &silence[..])] {
+        for (l, r) in l.chunks(1024).zip(r.chunks(1024)) {
+            state.prepare_block(l, r);
+            for (&l, &r) in l.iter().zip(r) {
+                let (l, r) = state.process_frame(l, r);
+                out[0].push(l);
+                out[1].push(r);
+            }
+        }
+    }
+    out.map(|side| side[late..].to_vec())
+}
+
+pub(crate) fn mono([l, r]: [&[f32]; 2], frames: usize) -> Vec<f32> {
     (l[..frames].iter().zip(&r[..frames]))
         .map(|(l, r)| 0.5 * (l + r))
         .collect()
@@ -196,7 +204,7 @@ fn levels(x: &[f32], hz: f64) -> Vec<f64> {
 }
 
 /// How many frames `wet` lags `dry`: where their levels go together the most, to a millisecond.
-fn lag(dry: &[f32], wet: &[f32], hz: f64) -> usize {
+pub(crate) fn lag(dry: &[f32], wet: &[f32], hz: f64) -> usize {
     let (dry, wet) = (levels(dry, hz), levels(wet, hz));
     let centred = |x: &[f64]| -> Vec<f64> {
         let mean = x.iter().sum::<f64>() / x.len().max(1) as f64;
@@ -231,8 +239,23 @@ fn loudest(x: &[f32], length: usize) -> usize {
         .map_or(0, |(from, _)| from.min(x.len() - length))
 }
 
+/// The sum of the squares of what `a` and `b` differ by, in lanes the compiler makes one instruction of.
+pub(crate) fn apart(a: &[f32], b: &[f32]) -> f32 {
+    let ((a, a_rest), (b, b_rest)) = (a.as_chunks::<8>(), b[..a.len()].as_chunks::<8>());
+    let mut sums = [0.0f32; 8];
+    for (a, b) in a.iter().zip(b) {
+        for i in 0..8 {
+            sums[i] += (a[i] - b[i]) * (a[i] - b[i]);
+        }
+    }
+    let rest: f32 = (a_rest.iter().zip(b_rest))
+        .map(|(a, b)| (a - b) * (a - b))
+        .sum();
+    sums.iter().sum::<f32>() + rest
+}
+
 /// The pitch each [`HOP`], in semitones (69 is A at 440 Hz), where there is one: YIN's.
-fn pitches([l, r]: [&[f32]; 2], hz: f64) -> Vec<Option<f64>> {
+pub(crate) fn pitches([l, r]: [&[f32]; 2], hz: f64) -> Vec<Option<f64>> {
     let by = (hz / PITCH_RATE).round().max(1.0) as usize;
     let rate = hz / by as f64;
     let x: Vec<f32> = (l.chunks_exact(by).zip(r.chunks_exact(by)))
@@ -253,9 +276,7 @@ fn pitches([l, r]: [&[f32]; 2], hz: f64) -> Vec<Option<f64>> {
             }
             let mut sum = 0.0;
             for lag in 1..=long + 1 {
-                let apart: f32 = (part[..window].iter().zip(&part[lag..]))
-                    .map(|(a, b)| (a - b) * (a - b))
-                    .sum();
+                let apart = apart(&part[..window], &part[lag..]);
                 sum += apart;
                 dips[lag] = apart * lag as f32 / sum.max(1e-20);
             }

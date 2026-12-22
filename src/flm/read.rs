@@ -221,8 +221,11 @@ pub fn read_rack(
 /// magic and ZONE sizes). The writer checks the same.
 pub(super) fn check_cstm(type_id: u16, payload: &[u8], path: &str) -> Result<(), FlmError> {
     let known = matches!(type_id, 1 | 2 | 16 | 24 | 25 | 26 | 33 | 39 | 45 | 52);
-    // A plugin's: the copy recorded from it; a mapped one's: its sound.
-    let recorded = matches!(type_id, plugin::PLUGIN_INSTRUMENT | MAPPED);
+    // A plugin's: the copy recorded from it, or its map; a mapped one's: its sound.
+    let recorded = matches!(
+        type_id,
+        plugin::PLUGIN_INSTRUMENT | plugin::PLUGIN_EFFECT | MAPPED
+    );
     if !known && !recorded {
         return Err(FlmError::new(path, FlmErrorKind::BadValue));
     }

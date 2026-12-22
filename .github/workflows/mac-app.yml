@@ -3,7 +3,7 @@
 name: Mac app
 on:
   push:
-    branches: [mac-build, cloud-library, perillas, perillas-2]
+    branches: [mac-build, cloud-library, perillas, perillas-2, perillas-3]
   workflow_dispatch:
 permissions:
   contents: write

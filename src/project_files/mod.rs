@@ -443,6 +443,8 @@ pub struct ProjectFiles {
     remote: BTreeMap<PathBuf, bool>,
     /// The effect a card's `Imitar autotune` asks the app to fit our Autotune to: its channel's id and its instance id.
     pub(crate) imitate: Option<(i32, i32)>,
+    /// `Mapear perillas` was asked for on this channel's module (ids).
+    pub(crate) map_knobs: Option<(i32, i32)>,
     /// The recorded instrument the cloud library's page opened the editor to play ([`CLOUD_USE`]).
     use_plugin: Option<PathBuf>,
     /// The recorded instruments the cloud library lists, by the plugin each was recorded from ([`CLOUD_SOURCE`]).
@@ -593,6 +595,7 @@ impl ProjectFiles {
             preset: None,
             preset_dialog: None,
             imitate: None,
+            map_knobs: None,
             overwrite: None,
             preset_saving: None,
             preset_card: None,
@@ -1931,7 +1934,7 @@ fn is_preset(path: &str) -> bool {
 
 /// Starts the path of a recorded instrument's file in the cloud library's list ([`FileEvent::Library`]): each instrument
 /// is a folder with its SFZ and samples. No sound's path has a control character.
-const CLOUD_PLUGINS: &str = "\u{1}plugins/";
+pub(crate) const CLOUD_PLUGINS: &str = "\u{1}plugins/";
 /// Starts an entry of that list that is no file: the instrument (its SFZ's path) the editor was opened to play.
 const CLOUD_USE: &str = "\u{1}use/";
 /// Starts another: the plugin an instrument was recorded from, then its SFZ's path ([`CLOUD_PLUGINS`]).

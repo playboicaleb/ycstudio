@@ -50,7 +50,15 @@ pub(super) fn show(
     // The status line, left; the page buttons, right. The plugin's own editor window opens with the card header's
     // pop-out button.
     let mut right = row.right();
-    let count = module.params.len().saturating_sub(1);
+    // Where the plugin does not run its map's knobs turn, if it has one.
+    let mapped = match live {
+        Some(_) => None,
+        None => plugins::maps::knobs(module),
+    };
+    let count = match &mapped {
+        Some(knobs) => knobs.len(),
+        None => module.params.len().saturating_sub(1),
+    };
     let per_page = (((content.height() - ROW * u) / (SLIDER * u)).floor() as usize).max(1);
     let pages = count.div_ceil(per_page).max(1);
     card.page = card.page.min(pages - 1);
@@ -71,6 +79,10 @@ pub(super) fn show(
     let plugin = module.file.plugin.as_deref();
     let status = match (&state, plugin) {
         (_, None) => "No plugin".to_owned(),
+        (_, Some(p)) if mapped.is_some() => match pages {
+            1 => format!("Copia de {}", p.name),
+            _ => format!("Copia de {} · {}/{pages}", p.name, card.page + 1),
+        },
         (Some(State::Missing(why)), _) => why.clone(),
         (_, Some(p)) => match &live {
             Some(info) if info.stopped.is_some() => info.stopped.clone().unwrap_or_default(),
@@ -112,19 +124,23 @@ pub(super) fn show(
         .collect();
     let first = card.page * per_page;
     for (k, index) in (first..count.min(first + per_page)).enumerate() {
-        let param = index + 1;
+        let knob = mapped.as_ref().map(|knobs| &knobs[index]);
+        let param = knob.map_or(index + 1, |k| k.param);
         let top = row.bottom() + k as f32 * SLIDER * u;
         let rect =
             Rect::from_min_size(pos2(content.left(), top), vec2(content.width(), SLIDER * u))
                 .shrink2(vec2(0.3 * u, 0.0));
-        let (name, default) = names.get(index).cloned().unwrap_or_default();
+        let (name, default) = names.get(param - 1).cloned().unwrap_or_default();
         let c = Control {
             value_text: true,
-            disabled: live.is_none(),
+            disabled: live.is_none() && knob.is_none(),
             ..Control::new(id.with(("param", param)), rect, &name, ink, default)
         };
         let (channel, instance) = (channel_id, module.instance_id);
         let display = |v: f32| {
+            if let Some(knob) = knob {
+                return knob.text(v);
+            }
             plugins::param_text(channel, instance, param, v)
                 .unwrap_or_else(|| format!("{:.0}%", v * 100.0))
         };

@@ -290,9 +290,9 @@ fn an_imitated_corrector_is_a_preset_of_our_autotune() {
         id
     });
     let lines = message(&rig);
-    assert_eq!(lines[0], "«Autotune» quedó imitado", "{lines:?}");
+    assert_eq!(lines[0], "«Copia de mi Autotune» quedó imitado", "{lines:?}");
     let files = &rig.app.files;
-    let path = files.captured_presets().unwrap().join("Autotune.flmpst");
+    let path = files.captured_presets().unwrap().join("Copia de mi Autotune.flmpst");
     let preset = files.read_user_file(&path).unwrap();
     let found = crate::flm::read_preset(&preset, Some(AUTOTUNE)).unwrap();
     assert!((found.params[TRANSPOSE] - 0.625).abs() < 0.01, "{found:?}");

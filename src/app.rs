@@ -312,6 +312,11 @@ pub struct HoneydewApp {
     freezing: Option<freeze::Freezing>,
     /// An instrument being recorded key by key, in the background.
     recording: Option<capture::Recording>,
+    /// The plugins being mapped ([`crate::plugins::mapping`]).
+    #[cfg(desktop)]
+    mappings: Vec<imitate::MappingOf>,
+    /// When the song's plugins last looked for their maps ([`crate::plugins::maps::link`]).
+    maps_looked: f64,
     /// What of the song's plugins was recorded by itself.
     #[cfg(desktop)]
     auto_capture: capture::Auto,
@@ -353,6 +358,9 @@ impl Default for HoneydewApp {
             show_icon_sheet: false,
             #[cfg(desktop)]
             cloud: Default::default(),
+            #[cfg(desktop)]
+            mappings: Vec::new(),
+            maps_looked: f64::NEG_INFINITY,
             #[cfg(desktop)]
             auto_capture: Default::default(),
             #[cfg(target_os = "macos")]
@@ -2955,9 +2963,14 @@ impl HoneydewApp {
         self.freeze_landed(ctx, tick);
         #[cfg(desktop)]
         self.imitate_asked();
+        #[cfg(desktop)]
+        self.map_asked();
+        #[cfg(desktop)]
+        self.mapping_frame(ctx);
         self.capture_frame(ctx);
         self.use_cloud_plugin(tick);
         self.use_copies(tick);
+        self.link_maps(ctx, tick);
         self.use_picked(tick);
         self.quit(ctx);
         self.flash(ctx, &metrics);

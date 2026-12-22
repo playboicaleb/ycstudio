@@ -13,6 +13,7 @@ use crate::sample_cache::SampleCache;
 use crate::song::plugin::PLUGIN_INSTRUMENT;
 use crate::song::{Channel, ModuleInstance, TimeSig};
 use honeydew_audio::ProcessContext;
+use honeydew_audio::automap;
 use honeydew_audio::dw_sampler::{DwSampler, DwZone};
 use honeydew_audio::dwp::Cstm;
 use honeydew_audio::gmsynth::{self, GmSynth};
@@ -157,7 +158,14 @@ fn recorded(
     samples: &SampleCache,
     origin: &mut DefaultHasher,
 ) -> Option<Box<dyn Instrument>> {
-    module.file.custom_data.as_ref()?;
+    let data = module.file.custom_data.as_deref()?;
+    if data.starts_with(automap::MAGIC) {
+        data.hash(origin);
+        return Some(Box::new(automap::Mapped::new(
+            sample_rate,
+            automap::Map::read(data)?,
+        )));
+    }
     let player = soundfont_player(module, sample_rate, samples, origin);
     Some(Box::new(Recorded(player)))
 }

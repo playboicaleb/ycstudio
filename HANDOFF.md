@@ -64,6 +64,17 @@ Update this file after each task (DONE + commit hash). The full task description
    sound is JSON in the module's `CSTM` (`KNOB` + `mapped::Sound`), so it travels in a `.flmpst` and in songs; never
    commit a commercial plugin's. It comes from the Plugins section (`use_cloud_plugin`), not from the add menus. Twin 2
    against the real plugin: Sine Lead 60%, Whistle 75%, Pad 69%. The laws are Twin 2's; another plugin needs its own.
+6l. IN PROGRESS, branch `perillas-3` only (pushing it builds the release `mac-perillas`), publish when the owner says
+   so: "Mapear perillas" in the card menu of any third-party plugin. The user's Mac moves each knob of the plugin,
+   records it and measures the change (`src/plugins/mapping.rs`, several plugins at once, `src/app/imitate.rs`).
+   - Instruments: `automap_make.rs` measures, `automap.rs` plays recordings through measured band gains. On settings
+     and notes never recorded: Surge XT 75%, Dexed 68% (untouched 52% and 65%).
+   - Correctors: `autotune_map.rs` finds which Skatotune knob does what each of theirs does. 91% against a made-up
+     corrector; not tried yet with Auto-Tune Pro.
+   - The map is the plugin module's own state (`YCAMAP1` / `YCTUNE1`), so the copy is the same plugin where the real
+     one is missing. The song's presets are kept under their channel's names, plus "General".
+   Left: the copy's preset list (play a key, save, delete, "General" fixed), missing .flp files found in the cloud and
+   "Locate" from the cloud, a real try on the owner's Mac (Auto-Tune Pro, Hybrid 3).
 
 ## Task details
 

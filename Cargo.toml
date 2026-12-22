@@ -203,6 +203,10 @@ opt-level = 3
 [profile.dev.package.skato_engine]
 opt-level = 3
 
+# So do the plugin maps (`automap_make`, `autotune_map`), which render and compare hundreds of recordings.
+[profile.dev.package.honeydew-audio]
+opt-level = 2
+
 [profile.dev.package.rustfft]
 opt-level = 3
 

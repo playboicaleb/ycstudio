@@ -314,6 +314,9 @@ pub fn show(
     if let Some(module) = actions.imitate {
         app.files.imitate = Some((channel_id, module));
     }
+    if let Some(module) = actions.map_knobs {
+        app.files.map_knobs = Some((channel_id, module));
+    }
     if let Some(module) = actions.builder {
         let files = Vec::new();
         return Some(Nav::Open(Overlay::InstrumentBuilder {

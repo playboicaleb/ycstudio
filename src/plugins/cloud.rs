@@ -60,6 +60,18 @@ pub fn list() -> Vec<Plugin> {
     list
 }
 
+/// The modules of the presets listed that `wanted` takes.
+pub fn presets(wanted: impl Fn(&ModuleInstance) -> bool) -> Vec<ModuleInstance> {
+    LIST.with_borrow(|list| {
+        (list.iter())
+            .filter_map(|p| match &p.kind {
+                Kind::Preset(module) if wanted(module) => Some((**module).clone()),
+                _ => None,
+            })
+            .collect()
+    })
+}
+
 pub fn get(uid: &str) -> Option<Plugin> {
     LIST.with_borrow(|list| list.iter().find(|p| p.uid == uid).cloned())
 }

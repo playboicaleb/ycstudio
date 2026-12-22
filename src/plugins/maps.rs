@@ -1,0 +1,141 @@
+//! The maps plugin modules carry in their data ([`super::mapping`] makes them): what plays, and what the card shows, where
+//! the plugin itself does not run.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use honeydew_audio::{automap, autotune_map};
+
+use crate::song::plugin::{PLUGIN_EFFECT, PLUGIN_INSTRUMENT};
+use crate::song::{ModuleInstance, Song};
+
+/// A mapped knob on the card.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Knob {
+    /// The module's param.
+    pub param: usize,
+    /// What the plugin shows along its turn, evenly spread.
+    pub texts: Vec<String>,
+}
+
+impl Knob {
+    /// The plugin's text at `value`.
+    pub fn text(&self, value: f32) -> String {
+        let last = self.texts.len().saturating_sub(1);
+        match self
+            .texts
+            .get((value.clamp(0.0, 1.0) * last as f32).round() as usize)
+        {
+            Some(text) if !text.is_empty() => text.clone(),
+            _ => format!("{:.0}%", 100.0 * value),
+        }
+    }
+}
+
+/// The corrector's map `module` carries.
+pub fn corrector(module: &ModuleInstance) -> Option<autotune_map::Map> {
+    let data = module.file.custom_data.as_deref()?;
+    let json = data.strip_prefix(autotune_map::MAGIC)?;
+    let map: autotune_map::Map = serde_json::from_slice(json).ok()?;
+    map.sound().then_some(map)
+}
+
+/// Whether `module` is an instrument plugin with its map.
+pub fn instrument(module: &ModuleInstance) -> bool {
+    module.type_id == PLUGIN_INSTRUMENT && data(module).is_some()
+}
+
+/// `module`'s data, if it is a map.
+fn data(module: &ModuleInstance) -> Option<&[u8]> {
+    let data = module.file.custom_data.as_deref()?;
+    let map = match module.type_id {
+        PLUGIN_INSTRUMENT => data.starts_with(automap::MAGIC),
+        PLUGIN_EFFECT => data.starts_with(autotune_map::MAGIC),
+        _ => false,
+    };
+    map.then_some(data)
+}
+
+/// The knobs of `module`'s map, for its card; `None` without one. Read once for each map.
+pub fn knobs(module: &ModuleInstance) -> Option<Rc<Vec<Knob>>> {
+    type Key = (usize, usize, Vec<u8>);
+    thread_local! {
+        static READ: RefCell<HashMap<Key, Rc<Vec<Knob>>>> = RefCell::default();
+    }
+    let data = data(module)?;
+    // The address may be another map's by now: its end tells them apart.
+    let end = data[data.len().saturating_sub(64)..].to_vec();
+    let key = (data.as_ptr() as usize, data.len(), end);
+    READ.with_borrow_mut(|read| {
+        if let Some(knobs) = read.get(&key) {
+            return Some(knobs.clone());
+        }
+        let mut knobs: Vec<Knob> = match module.type_id {
+            PLUGIN_INSTRUMENT => (automap::Map::read(data)?.knobs.into_iter())
+                .map(|k| Knob {
+                    param: 1 + k.param as usize,
+                    texts: k.texts,
+                })
+                .collect(),
+            _ => (corrector(module)?.links.into_iter())
+                .map(|l| Knob {
+                    param: 1 + l.knob,
+                    texts: l.texts,
+                })
+                .collect(),
+        };
+        let mut seen = Vec::new();
+        knobs.retain(|k| {
+            !seen.contains(&k.param) && {
+                seen.push(k.param);
+                true
+            }
+        });
+        if read.len() > 32 {
+            read.clear();
+        }
+        let knobs = Rc::new(knobs);
+        read.insert(key, knobs.clone());
+        Some(knobs)
+    })
+}
+
+/// The effect plugins of `song` whose map the user has get it, so that the song plays with them anywhere. Whether any
+/// did.
+pub fn link(song: &mut Song) -> bool {
+    let without = |m: &ModuleInstance| m.type_id == PLUGIN_EFFECT && data(m).is_none();
+    if !(song.channels.iter()).any(|c| c.rack.modules.iter().any(without)) {
+        return false;
+    }
+    let maps = super::cloud::presets(|m| m.type_id == PLUGIN_EFFECT && data(m).is_some());
+    let mut linked = false;
+    for module in (song.channels.iter_mut()).flat_map(|c| &mut c.rack.modules) {
+        if module.type_id != PLUGIN_EFFECT || data(module).is_some() {
+            continue;
+        }
+        let Some(plugin) = module.file.plugin.as_deref_mut() else {
+            continue;
+        };
+        let same = |m: &&ModuleInstance| {
+            m.file
+                .plugin
+                .as_ref()
+                .is_some_and(|p| p.name.eq_ignore_ascii_case(&plugin.name))
+        };
+        let Some(map) = maps.iter().find(same) else {
+            continue;
+        };
+        // An .flp says nothing of the knobs of a plugin that is not here: they start where they were mapped.
+        if plugin.params.is_empty()
+            && let Some(theirs) = &map.file.plugin
+        {
+            plugin.params.clone_from(&theirs.params);
+            module.params.truncate(1);
+            module.params.extend(map.params.iter().skip(1));
+        }
+        module.file.custom_data.clone_from(&map.file.custom_data);
+        linked = true;
+    }
+    linked
+}

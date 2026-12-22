@@ -72,9 +72,6 @@ pub(super) enum Recording {
     /// `Imitar autotune` ([`super::imitate`]).
     #[cfg(desktop)]
     Fitting(Box<super::imitate::Fitting>),
-    /// `Mapear perillas` ([`crate::plugins::map`]): the plugin's name.
-    #[cfg(desktop)]
-    Mapping(String, Box<crate::plugins::map::Mapper>),
 }
 
 /// The instrument cut from the render, and how it plays the notes it is checked by.
@@ -181,7 +178,6 @@ impl HoneydewApp {
             Recording::Rendering(what, job) => Some((&what.name, job.progress().done)),
             Recording::Cutting(what, _) => Some((&what.name, 1.0)),
             Recording::Fitting(fitting) => Some((&fitting.name, fitting.done())),
-            Recording::Mapping(name, mapper) => Some((name, mapper.progress())),
         }
     }
 
@@ -202,8 +198,6 @@ impl HoneydewApp {
             None => return,
             #[cfg(desktop)]
             Some(Recording::Fitting(_)) => return self.fitting_frame(ctx),
-            #[cfg(desktop)]
-            Some(Recording::Mapping(..)) => return self.mapping_frame(ctx),
             Some(Recording::Rendering(what, job)) => {
                 let done = job.poll(ctx);
                 ctx.request_repaint_after(std::time::Duration::from_millis(100));
@@ -340,7 +334,7 @@ impl HoneydewApp {
     fn use_knobs(&mut self, swap: crate::project_files::Swap, tick: u64) {
         let preset = (self.files.read_user_file(&swap.path).ok())
             .and_then(|bytes| crate::flm::read_preset(&bytes, None).ok())
-            .filter(|preset| preset.type_id == MAPPED);
+            .filter(|p| p.type_id == MAPPED || crate::plugins::maps::instrument(p));
         let Some(preset) = preset else {
             return;
         };
@@ -401,6 +395,21 @@ impl HoneydewApp {
 }
 
 impl HoneydewApp {
+    /// About each second, the song's plugins that do not have their maps yet get them.
+    pub(super) fn link_maps(&mut self, ctx: &egui::Context, tick: u64) {
+        let now = ctx.input(|i| i.time);
+        if now - self.maps_looked < 1.0 {
+            return;
+        }
+        self.maps_looked = now;
+        if crate::plugins::maps::link(&mut self.song) {
+            // No undo step: nothing the user did.
+            self.files.song_changed();
+            self.history.sync(&self.song);
+            self.rebuild_as(tick, crate::audio_link::Handover::Quiet);
+        }
+    }
+
     /// The recorded copies added from the plugin lists ([`crate::plugins::cloud`]) get their sound once it is here.
     pub(super) fn use_picked(&mut self, tick: u64) {
         while let Some((channel, instance, path)) =
