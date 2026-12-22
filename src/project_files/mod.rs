@@ -399,6 +399,12 @@ pub struct ProjectFiles {
     /// The song-changed flag: set by [`Self::song_changed`],
     /// cleared by [`Self::saved`].
     changed: bool,
+    /// Which cloud song this one is, for the recent state to keep (`app/cloud.rs`): its details, or empty for one the
+    /// cloud does not have yet.
+    pub(crate) cloud_song: Option<String>,
+    /// A save was asked for of a [`Self::cloud_song`], which the cloud takes.
+    #[cfg(desktop)]
+    pub(crate) cloud_save: bool,
     /// What replaces the song once the unsaved-changes question's `Save` is written.
     after_save: Option<Replace>,
     /// The folder open in the SONGS tab (`None`: its root). The app keeps it current.
@@ -566,6 +572,9 @@ impl ProjectFiles {
             pending: None,
             discarding: None,
             changed: false,
+            cloud_song: None,
+            #[cfg(desktop)]
+            cloud_save: false,
             after_save: None,
             songs_folder: None,
             restore_demos: false,
@@ -713,7 +722,9 @@ impl ProjectFiles {
             };
             let mut head = RECENT_HEAD.to_vec();
             head.push(if self.changed { b'1' } else { b'0' });
-            if let Some(file) = &self.path {
+            if let Some(song) = &self.cloud_song {
+                head.extend(format!("{CLOUD_SONG}{song}").as_bytes());
+            } else if let Some(file) = &self.path {
                 head.extend(file.to_string_lossy().as_bytes());
             }
             head.push(0);
@@ -952,7 +963,11 @@ impl ProjectFiles {
             return None;
         }
         crate::panels::cstm::load_dw_programs(&mut song, &crate::sample_cache::reader(self));
-        match path {
+        let cloud = path
+            .as_ref()
+            .and_then(|p| p.to_str()?.strip_prefix(CLOUD_SONG));
+        self.cloud_song = cloud.map(str::to_owned);
+        match path.filter(|_| self.cloud_song.is_none()) {
             Some(path) => {
                 song.title = stem(&path);
                 self.set_path(path);
@@ -961,6 +976,12 @@ impl ProjectFiles {
         }
         (self.changed, self.recent_touched) = (true, false);
         Some(song)
+    }
+
+    /// Which cloud song this one is changed, or its save reached the cloud: the recent state takes it.
+    #[cfg(desktop)]
+    pub(crate) fn set_cloud_song(&mut self, song: Option<String>) {
+        (self.cloud_song, self.recent_touched) = (song, true);
     }
 
     /// Waits for the [`RECENT_STATE`] write under way (at exit, before the process ends).
@@ -1094,6 +1115,11 @@ impl ProjectFiles {
     /// Quick save (`Ctrl+S`, PROJECT `Save`, a swipe on SONGS `Save`): [`Self::quick_save`], or the Save dialog when
     /// the song is untitled.
     pub fn save(&mut self, song: &Song) {
+        #[cfg(desktop)]
+        if self.cloud_song.is_some() {
+            self.cloud_save = true;
+            return;
+        }
         match self.path {
             Some(_) => self.quick_save(song),
             None => self.save_as(song),
@@ -1383,14 +1409,6 @@ impl ProjectFiles {
 
     #[cfg(desktop)]
     pub(crate) fn cloud_snapshot(&self, song: &Song) -> Result<CloudSnapshot, String> {
-        if !song
-            .channels
-            .iter()
-            .flat_map(|c| &c.lanes)
-            .any(|lane| !lane.clips.is_empty())
-        {
-            return Err("El proyecto no contiene clips".into());
-        }
         let mut stamped = stamped(song, song.title.clone());
         let (sounds, _) = self.user_files_of(&mut stamped);
         let bytes = (self.codec.write)(&stamped)?;
@@ -1891,6 +1909,9 @@ pub(crate) fn recent_parts(state: &[u8]) -> Option<(bool, Option<PathBuf>, &[u8]
         .filter(|p| !p.is_empty());
     Some((unsaved == b'1', path.map(PathBuf::from), &rest[end + 1..]))
 }
+
+/// Before a [`ProjectFiles::cloud_song`], in the place of a [`RECENT_STATE`] file's path.
+const CLOUD_SONG: &str = "\u{1}cloud/";
 
 /// The app leaves the screen: Android's `onPause` and iOS's resign-active set it from their own threads ([`leave`]),
 /// and the next frame takes it ([`take_leaving`]) and writes the recent state at once.

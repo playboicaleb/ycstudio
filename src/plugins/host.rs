@@ -39,7 +39,13 @@ struct FileLib {
 impl FileLib {
     fn get(&self) -> Result<Arc<dyn Library>, String> {
         #[cfg(plugin_host)]
-        let load = || scan::load_file(&self.path, self.format);
+        let load = || {
+            let file = os_host::guard::catch(|| scan::load_file(&self.path, self.format));
+            file.unwrap_or_else(|code| {
+                let name = self.path.file_stem().unwrap_or_default().to_string_lossy();
+                Err(os_host::guard::stopped_text(&name, code))
+            })
+        };
         #[cfg(not(plugin_host))]
         let load = || {
             Err(format!(

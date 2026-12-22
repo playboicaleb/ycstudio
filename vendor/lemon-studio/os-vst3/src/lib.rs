@@ -241,7 +241,7 @@ impl Module {
             let lib = os_host::load_module(&file)?;
             let lib = module_entry(lib, path).map_err(|e| format!("{}: {e}", file.display()))?;
             let get = lib
-                .get::<unsafe extern "system" fn() -> *mut c_void>(b"GetPluginFactory\0")
+                .get::<unsafe extern "system-unwind" fn() -> *mut c_void>(b"GetPluginFactory\0")
                 .map_err(|_| format!("{}: not a VST 3 module (no GetPluginFactory)", file.display()))?;
             let factory = get();
             Module::from_factory(path, factory, Some(lib))
@@ -361,7 +361,7 @@ impl Drop for Module {
 #[cfg(windows)]
 unsafe fn module_entry(lib: libloading::Library, _path: &Path) -> Result<libloading::Library, String> {
     unsafe {
-        if let Ok(init) = lib.get::<unsafe extern "system" fn() -> bool>(b"InitDll\0") {
+        if let Ok(init) = lib.get::<unsafe extern "system-unwind" fn() -> bool>(b"InitDll\0") {
             if !init() {
                 return Err("InitDll failed".into());
             }
@@ -375,7 +375,7 @@ unsafe fn module_entry(lib: libloading::Library, _path: &Path) -> Result<libload
     unsafe {
         let handle = libloading::os::unix::Library::from(lib).into_raw();
         let lib: libloading::Library = libloading::os::unix::Library::from_raw(handle).into();
-        if let Ok(entry) = lib.get::<unsafe extern "C" fn(*mut c_void) -> bool>(b"ModuleEntry\0") {
+        if let Ok(entry) = lib.get::<unsafe extern "C-unwind" fn(*mut c_void) -> bool>(b"ModuleEntry\0") {
             if !entry(handle) {
                 return Err("ModuleEntry failed".into());
             }
@@ -388,7 +388,7 @@ unsafe fn module_entry(lib: libloading::Library, _path: &Path) -> Result<libload
 #[cfg(target_os = "macos")]
 unsafe fn module_entry(lib: libloading::Library, path: &Path) -> Result<libloading::Library, String> {
     unsafe {
-        if let Ok(entry) = lib.get::<unsafe extern "C" fn(*mut c_void) -> bool>(b"bundleEntry\0") {
+        if let Ok(entry) = lib.get::<unsafe extern "C-unwind" fn(*mut c_void) -> bool>(b"bundleEntry\0") {
             let bundle = os_host::bundle::Bundle::open(path).ok_or("not a bundle")?;
             if !entry(bundle.as_ptr()) {
                 return Err("bundleEntry failed".into());
@@ -402,15 +402,15 @@ unsafe fn module_entry(lib: libloading::Library, path: &Path) -> Result<libloadi
 unsafe fn module_exit(lib: &libloading::Library) {
     unsafe {
         #[cfg(windows)]
-        if let Ok(exit) = lib.get::<unsafe extern "system" fn() -> bool>(b"ExitDll\0") {
+        if let Ok(exit) = lib.get::<unsafe extern "system-unwind" fn() -> bool>(b"ExitDll\0") {
             exit();
         }
         #[cfg(all(unix, not(target_os = "macos")))]
-        if let Ok(exit) = lib.get::<unsafe extern "C" fn() -> bool>(b"ModuleExit\0") {
+        if let Ok(exit) = lib.get::<unsafe extern "C-unwind" fn() -> bool>(b"ModuleExit\0") {
             exit();
         }
         #[cfg(target_os = "macos")]
-        if let Ok(exit) = lib.get::<unsafe extern "C" fn() -> bool>(b"bundleExit\0") {
+        if let Ok(exit) = lib.get::<unsafe extern "C-unwind" fn() -> bool>(b"bundleExit\0") {
             exit();
         }
     }

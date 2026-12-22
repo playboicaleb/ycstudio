@@ -177,11 +177,22 @@ test("sounds move from the database, and only once Google holds them", async () 
   const theirs = await upload(other, noise(500, 9));
   assert.equal((await call("POST", "google/move")).status, 409);
   await connect(call);
+  const { import: job } = await ok(await call("POST", "google/move"));
+  assert.deepEqual([job.total, job.state], [2, "running"]);
+  assert.equal((await ok(await call("POST", "google/move"))).import.id, job.id, "one at a time");
+  // With the page closed the background Worker asks for the steps, by the job's token.
+  const { token } = env.DB.db.prepare("SELECT token FROM drive_imports").get();
+  const step = async () => {
+    const request = new Request(`https://yc.test/api/drive-imports/${job.id}/step`, { method: "POST", headers: { "x-import-token": token } });
+    return ok(await onRequest({ request, env, params: { path: ["drive-imports", job.id, "step"] } }));
+  };
   google.corrupt = true;
-  assert.equal((await call("POST", "google/move")).status, 503);
+  assert.equal((await step()).wait, true);
   assert.equal(count("blob_chunks"), 3);
   google.corrupt = false;
-  for (let i = 0; i < 2; i++) assert.equal((await ok(await call("POST", "google/move"))).done, false);
+  env.DB.db.exec("UPDATE drive_import_items SET lease = 0");
+  await step();
+  assert.equal((await step()).import.state, "done");
   assert.equal((await ok(await call("POST", "google/move"))).done, true);
   assert.deepEqual([count("blob_chunks"), count("drive_chunks")], [1, 2], "another user's stay");
   assert.equal(await download(call, big), big);

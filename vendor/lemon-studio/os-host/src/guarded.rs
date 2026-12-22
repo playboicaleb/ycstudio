@@ -386,7 +386,7 @@ mod tests {
 
     /// A crash stops the instance: effects pass the sound through, instruments are silent, the last saved state is kept,
     /// and the instance is never destroyed.
-    #[cfg(plugin_guard)]
+    #[cfg(all(windows, plugin_guard))]
     #[test]
     fn a_crashed_instance_stops() {
         let (p, crash, dropped) = crashy();

@@ -5562,7 +5562,6 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 [[package]]
 name = "vst3-com"
 version = "0.1.0"
-source = "git+https://github.com/robbert-vdh/vst3-sys.git?rev=b3ff4d775940f5b476b9d1cca02a90e07e1922a2#b3ff4d775940f5b476b9d1cca02a90e07e1922a2"
 dependencies = [
  "vst3-com-macros",
 ]
@@ -5570,7 +5569,6 @@ dependencies = [
 [[package]]
 name = "vst3-com-macros"
 version = "0.2.0"
-source = "git+https://github.com/robbert-vdh/vst3-sys.git?rev=b3ff4d775940f5b476b9d1cca02a90e07e1922a2#b3ff4d775940f5b476b9d1cca02a90e07e1922a2"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -5581,7 +5579,6 @@ dependencies = [
 [[package]]
 name = "vst3-com-macros-support"
 version = "0.2.0"
-source = "git+https://github.com/robbert-vdh/vst3-sys.git?rev=b3ff4d775940f5b476b9d1cca02a90e07e1922a2#b3ff4d775940f5b476b9d1cca02a90e07e1922a2"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -5591,7 +5588,6 @@ dependencies = [
 [[package]]
 name = "vst3-sys"
 version = "0.1.0"
-source = "git+https://github.com/robbert-vdh/vst3-sys.git?rev=b3ff4d775940f5b476b9d1cca02a90e07e1922a2#b3ff4d775940f5b476b9d1cca02a90e07e1922a2"
 dependencies = [
  "vst3-com",
 ]

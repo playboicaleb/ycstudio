@@ -6,6 +6,7 @@ use super::capture::{Captured, Whose};
 use super::*;
 use crate::plugins::{self, PluginKind};
 use api::{Api, Item, Library, Plugins, Request, SongInfo};
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 /// How long after the last autosave a changed song waits before the next one.
@@ -48,6 +49,10 @@ enum Action {
     New,
     /// "Canción desde un beat": a new song with a picked audio file as a clip at bar 1.
     Beat,
+    /// Leaves the open song without saving it, for what waits ([`Cloud::leaving`]).
+    Discard,
+    /// Saves the open song as a new one of the cloud, then does what waits.
+    Copy,
     Editor,
     Save,
     /// The installed plugin with this uid on a new track, to be recorded: for a friend's request, if any.
@@ -72,6 +77,10 @@ struct Imitating {
 struct Polled {
     sound: Option<(String, Vec<u8>)>,
     save_failed: bool,
+    /// A save the user asked for is done.
+    saved: bool,
+    /// A recorded plugin that is in the account now.
+    uploaded: Option<String>,
 }
 
 #[derive(Default)]
@@ -93,8 +102,8 @@ pub(super) struct Cloud {
     /// The installed plugins are listed to pick one, by this search.
     picking: Option<String>,
     imitating: Option<Imitating>,
-    /// Recorded plugins to upload, one at a time.
-    uploads: std::collections::VecDeque<Captured>,
+    /// Recorded plugins to upload, one at a time: the folders they wait in ([`Captured::keep`]).
+    uploads: std::collections::VecDeque<PathBuf>,
     uploading: Option<Pending>,
     /// The cloud song the open project saves to.
     bound: Option<SongInfo>,
@@ -104,6 +113,16 @@ pub(super) struct Cloud {
     /// A background save (the library stays usable meanwhile).
     saving: Option<Pending>,
     last_save: f64,
+    /// The last save failed.
+    failed: bool,
+    /// The cloud's copy of the open song has clips: one without any never replaces it.
+    had_clips: bool,
+    /// What replaces the open song once its changes are in the cloud: `Open`, `New` or `Beat`.
+    leaving: Option<Action>,
+    /// The cloud song the files know ([`HoneydewApp::keep_cloud_song`]): its id and date, or empty for a new one.
+    known: Option<(String, i64)>,
+    /// The window's title as shown.
+    title: String,
     ready: Option<(SongInfo, String, Vec<u8>)>,
     status: String,
     generation: u64,
@@ -136,6 +155,71 @@ fn store_session(token: Option<&str>) {
             use std::os::unix::fs::PermissionsExt;
             let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
         }
+    }
+}
+
+fn has_clips(song: &Song) -> bool {
+    let mut lanes = song.channels.iter().flat_map(|c| &c.lanes);
+    lanes.any(|lane| !lane.clips.is_empty())
+}
+
+/// Where recorded plugins wait to be uploaded, a folder each.
+fn uploads_path() -> Option<PathBuf> {
+    Some(session_path()?.with_file_name("plugin-uploads"))
+}
+
+/// The folders that wait there, the oldest first.
+fn waiting() -> Vec<PathBuf> {
+    let list = uploads_path().and_then(|dir| std::fs::read_dir(dir).ok());
+    let mut list: Vec<_> = (list.into_iter().flatten().flatten())
+        .map(|entry| entry.path())
+        .filter(|path| path.join(ABOUT).is_file())
+        .collect();
+    list.sort();
+    list
+}
+
+/// Beside a waiting plugin's files, written last: what it is, and its files' names in order.
+const ABOUT: &str = "about.json";
+
+impl Captured {
+    /// Writes the plugin to a new folder of `dir`.
+    fn keep(self, dir: &Path) -> std::io::Result<PathBuf> {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        let folder = dir.join(format!("{:020}", now.unwrap_or_default().as_nanos()));
+        std::fs::create_dir_all(&folder)?;
+        let mut names = Vec::new();
+        for (i, (name, bytes)) in self.files.into_iter().enumerate() {
+            std::fs::write(folder.join(i.to_string()), bytes)?;
+            names.push(name);
+        }
+        let about = (self.name, self.source, self.percent, self.request, names);
+        std::fs::write(folder.join(ABOUT), serde_json::to_vec(&about)?)?;
+        Ok(folder)
+    }
+
+    /// The name of the plugin [`Self::keep`] wrote to `folder`.
+    fn name(folder: &Path) -> Option<String> {
+        let about = std::fs::read(folder.join(ABOUT)).ok()?;
+        let about: serde_json::Value = serde_json::from_slice(&about).ok()?;
+        about[0].as_str().map(str::to_owned)
+    }
+
+    /// The plugin [`Self::keep`] wrote to `folder`.
+    fn kept(folder: &Path) -> std::io::Result<Self> {
+        let about = std::fs::read(folder.join(ABOUT))?;
+        type About = (String, String, Option<u8>, Option<String>, Vec<String>);
+        let (name, source, percent, request, names): About = serde_json::from_slice(&about)?;
+        let files = (names.into_iter().enumerate())
+            .map(|(i, name)| Ok((name, std::fs::read(folder.join(i.to_string()))?)))
+            .collect::<std::io::Result<_>>()?;
+        Ok(Self {
+            name,
+            source,
+            percent,
+            files,
+            request,
+        })
     }
 }
 
@@ -184,6 +268,7 @@ fn civil(z: i64) -> (i64, u32, u32) {
 
 impl Cloud {
     pub fn detached(&mut self) {
+        (self.failed, self.had_clips) = (false, false);
         self.bound = None;
         self.unsaved_new = false;
         self.ready = None;
@@ -230,6 +315,8 @@ impl Cloud {
 
     fn signed_in(&mut self, ctx: &egui::Context, api: Api, account: String) {
         store_session(Some(api.token()));
+        // Those an earlier run closed on, or could not send.
+        self.uploads = waiting().into();
         self.api = Some(api);
         self.account = account;
         self.show_tab(ctx, Tab::Projects);
@@ -268,6 +355,10 @@ impl Cloud {
                     *self = Self {
                         home: true,
                         started: true,
+                        bound: self.bound.take(),
+                        unsaved_new: self.unsaved_new,
+                        had_clips: self.had_clips,
+                        known: self.known.take(),
                         ..Self::default()
                     };
                 }
@@ -278,6 +369,7 @@ impl Cloud {
             match result {
                 Ok(Reply::Uploaded(name)) => {
                     self.status = format!("«{name}» ya está en tu cuenta, en Plugins");
+                    polled.uploaded = Some(name);
                     if self.tab == Tab::Plugins && self.pending.is_none() {
                         let status = self.status.clone();
                         self.list(ctx, String::new());
@@ -287,18 +379,21 @@ impl Cloud {
                 Ok(_) => {}
                 Err(error) => {
                     self.status = format!(
-                        "No se subió un plugin grabado: {error}. Sigue en esta PC, en SoundFont Player > Grabados."
+                        "No se subió un plugin grabado: {error}. Se intentará al abrir la app otra vez."
                     );
                 }
             }
         }
         if self.uploading.is_none()
             && let Some(api) = self.api.clone()
-            && let Some(plugin) = self.uploads.pop_front()
+            && let Some(folder) = self.uploads.pop_front()
         {
             self.uploading = Some(spawn(ctx, move || {
+                let plugin = Captured::kept(&folder).map_err(|e| e.to_string())?;
                 let name = plugin.name.clone();
-                api.save_plugin(plugin).map(|()| Reply::Uploaded(name))
+                api.save_plugin(plugin).map_err(|e| e.to_string())?;
+                let _ = std::fs::remove_dir_all(&folder);
+                Ok::<_, String>(Reply::Uploaded(name))
             }));
         }
         if let Some(result) = take(&self.saving) {
@@ -306,10 +401,12 @@ impl Cloud {
             match result {
                 Ok(Reply::Saved(song, explicit)) => {
                     let name = song.name.clone();
+                    self.failed = false;
                     if self.generation == self.save_generation {
                         self.bound = Some(song);
                         self.unsaved_new = false;
                     }
+                    polled.saved = explicit;
                     if explicit || self.status.starts_with("No se pudo guardar") {
                         self.status = format!("Guardado en la nube: {name}");
                     }
@@ -317,6 +414,7 @@ impl Cloud {
                 Ok(_) => {}
                 Err(error) => {
                     self.status = format!("No se pudo guardar: {error}");
+                    self.failed = true;
                     polled.save_failed = self.generation == self.save_generation;
                 }
             }
@@ -326,13 +424,25 @@ impl Cloud {
 }
 
 impl Cloud {
-    /// Takes a recorded plugin to upload; false when nobody is signed in (it stays on this computer).
+    pub(super) fn is_saving(&self) -> bool {
+        self.saving.is_some()
+    }
+
+    /// Whether the open song saves to the cloud by itself.
+    fn saves(&self) -> bool {
+        let writable = self.bound.as_ref().is_some_and(|s| s.access != "read");
+        self.api.is_some() && (writable || self.unsaved_new)
+    }
+
+    /// Takes a recorded plugin to upload, on disk until it is there; false when nobody is signed in (it goes once
+    /// somebody is).
     pub(super) fn upload_captured(&mut self, plugin: Captured) -> bool {
-        if self.api.is_none() {
-            return false;
+        match uploads_path().map(|dir| plugin.keep(&dir)) {
+            Some(Ok(folder)) if self.api.is_some() => self.uploads.push_back(folder),
+            Some(Err(err)) => self.status = format!("No se subió un plugin grabado: {err}"),
+            _ => {}
         }
-        self.uploads.push_back(plugin);
-        true
+        self.api.is_some()
     }
 }
 
@@ -347,6 +457,14 @@ impl HoneydewApp {
                     .start(ctx, move || Api::resume(token).map(Reply::Resumed));
             }
         }
+        // The song the last run left with changes the cloud does not have, once the start has opened it.
+        if self.cloud.known.is_none()
+            && let Some(kept) = &self.files.cloud_song
+        {
+            self.cloud.bound = serde_json::from_str(kept).ok();
+            self.cloud.unsaved_new = kept.is_empty();
+            self.cloud.had_clips = self.cloud.bound.is_some() && has_clips(&self.song);
+        }
         let polled = self.cloud.poll(ctx);
         if let Some((name, data)) = polled.sound {
             self.files.import_cloud_sound(name, data);
@@ -355,20 +473,40 @@ impl HoneydewApp {
             // Still unsaved: the next autosave tries again.
             self.files.song_changed();
         }
+        if let Some(name) = polled.uploaded {
+            self.files
+                .flash(format!("«{name}» está listo en tu celular, en Plugins"));
+        }
+        if polled.saved {
+            self.files.flash("Guardado en la nube");
+        }
+        if std::mem::take(&mut self.files.cloud_save) {
+            self.cloud_save(ctx, true);
+        }
+        if self.cloud.ready.is_some() && self.cloud.leaving.is_none() {
+            self.cloud.leaving = Some(Action::Open);
+        }
+        self.cloud_leave(ctx);
         self.cloud_autosave(ctx);
+        self.keep_cloud_song();
+        self.show_saved(ctx);
         self.auto_capture(ctx);
         if !self.cloud.home {
             self.imitating_ui(ctx);
             if matches!(self.nav.overlays.last(), Some(Overlay::MainMenu(_))) {
                 egui::Area::new("cloud library button".into())
-                    .anchor(egui::Align2::RIGHT_TOP, [-8., 8.])
+                    // Left of the menu's close button.
+                    .anchor(egui::Align2::RIGHT_TOP, [-60., 16.])
                     .order(egui::Order::Foreground)
                     .show(ctx, |ui| {
-                        if ui.button("‹ Biblioteca").clicked() {
-                            self.cloud.home = true;
-                            let folder = self.cloud.folder.clone();
-                            self.cloud.list(ctx, folder);
-                        }
+                        ui.horizontal(|ui| {
+                            ui.label(self.save_state());
+                            if ui.button("‹ Biblioteca").clicked() {
+                                self.cloud.home = true;
+                                let folder = self.cloud.folder.clone();
+                                self.cloud.list(ctx, folder);
+                            }
+                        });
                     });
             }
             return;
@@ -391,20 +529,28 @@ impl HoneydewApp {
                     });
             });
         match action {
-            Some(Action::Open) => self.open_ready(ctx),
-            Some(Action::New) => {
-                if let Some(song) = self.files.replace(Replace::New) {
-                    self.song = song;
-                    self.song_replaced(ctx);
-                    self.cloud.unsaved_new = true;
-                } else {
-                    self.cloud.status =
-                        "Guarda o descarta los cambios del proyecto abierto primero".into();
+            Some(next @ (Action::Open | Action::New | Action::Beat)) => {
+                self.cloud.leaving = Some(next);
+                self.cloud_leave(ctx);
+            }
+            Some(Action::Discard) => {
+                self.files.saved();
+                self.cloud_leave(ctx);
+            }
+            Some(Action::Copy) => {
+                if self.cloud.bound.take().is_some() {
+                    self.song.title = format!("{} (copia)", self.song.title.trim());
                 }
+                (self.cloud.unsaved_new, self.cloud.failed) = (true, false);
+                self.cloud_leave(ctx);
+            }
+            Some(Action::Editor) => {
+                // A blank song begun in the editor is saved as one made with `+ Nuevo`.
+                self.cloud.unsaved_new |= self.cloud.bound.is_none()
+                    && self.files.song_file().is_none()
+                    && !self.files.modified();
                 self.cloud.home = false;
             }
-            Some(Action::Beat) => self.song_from_beat(ctx),
-            Some(Action::Editor) => self.cloud.home = false,
             Some(Action::Save) => self.cloud_save(ctx, true),
             Some(Action::Autotune) => {
                 self.cloud.home = false;
@@ -471,16 +617,29 @@ impl HoneydewApp {
             }
             return action;
         };
-        if let Some((song, ..)) = &self.cloud.ready {
+        if self.cloud.leaving.is_some() {
             ui.add_space(16.);
-            ui.label(format!("Abrir «{}»", song.name));
-            ui.label("El proyecto abierto tiene cambios sin guardar.");
+            let title = self.song.title.trim();
+            let title = if title.is_empty() {
+                "Nueva canción"
+            } else {
+                title
+            };
+            if self.cloud.saving.is_some() {
+                ui.label(format!("Guardando «{title}»…"));
+                ui.spinner();
+                return action;
+            }
+            ui.label(format!("«{title}» tiene cambios que no están en la nube."));
             ui.horizontal(|ui| {
-                if ui.button("Abrir de todas formas").clicked() {
-                    action = Some(Action::Open);
+                if ui.button("Guardar como nueva y seguir").clicked() {
+                    action = Some(Action::Copy);
+                }
+                if ui.button("Seguir sin guardar").clicked() {
+                    action = Some(Action::Discard);
                 }
                 if ui.button("Cancelar").clicked() {
-                    self.cloud.ready = None;
+                    (self.cloud.leaving, self.cloud.ready) = (None, None);
                 }
             });
             return action;
@@ -514,7 +673,11 @@ impl HoneydewApp {
         }
         if let Some(song) = self.cloud.bound.clone() {
             ui.horizontal(|ui| {
-                ui.label(format!("Abierto: «{}»", song.name));
+                ui.label(format!(
+                    "Abierto: «{}»  ·  {}",
+                    song.name,
+                    self.save_state()
+                ));
                 let idle = self.cloud.saving.is_none();
                 if song.access != "read"
                     && ui
@@ -553,10 +716,6 @@ impl HoneydewApp {
                 self.cloud.status = "Descargando…".into();
             }
             None => {}
-        }
-        // A downloaded song opens at once unless that would drop unsaved changes.
-        if self.cloud.ready.is_some() && !self.files.modified() {
-            action = Some(Action::Open);
         }
         action
     }
@@ -770,6 +929,9 @@ impl HoneydewApp {
             return action;
         };
         let mut declined = None;
+        // Looked at only while something is on its way.
+        let sending = self.cloud.uploading.is_some() || !self.cloud.uploads.is_empty();
+        let waiting = if sending { waiting() } else { Vec::new() };
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.set_width(ui.available_width());
             for asked in list.requests.iter().filter(|r| r.received == 1) {
@@ -798,7 +960,12 @@ impl HoneydewApp {
                     action = Some(Action::Autotune);
                 }
             });
-            if list.plugins.is_empty() {
+            for folder in &waiting {
+                if let Some(name) = Captured::name(folder) {
+                    ui.label(format!("🎹  {name}    Subiendo a tu cuenta…"));
+                }
+            }
+            if list.plugins.is_empty() && waiting.is_empty() {
                 ui.label("Aquí salen los plugins que grabes. Suenan en el celular sin el plugin.");
             }
             for p in &list.plugins {
@@ -807,7 +974,10 @@ impl HoneydewApp {
                     false => format!("  ·  @{}", p.owner),
                 };
                 let percent = p.percent.map_or(String::new(), |p| format!("  ·  {p}%"));
-                ui.label(format!("🎹  {}    {}{percent}{owner}", p.name, p.source));
+                ui.label(format!(
+                    "🎹  {}    {}{percent}{owner}  ·  Listo en el celular",
+                    p.name, p.source
+                ));
             }
         });
         if let Some(id) = declined
@@ -896,6 +1066,10 @@ impl HoneydewApp {
                 } else if let Some((name, done)) = recording {
                     egui::Frame::popup(ui.style()).show(ui, |ui| {
                         ui.label(format!("● Grabando «{name}» {:.0}%", 100. * done));
+                    });
+                } else if self.cloud.uploading.is_some() {
+                    egui::Frame::popup(ui.style()).show(ui, |ui| {
+                        ui.label("Subiendo a tu cuenta el plugin grabado…");
                     });
                 }
             });
@@ -1006,6 +1180,7 @@ impl HoneydewApp {
                 // Only a song that opened whole saves back: a failed or partial open never overwrites the cloud's.
                 if complete {
                     self.cloud.bound = Some(meta);
+                    self.cloud.had_clips = has_clips(&self.song);
                 } else {
                     self.cloud.status =
                         "La canción no se abrió completa: no se guardará sola en la nube".into();
@@ -1018,14 +1193,80 @@ impl HoneydewApp {
     }
 
     /// Saves the open song back to its cloud song a while after a change, like the web's autosave.
+    /// Once the open song's changes are in the cloud, does what waits for them ([`Cloud::leaving`]); the Biblioteca
+    /// asks when they cannot be saved.
+    fn cloud_leave(&mut self, ctx: &egui::Context) {
+        if self.cloud.leaving.is_none() || self.cloud.saving.is_some() {
+            return;
+        }
+        if self.files.modified() {
+            if self.cloud.saves() && !self.cloud.failed {
+                self.cloud_save(ctx, false);
+            }
+            return;
+        }
+        match self.cloud.leaving.take() {
+            Some(Action::Open) => self.open_ready(ctx),
+            Some(Action::New) => {
+                if let Some(song) = self.files.replace(Replace::New) {
+                    self.song = song;
+                    self.song_replaced(ctx);
+                    self.cloud.unsaved_new = true;
+                }
+                self.cloud.home = false;
+            }
+            Some(Action::Beat) => self.song_from_beat(ctx),
+            _ => {}
+        }
+    }
+
+    /// Tells the files which cloud song is open, for the next start to go on with it.
+    fn keep_cloud_song(&mut self) {
+        let cloud = &self.cloud;
+        let known = match &cloud.bound {
+            Some(song) => Some((song.id.clone(), song.updated)),
+            None => cloud.unsaved_new.then(Default::default),
+        };
+        if known != self.cloud.known {
+            let song = match &self.cloud.bound {
+                Some(song) => serde_json::to_string(song).ok(),
+                None => known.is_some().then(String::new),
+            };
+            self.files.set_cloud_song(song);
+            self.cloud.known = known;
+        }
+    }
+
+    /// Whether the open song is in the cloud, in words.
+    fn save_state(&self) -> &'static str {
+        let cloud = &self.cloud;
+        match self.files.modified() {
+            _ if cloud.saving.is_some() => "Guardando…",
+            true if cloud.saves() && cloud.failed => "No se pudo guardar",
+            true if cloud.saves() => "Por guardar…",
+            true => "Cambios sin guardar",
+            false if cloud.bound.is_some() => "Guardado en la nube",
+            false => "",
+        }
+    }
+
+    /// The window's title: the song and whether it is saved.
+    fn show_saved(&mut self, ctx: &egui::Context) {
+        let mut title = String::from("YC Studio");
+        for part in [self.song.title.trim(), self.save_state()] {
+            if !part.is_empty() {
+                title = format!("{title} · {part}");
+            }
+        }
+        if title != self.cloud.title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.cloud.title = title;
+        }
+    }
+
     fn cloud_autosave(&mut self, ctx: &egui::Context) {
         let cloud = &self.cloud;
-        let writable = cloud.bound.as_ref().is_some_and(|s| s.access != "read");
-        if cloud.api.is_none()
-            || cloud.saving.is_some()
-            || !(writable || cloud.unsaved_new)
-            || !self.files.modified()
-        {
+        if cloud.saving.is_some() || !cloud.saves() || !self.files.modified() {
             return;
         }
         let waited = ctx.input(|i| i.time) - cloud.last_save;
@@ -1045,13 +1286,19 @@ impl HoneydewApp {
         if self.cloud.saving.is_some() || target.as_ref().is_some_and(|s| s.access == "read") {
             return;
         }
-        // A song without clips is never saved, so a blank editor cannot overwrite a cloud song.
+        // A song without clips never replaces one with them, so a blank editor cannot overwrite a cloud song.
+        let clips = has_clips(&self.song);
+        if !clips && self.cloud.had_clips && target.is_some() {
+            self.cloud.failed = true;
+            self.cloud.status =
+                "La canción quedó vacía: no reemplaza a la que está en la nube".into();
+            return;
+        }
         let (bytes, sounds) = match self.files.cloud_snapshot(&self.song) {
             Ok(snapshot) => snapshot,
             Err(e) => {
-                if explicit {
-                    self.cloud.status = e;
-                }
+                self.cloud.failed = true;
+                self.cloud.status = format!("No se pudo guardar: {e}");
                 return;
             }
         };
@@ -1067,6 +1314,7 @@ impl HoneydewApp {
             title
         };
         self.files.saved();
+        self.cloud.had_clips = clips;
         self.cloud.save_generation = self.cloud.generation;
         self.cloud.saving = Some(spawn(ctx, move || {
             api.save(target, folder, name, bytes, sounds)
@@ -1079,4 +1327,32 @@ enum Picked {
     Folder(String),
     Song(String),
     Sound(String, String),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_recorded_plugin_waits_on_disk_until_it_is_uploaded() {
+        let dir = std::env::temp_dir().join(format!("yc-uploads-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let files = vec![
+            ("Pad.sfz".to_owned(), b"sfz".to_vec()),
+            ("Pad/C4.wav".to_owned(), vec![0, 255]),
+        ];
+        let plugin = Captured {
+            name: "Pad".into(),
+            source: "Synth".into(),
+            percent: Some(94),
+            files: files.clone(),
+            request: None,
+        };
+        let folder = plugin.keep(&dir).unwrap();
+        let kept = Captured::kept(&folder).unwrap();
+        assert_eq!((kept.name.as_str(), kept.percent), ("Pad", Some(94)));
+        assert_eq!((kept.source.as_str(), kept.request), ("Synth", None));
+        assert_eq!(kept.files, files);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

@@ -48,13 +48,13 @@ struct Sound {
     path: String,
     hash: String,
 }
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, serde::Serialize)]
 pub(super) struct SongInfo {
     pub id: String,
     pub name: String,
     ext: String,
     size: usize,
-    updated: i64,
+    pub updated: i64,
     pub access: String,
     sounds: Vec<Sound>,
 }

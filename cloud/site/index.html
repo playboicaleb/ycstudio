@@ -297,6 +297,7 @@
     card.innerHTML = '<div class="head"><b></b><button type="button"></button></div><div class="progress"><div class="bar"><i></i></div><div class="row"><span></span><b></b></div></div>';
     const button = card.querySelector("button");
     let now = job;
+    const moves = job.id.startsWith("move-");
     const update = (next) => {
       // Answers may come out of order.
       if (next.state === now.state && next.done + next.skipped < now.done + now.skipped) return;
@@ -306,7 +307,7 @@
       card.querySelector("i").style.width = `${pct}%`;
       card.querySelector(".row b").textContent = `${pct}%`;
       card.querySelector(".row span").textContent =
-        now.state === "full" ? "La nube está llena. Conecta tu Google Drive (toca tu usuario) y toca Seguir." : `${now.done} de ${now.total} sonidos · ${BACKGROUND_IMPORTS ? "puedes salirte" : "si sales, sigue al volver"}`;
+        now.state === "full" ? "La nube está llena. Conecta tu Google Drive (toca tu usuario) y toca Seguir." : `${now.done} de ${now.total} ${moves ? "partes" : "sonidos"} · ${BACKGROUND_IMPORTS ? "puedes salirte" : "si sales, sigue al volver"}`;
       button.textContent = now.state === "full" ? "Seguir" : "Detener";
     };
     importing.set(job.id, update);
@@ -338,6 +339,7 @@
       }
       if (stopped || now.state !== "done") return;
       finish();
+      if (moves) return toast(now.skipped ? "Una parte de tus sonidos no se pudo mover y sigue en YC Studio. Toca Mover otra vez." : "Tus sonidos están en tu Drive ✓", 6000);
       toast(`${now.name}: ${now.done} sonidos guardados ✓${now.skipped ? ` (${now.skipped} no se pudieron bajar)` : ""}`, 6000);
       if (state.kind === "sounds") load();
     };
@@ -352,7 +354,7 @@
           update(now);
           return go();
         }
-        confirmSheet("¿Detener la importación? Lo que ya subió se queda.", "Detener", async () => {
+        confirmSheet(moves ? "¿Dejar de mover? Lo que ya está en tu Drive se queda ahí." : "¿Detener la importación? Lo que ya subió se queda.", "Detener", async () => {
           await api(`drive-imports/${enc(job.id)}`, { method: "DELETE" });
           finish();
           load();
@@ -1666,7 +1668,7 @@
       body.append(p);
       box.append(body);
       if (at.available && !connected) item(box, at.state ? "Volver a conectar" : "Conectar mi Drive", () => (location.href = "api/google/connect"));
-      if (at.state === "on" && at.left.parts) item(box, `Mover mis sonidos al Drive (${gigas(at.left.bytes)})`, () => { close(); moveToDrive(at.left.bytes); });
+      if (at.state === "on" && at.left.parts) item(box, `Mover mis sonidos al Drive (${gigas(at.left.bytes)})`, () => { close(); moveToDrive(); });
       if (connected) {
         const on = at.state === "on";
         item(box, on ? "Dejar de guardar en Drive" : "Guardar en Drive otra vez", async () => {
@@ -1683,37 +1685,16 @@
     });
   }
 
-  // The server moves them a part at a time while this page asks for it; stopping leaves the rest where it is.
-  function moveToDrive(total) {
-    let stopped = false;
-    sheet("Moviendo tus sonidos al Drive", (box, close) => {
-      box.insertAdjacentHTML("beforeend", '<div class="progress"><div class="bar"><i></i></div><div class="row"><span></span><b></b></div></div>');
-      item(box, "Detener", () => { stopped = true; close(); });
-      let moved = 0;
-      (async () => {
-        for (let misses = 0; !stopped; ) {
-          try {
-            const next = await api("google/move", { method: "POST" });
-            misses = 0;
-            if (next.done) {
-              close();
-              return toast("Tus sonidos están en tu Drive ✓", 5000);
-            }
-            moved += next.moved;
-            const pct = Math.min(100, Math.floor((100 * moved) / (total || 1)));
-            box.querySelector("i").style.width = `${pct}%`;
-            box.querySelector(".row b").textContent = `${pct}%`;
-            box.querySelector(".row span").textContent = `${gigas(moved)} de ${gigas(total)} · no cierres la página`;
-          } catch (err) {
-            if (++misses > 4 || err.message.startsWith("Conecta")) {
-              close();
-              return toast(err.message, 6000);
-            }
-            await new Promise((r) => setTimeout(r, 1500 * 2 ** misses));
-          }
-        }
-      })();
-    });
+  // The server moves them by itself; the card above the library shows how far it is.
+  async function moveToDrive() {
+    try {
+      const { done, import: job } = await api("google/move", { method: "POST" });
+      if (done) return toast("Tus sonidos están en tu Drive ✓", 5000);
+      showImport(job);
+      toast("Moviendo tus sonidos. Puedes cerrar la página: sigue solo.", 5000);
+    } catch (err) {
+      toast(err.message, 6000);
+    }
   }
 
   // Back from Google's page.
