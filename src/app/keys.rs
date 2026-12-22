@@ -183,7 +183,7 @@ impl HoneydewApp {
             Global::Tempo => navs.push(Nav::Toggle(Overlay::TempoEditor)),
             // Hides the main mixer, then focuses the editor.
             Global::FocusEditor => {
-                if self.nav.view == View::Mixer {
+                if matches!(self.nav.view, View::Mixer | View::ChannelRack) {
                     navs.push(Nav::Show(View::Playlist));
                 }
                 self.focus_panel(ctx, Panel::Editor);
@@ -212,7 +212,12 @@ impl HoneydewApp {
             Panel::Rack => focus::RACK,
             Panel::Mixer => focus::MIXER,
             Panel::Transport | Panel::Keyboard => focus::TRANSPORT,
-            Panel::Editor if matches!(self.nav.view, View::Playlist | View::Mixer) => {
+            Panel::Editor
+                if matches!(
+                    self.nav.view,
+                    View::Playlist | View::Mixer | View::ChannelRack
+                ) =>
+            {
                 focus::PLAYLIST
             }
             Panel::Editor => focus::EDITOR,

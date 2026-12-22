@@ -995,7 +995,7 @@ impl HoneydewApp {
                 follow(automation, c).map_or(View::Playlist, View::AutomationEditor)
             }
             View::AudioEditor(c) => follow(audio, c).map_or(View::Playlist, View::AudioEditor),
-            View::Playlist | View::Mixer => view,
+            View::Playlist | View::Mixer | View::ChannelRack => view,
         };
         self.shown = moved(self.shown);
         let (nav, selected) = (&mut self.nav, self.selected_channel);

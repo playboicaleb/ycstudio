@@ -201,6 +201,23 @@ pub(crate) fn cloud_autosave(name: Option<&str>, bytes: &[u8]) {
     }
 }
 
+/// Tells the host page's `lift(points)` how far up its `Biblioteca` button sits, off a view's own controls (0: its usual
+/// corner). Only a change is told.
+pub(crate) fn cloud_lift(points: f32) {
+    thread_local! {
+        static TOLD: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
+    }
+    if TOLD.replace(points) == points {
+        return;
+    }
+    let Some(cloud) = cloud() else { return };
+    if let Ok(f) = Reflect::get(&cloud, &JsValue::from_str("lift"))
+        && let Ok(f) = f.dyn_into::<web_sys::js_sys::Function>()
+    {
+        let _ = f.call1(&cloud, &JsValue::from_f64(f64::from(points)));
+    }
+}
+
 thread_local! {
     /// The user files whose bytes this session handed the cloud ([`cloud_sounds`]).
     static SENT: RefCell<std::collections::HashSet<String>> = RefCell::default();

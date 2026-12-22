@@ -1053,10 +1053,10 @@ impl HoneydewApp {
             }
             View::AutomationEditor(_) => slots.automation_editor.editor.end_touch(),
             View::AudioEditor(_) => slots.audio_editor.editor.end_touch(),
-            View::Playlist | View::Mixer | View::DrumEditor(_) => {}
+            View::Playlist | View::Mixer | View::ChannelRack | View::DrumEditor(_) => {}
         }
         let clips = &mut self.main_screen.clips;
-        if self.nav.view == View::Mixer
+        if matches!(self.nav.view, View::Mixer | View::ChannelRack)
             && clips.end_drag(&mut self.song, &mut self.audio.samples, &self.files)
         {
             edit = edit.max(Some(SongEdit::Final));
@@ -1074,7 +1074,7 @@ impl HoneydewApp {
             View::DrumEditor(channel)
             | View::AutomationEditor(channel)
             | View::AudioEditor(channel) => Some((channel, false)),
-            View::Playlist | View::Mixer => {
+            View::Playlist | View::Mixer | View::ChannelRack => {
                 let channel = self.selected_channel;
                 let current = self.current_track().filter(|&(c, _)| c == channel);
                 let lanes = self.song.channels.get(channel).map(|c| &c.lanes);
@@ -2428,9 +2428,11 @@ impl HoneydewApp {
                 // covers the bar; any other overlay but the strip covers everything.
                 let over = |o: &Overlay| !matches!(o, Overlay::Rack(_) | Overlay::KeyboardSettings);
                 let covered = self.nav.overlays.iter().any(over);
+                // The channel rack has no keys to resize.
+                let rows = self.nav.view == View::ChannelRack;
                 let grabbed = self
                     .main_screen
-                    .grab(ui, &metrics, covered, screen.height());
+                    .grab(ui, &metrics, covered || rows, screen.height());
                 let (mut regions, strip) = panel::panel_layout(
                     ui.ctx(),
                     screen,
@@ -2439,6 +2441,7 @@ impl HoneydewApp {
                     &mut self.settings,
                     &mut self.main_screen,
                     &mut self.nav.overlays,
+                    self.nav.view == View::ChannelRack,
                     &metrics,
                 );
                 // The rack slides in and out a step per frame; the view is laid out left of it.
@@ -2503,7 +2506,8 @@ impl HoneydewApp {
                 };
                 let mut navs = Vec::new();
                 // A clip editor opens under the playlist (`ui::split`); the mixer replaces both.
-                let editor = !matches!(self.nav.view, View::Playlist | View::Mixer);
+                let whole = matches!(self.nav.view, View::Mixer | View::ChannelRack);
+                let editor = !whole && self.nav.view != View::Playlist;
                 let view_rect = app.regions.editor;
                 let split = &mut self.main_screen.split;
                 let step = crate::ui::anim::step(ui.ctx(), crate::ui::anim::PANEL_KEEP);
@@ -2524,9 +2528,10 @@ impl HoneydewApp {
                     crate::ui::edit_keys::set_focus(&ctx, free && held);
                     egui::Id::new(id)
                 };
-                if self.nav.view == View::Mixer {
+                if whole {
+                    let view = self.nav.view;
                     focus::container(ui, keys(focus::MIXER, true), view_rect, |ui| {
-                        navs.extend(self.slots.view(View::Mixer, ui, &mut app));
+                        navs.extend(self.slots.view(view, ui, &mut app));
                     });
                 } else {
                     let (top, bottom, shown) = split.layout(view_rect, &metrics);
@@ -2630,6 +2635,14 @@ impl HoneydewApp {
                 self.main_screen
                     .chrome(ui, &cx, input, &regions, &mut actions);
                 views::drum_editor::after_chrome(&mut self.slots.drum_editor, ui, &mut app);
+                #[cfg(target_arch = "wasm32")]
+                crate::project_files::cloud_lift(
+                    match self.nav.view == View::ChannelRack && !self.main_screen.panel_hidden {
+                        true => regions.screen.bottom() - regions.transport.top(),
+                        false => 0.0,
+                    },
+                );
+                self.main_screen.no_tab = whole && self.nav.view == View::ChannelRack;
                 // The corner buttons go over the rack and under the other overlays.
                 let hue = app.song.channels.get(input.selected).map_or(0.0, |c| c.hue);
                 let ink = crate::theme::channel_color(hue, cx.theme).to_color32();
@@ -2831,6 +2844,16 @@ impl HoneydewApp {
                     self.insert_plugin_channel(self.song.channels.len(), uid, tick)
                 }
             }
+        }
+        // The channel rack's `Agregar sonido`: the rack stays under the new channel's picker.
+        if let Some(pick) = self.slots.channel_rack.add.take() {
+            match pick {
+                AddChannelPick::Kind(kind) => self.add_channel(kind, tick),
+                AddChannelPick::Plugin(uid) => {
+                    self.insert_plugin_channel(self.song.channels.len(), uid, tick)
+                }
+            }
+            self.nav.view = View::ChannelRack;
         }
         if let Some((at, pick)) = actions.insert {
             match pick {
@@ -4171,6 +4194,43 @@ mod tests {
         rig.click(CLOSE);
         assert_eq!(rig.app.nav.view, View::Mixer);
         assert!(rig.app.main_screen.panel_hidden);
+    }
+
+    #[test]
+    fn the_transport_opens_the_channel_rack_without_keys_and_its_steps_edit_the_song() {
+        let mut rig = Rig::with_drums_and_synth();
+        let button = egui::Id::new(("transport", "channel_rack"));
+        let keys = rig.app.settings.preferred_kbd_size;
+        rig.click_id(button);
+        assert_eq!(rig.app.nav.view, View::ChannelRack);
+        for _ in 0..40 {
+            rig.frame(vec![]);
+        }
+        // The rows have the keys' room; the panel's own height is kept.
+        let m = Metrics::new(&rig.ctx, rig.app.settings.ui_scale);
+        assert_eq!(
+            rig.app.main_screen.panel,
+            Some(rig.app.main_screen.collapsed(&m))
+        );
+        assert_eq!(rig.app.settings.preferred_kbd_size, keys);
+        let hits = |rig: &Rig| -> usize {
+            let lanes = rig.app.song.channels.iter().flat_map(|c| &c.lanes);
+            (lanes.filter(|l| l.kind == LaneKind::Drums))
+                .flat_map(|l| &l.clips)
+                .map(|c| c.events.len())
+                .sum()
+        };
+        let before = hits(&rig);
+        let first = m.u(1.5 + 0.6 + 0.65);
+        let width = rig.ctx.content_rect().width();
+        rig.click(egui::pos2(width - m.u(0.6), first));
+        rig.frame(vec![]);
+        assert_eq!(hits(&rig), before + 1);
+        rig.app.step(&rig.ctx.clone(), Step::Undo, 0);
+        rig.frame(vec![]);
+        assert_eq!(hits(&rig), before);
+        rig.click_id(button);
+        assert_eq!(rig.app.nav.view, View::Playlist);
     }
 
     #[test]
