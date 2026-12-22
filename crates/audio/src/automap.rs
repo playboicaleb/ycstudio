@@ -65,6 +65,9 @@ pub struct Knob {
     pub stepped: bool,
     /// By value; the anchor's own is among them, with no change.
     pub positions: Vec<Position>,
+    /// Another knob, by its place, that lets this one be heard, and where it stood when its positions were measured (an
+    /// oscillator's volume, for its wave): with that one at its anchor this does nothing.
+    pub gate: Option<(u16, f32)>,
 }
 
 /// A recording of the plugin.
@@ -163,6 +166,23 @@ impl Knob {
             false => (self.along(from) - self.along(to)).abs().min(1.0),
         };
         far * (miss(to) + 0.3 * miss(from)).max(miss(from))
+    }
+
+    /// How much of what it does is heard with every knob at `values`, 0 to 1.
+    fn open(&self, knobs: &[Self], values: &[f32]) -> f32 {
+        let Some((gate, open)) = self.gate else {
+            return 1.0;
+        };
+        let gate = usize::from(gate);
+        let Some((knob, &now)) = knobs.get(gate).zip(values.get(gate)) else {
+            return 0.0;
+        };
+        let t = ((now - knob.anchor) / (open - knob.anchor)).clamp(0.0, 1.0);
+        match knob.stepped {
+            true => t.round(),
+            // It is as another sound beside the anchor's: soon most of what is heard.
+            false => t.sqrt(),
+        }
     }
 
     fn mix(&self, (a, b, t): (usize, usize, f32), of: impl Fn(&Position) -> f32) -> f32 {
@@ -305,6 +325,13 @@ impl Map {
             source(&mut o, [s.point.unwrap_or_default().into(), 0], s);
         }
         o.f32(self.shift);
+        let gated = || (self.knobs.iter().enumerate()).filter_map(|(i, k)| Some((i, k.gate?)));
+        o.u32(gated().count());
+        for (i, (gate, open)) in gated() {
+            o.u32(i);
+            o.u32(gate.into());
+            o.f32(open);
+        }
         o.0
     }
 
@@ -348,6 +375,7 @@ impl Map {
                 anchor,
                 stepped,
                 positions,
+                gate: None,
             });
         }
         let source = |i: &mut In| {
@@ -401,6 +429,11 @@ impl Map {
             map.sources.push(one);
         }
         map.shift = i.f32().unwrap_or_default();
+        for _ in 0..i.count(12).unwrap_or_default() {
+            let (knob, gate, open) = (i.u32()?, i.u32()?, i.f32()?);
+            map.knobs.get(gate)?;
+            map.knobs.get_mut(knob)?.gate = Some((gate as u16, open));
+        }
         Some(map)
     }
 }
@@ -510,7 +543,7 @@ pub struct Mapped {
 fn pitch_of(map: &Map, values: &[f32]) -> f32 {
     (map.knobs.iter().zip(values))
         .filter(|(k, v)| !same(k.anchor, **v))
-        .map(|(k, v)| k.mix(k.around(*v), |p| p.pitch))
+        .map(|(k, v)| k.open(&map.knobs, values) * k.mix(k.around(*v), |p| p.pitch))
         .sum()
 }
 
@@ -521,10 +554,10 @@ impl Setting {
             if same(knob.anchor, value) {
                 continue;
             }
-            let around = knob.around(value);
+            let (around, open) = (knob.around(value), knob.open(&map.knobs, &values));
             for (key, held) in held.iter_mut().enumerate() {
                 for (band, held) in held.iter_mut().enumerate() {
-                    *held += knob.mix(around, |p| over(&p.change[key], band));
+                    *held += open * knob.mix(around, |p| over(&p.change[key], band));
                 }
             }
         }
@@ -646,6 +679,9 @@ impl Mapped {
         let preset = (self.settings.iter().filter(|s| s.own > 0.0))
             .map(|s| nearer(s.own, away_anchor, away(s)))
             .fold(0.0, f32::max);
+        let opens: Vec<f32> = (self.map.knobs.iter())
+            .map(|k| k.open(&self.map.knobs, &self.values))
+            .collect();
         // What has to be made of a recording of each setting, but for its key.
         let costs = self.settings.iter().map(|setting| {
             let own = match setting.own > 0.0 {
@@ -654,7 +690,8 @@ impl Mapped {
             };
             let knobs = self.map.knobs.iter().zip(&setting.values);
             let miss: f32 = (knobs.zip(&self.values))
-                .map(|((knob, &from), &to)| knob.apart(from, to))
+                .zip(&opens)
+                .map(|(((knob, &from), &to), open)| open * knob.apart(from, to))
                 .sum();
             let (mut sum, mut weight) = (0.0, 1e-6);
             for band in 0..BANDS {
@@ -748,11 +785,12 @@ impl Mapped {
         let mut far: Vec<(usize, usize, usize, f32, f32)> = Vec::new();
         let knobs = self.map.knobs.iter().zip(&self.values).zip(&setting.values);
         for (k, ((knob, &value), &from)) in knobs.enumerate() {
-            if same(from, value) {
+            let opens = [&self.values, &setting.values].map(|v| knob.open(&self.map.knobs, v));
+            if same(from, value) && same(opens[0], opens[1]) {
                 continue;
             }
-            for (value, sign) in [(value, 1.0), (from, -1.0)] {
-                if same(knob.anchor, value) {
+            for (value, sign) in [(value, opens[0]), (from, -opens[1])] {
+                if same(knob.anchor, value) || sign == 0.0 {
                     continue;
                 }
                 let (a, b, t) = knob.around(value);
