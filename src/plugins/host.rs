@@ -1111,6 +1111,7 @@ pub fn elsewhere(plugin: &PluginRef) -> Result<super::mapping::Open, String> {
             path: file.path.clone(),
             id: desc.id.clone(),
             state: own_state(desc, &plugin.state).into_owned(),
+            presets: Vec::new(),
         })
     })
 }

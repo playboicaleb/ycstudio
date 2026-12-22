@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 pub use honeydew_mapper::ARG;
 pub use honeydew_mapper::child::main as child_main;
-pub use honeydew_mapper::map::Mapped;
+pub use honeydew_mapper::map::{Lesson, Mapped, teachable};
 pub use honeydew_mapper::remote::Open;
 use honeydew_mapper::{map, remote::Remote};
 
@@ -20,7 +20,7 @@ pub struct Mapping {
 }
 
 impl Mapping {
-    pub fn new(name: &str, open: Open) -> Result<Self, String> {
+    pub fn new(name: &str, open: Open, lesson: Lesson) -> Result<Self, String> {
         let program = std::env::current_exe().map_err(|e| e.to_string())?;
         let stop = Arc::new(AtomicBool::new(false));
         let progress = Arc::new(Mutex::new(("abriendo el plugin".to_owned(), 0.0)));
@@ -32,8 +32,9 @@ impl Mapping {
             }
         };
         let work = move || {
-            let mapped = Remote::open(program, open, stopped)
-                .and_then(|(mut remote, about)| map::map(&name, &mut remote, &about, &tell));
+            let mapped = Remote::open(program, open, stopped).and_then(|(mut remote, about)| {
+                map::map(&name, &lesson, &mut remote, &about, &tell)
+            });
             let _ = find.send(mapped);
         };
         std::thread::Builder::new()

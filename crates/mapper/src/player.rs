@@ -19,9 +19,11 @@ const WARM: usize = TAIL / 8;
 
 pub struct Player {
     plugin: SharedPlugin,
-    state: Vec<u8>,
+    /// The state it was opened in, then its presets; and what each param stands at in each.
+    states: Vec<(Vec<u8>, Vec<f64>)>,
+    /// The one it is in.
+    now: usize,
     ids: Vec<u32>,
-    values: Vec<f64>,
     moved: BTreeSet<usize>,
     /// The knobs that are part of the sound.
     usable: Vec<usize>,
@@ -41,15 +43,7 @@ impl Player {
         if !state.is_empty() {
             p.load_state(&state);
         }
-        let (mut left, mut right) = ([0.0; BLOCK], [0.0; BLOCK]);
-        // Some take a state, or fill in their parameters, only once they play.
-        for _ in 0..8 {
-            match instrument {
-                true => p.process(RATE, &mut left, &mut right),
-                false => p.process_fx(RATE, &mut left, &mut right),
-            }
-            p.idle();
-        }
+        settle(&mut *p, instrument);
         let state = p.save_state().unwrap_or(state);
         let infos: Vec<_> = (0..p.param_count())
             .filter_map(|i| p.param_info(i))
@@ -83,14 +77,30 @@ impl Player {
         drop(p);
         let player = Self {
             plugin,
-            state,
+            states: vec![(state, listed.iter().map(|k| f64::from(k.value)).collect())],
+            now: 0,
             ids: infos.iter().map(|i| i.id).collect(),
-            values: listed.iter().map(|k| f64::from(k.value)).collect(),
             moved: BTreeSet::new(),
             usable: (0..listed.len()).filter(|&i| !listed[i].skip).collect(),
             voice: (!instrument).then(autotune_map::melody),
         };
         Some((player, listed))
+    }
+
+    /// Takes `state` for one of its presets, and says what each param stands at in it. `None` once the plugin stopped.
+    pub fn preset(&mut self, state: Vec<u8>) -> Option<Vec<f32>> {
+        let mut p = self.plugin.lock().ok()?;
+        p.load_state(&state);
+        settle(&mut *p, self.voice.is_none());
+        let was = &self.states[0].1;
+        let values: Vec<f64> = (self.ids.iter().zip(was))
+            .map(|(&id, &was)| p.param_value(id).unwrap_or(was))
+            .collect();
+        let state = p.save_state().unwrap_or(state);
+        let shown = values.iter().map(|&v| v as f32).collect();
+        self.states.push((state, values));
+        self.now = self.states.len() - 1;
+        p.stopped().is_none().then_some(shown)
     }
 
     /// The take; `None` once the plugin stopped.
@@ -99,20 +109,27 @@ impl Player {
         // Before any knob is set: with one waiting, it may hand it over in an empty block, which some plugins (all of
         // DISTRHO's) throw away.
         p.idle();
-        for i in std::mem::take(&mut self.moved) {
-            p.set_param(self.ids[i], self.values[i]);
+        let moved = std::mem::take(&mut self.moved);
+        let (state, values) = self.states.get(ask.state)?;
+        if ask.state != self.now {
+            p.load_state(state);
+            settle(&mut *p, self.voice.is_none());
+            self.now = ask.state;
+        }
+        for i in moved {
+            p.set_param(self.ids[i], values[i]);
         }
         // One that moved others along (a preset list, a mode) is undone by the whole state.
         let off = |(&id, &value): (&u32, &f64)| {
             p.param_value(id)
                 .is_some_and(|now| (now - value).abs() > 1e-3)
         };
-        if ask.clean != Clean::Knobs || self.ids.iter().zip(&self.values).any(off) {
-            p.load_state(&self.state);
+        if ask.clean != Clean::Knobs || self.ids.iter().zip(values).any(off) {
+            p.load_state(state);
         }
         if ask.manner.all {
             for &i in &self.usable {
-                p.set_param(self.ids[i], self.values[i]);
+                p.set_param(self.ids[i], values[i]);
             }
         }
         for &(i, value) in &ask.moved {
@@ -157,6 +174,18 @@ impl Player {
         }
         out.iter_mut().for_each(|side| side.truncate(length));
         p.stopped().is_none().then_some(out)
+    }
+}
+
+/// Some take a state, or fill in their parameters, only once they play.
+fn settle(p: &mut dyn Plugin, instrument: bool) {
+    let (mut left, mut right) = ([0.0; BLOCK], [0.0; BLOCK]);
+    for _ in 0..8 {
+        match instrument {
+            true => p.process(RATE, &mut left, &mut right),
+            false => p.process_fx(RATE, &mut left, &mut right),
+        }
+        p.idle();
     }
 }
 

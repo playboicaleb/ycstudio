@@ -16,6 +16,8 @@ pub struct Open {
     pub id: String,
     /// Its state, as [`os_host::Plugin::load_state`] takes it; empty for the plugin's own.
     pub state: Vec<u8>,
+    /// More states of it, that knobs may be turned from ([`Ask::state`](honeydew_audio::automap_make::Ask::state)).
+    pub presets: Vec<Vec<u8>>,
 }
 
 /// The child's answer to [`Open`].
@@ -25,6 +27,8 @@ pub enum Opened {
         instrument: bool,
         features: Vec<String>,
         listed: Vec<Listed>,
+        /// What each param stands at in each of [`Open::presets`].
+        presets: Vec<Vec<f32>>,
     },
     Failed(String),
 }

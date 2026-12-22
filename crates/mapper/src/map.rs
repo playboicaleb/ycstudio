@@ -3,7 +3,10 @@
 
 use std::collections::BTreeSet;
 
-use honeydew_audio::automap_make::{self, Ask, Audio, Clean, Fail, Listed, Manner, Stage};
+use honeydew_audio::automap::Map;
+use honeydew_audio::automap_make::{
+    self, Ask, Audio, Clean, Fail, Listed, Manner, Preset, Report, Stage,
+};
 use honeydew_audio::autotune_map;
 
 use crate::remote::{About, Remote};
@@ -21,14 +24,28 @@ pub struct Mapped {
     pub untouched: f32,
     /// How many knobs it has, and what the user is told besides.
     pub knobs: usize,
+    /// How alike each preset it was given is ([`Report::presets`]).
+    pub presets: Vec<Option<(f32, f32)>>,
+    /// It is the map there was, that learned more.
+    pub trained: bool,
     pub notes: Vec<String>,
     /// What was tried, for who works on this.
     pub log: Vec<String>,
 }
 
+/// What there is to learn besides the plugin itself.
+#[derive(Clone, Debug, Default)]
+pub struct Lesson {
+    /// The keys each of [`Open::presets`](crate::remote::Open::presets) is played on, the most played first.
+    pub keys: Vec<Vec<u8>>,
+    /// The map there is, which the plugin was opened to stand as: it learns the presets and goes on practising.
+    pub known: Option<Vec<u8>>,
+}
+
 /// Maps the plugin `remote` plays. The error is for the user.
 pub fn map(
     name: &str,
+    lesson: &Lesson,
     remote: &mut Remote,
     about: &About,
     tell: &dyn Fn(&str, f32),
@@ -41,7 +58,21 @@ pub fn map(
         ));
     }
     let mapped = match about.instrument {
-        true => instrument(name, listed, &mut |ask| remote.take(ask), tell),
+        true => {
+            let mut keys = lesson.keys.iter().cloned();
+            let presets = about.presets.iter().map(|values| Preset {
+                values: values.clone(),
+                keys: keys.next().unwrap_or_default(),
+            });
+            let presets: Vec<Preset> = presets.collect();
+            let known = lesson.known.as_deref().and_then(teachable);
+            instrument(
+                name,
+                (listed, &presets, known),
+                &mut |ask| remote.take(ask),
+                tell,
+            )
+        }
         false => corrector(name, listed, &mut |ask| remote.take(ask), tell),
     };
     let mut mapped =
@@ -74,22 +105,47 @@ fn sort(features: &[String]) -> &'static str {
 
 type Play<'a> = dyn FnMut(Ask) -> Result<Audio, Fail> + 'a;
 
+/// The map in `data`, if it can go on learning: one made before that has not what it takes.
+pub fn teachable(data: &[u8]) -> Option<Map> {
+    Map::read(data).filter(|map| map.shift > 0.0)
+}
+
 fn instrument(
     name: &str,
-    listed: &[Listed],
+    (listed, presets, known): (&[Listed], &[Preset], Option<Map>),
     play: &mut Play,
     tell: &dyn Fn(&str, f32),
 ) -> Option<Mapped> {
-    let (map, report) = automap_make::make(name, listed, play, &mut |stage, done| match stage {
+    let mut said = |stage, done| match stage {
         Stage::Listening => tell("buscando qué perillas suenan", 0.3 * done),
-        Stage::Measuring => tell("grabando cada perilla", 0.3 + 0.6 * done),
+        Stage::Measuring => tell("grabando cada perilla", 0.3 + 0.2 * done),
+        Stage::Presets => tell("grabando los presets de tu canción", 0.5 + 0.1 * done),
+        Stage::Practicing => tell("practicando donde se parece menos", 0.6 + 0.3 * done),
         Stage::Checking => tell("comprobando el parecido", 0.9 + 0.1 * done),
-    })?;
-    let log = (report.notes.iter().zip(&report.map))
+    };
+    // One whose sound is no longer the map's, or whose knobs are others now, is mapped anew.
+    let known = known.filter(|map| {
+        (map.knobs.iter())
+            .all(|k| (listed.get(k.param as usize)).is_some_and(|now| now.name == k.name))
+    });
+    let more = known.and_then(|map| automap_make::train(map, presets, play, &mut said));
+    let trained = more.is_some();
+    let (map, report): (Map, Report) = match more {
+        Some(more) => more,
+        None => automap_make::make(name, listed, presets, play, &mut said)?,
+    };
+    let mut log: Vec<String> = (report.notes.iter().zip(&report.map))
         .zip(report.itself.iter().zip(&report.untouched))
         .map(|((note, ours), (itself, still))| {
             format!("{ours:.2} (itself {itself:.2}, untouched {still:.2}) {note}")
+        })
+        .collect();
+    for of in &report.presets {
+        log.push(match of {
+            Some((knobs, now)) => format!("preset: {knobs:.2} by its knobs, {now:.2} recorded"),
+            None => "preset: not learned".into(),
         });
+    }
     Some(Mapped {
         data: map.write(),
         likeness: map.likeness,
@@ -103,7 +159,9 @@ fn instrument(
             }
             (heard, all) => format!("Suenan {heard} de sus {all} perillas"),
         }],
-        log: log.collect(),
+        log,
+        presets: report.presets,
+        trained,
     })
 }
 
@@ -115,6 +173,7 @@ fn corrector(
 ) -> Option<Mapped> {
     let mut through = |moved: &[(usize, f32)]| {
         play(Ask {
+            state: 0,
             clean: Clean::Knobs,
             manner: Manner::default(),
             moved: moved.iter().map(|&(i, v)| (i, f64::from(v))).collect(),
@@ -143,5 +202,7 @@ fn corrector(
         notes,
         data: [autotune_map::MAGIC, &serde_json::to_vec(&map).ok()?].concat(),
         log: report.notes,
+        presets: Vec::new(),
+        trained: false,
     })
 }

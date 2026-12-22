@@ -13,7 +13,7 @@ use crate::{RATE, wire};
 pub(crate) const TOKEN: &str = "YCMAP_TOKEN";
 
 /// Loads plugin file `path` of `format`.
-fn load(path: &Path, format: Format) -> Result<Arc<dyn Library>, String> {
+pub fn load(path: &Path, format: Format) -> Result<Arc<dyn Library>, String> {
     match format {
         Format::Clap => os_clap::Library::load(path).map(|l| l as Arc<dyn Library>),
         Format::Vst3 => os_vst3::Module::load(path).map(|l| l as Arc<dyn Library>),
@@ -34,11 +34,16 @@ fn open(open: Open) -> Result<(Player, Opened), String> {
         return Err("no arranca".into());
     }
     let instrument = desc.is_instrument();
-    let (player, listed) = Player::new(plugin, instrument, open.state).ok_or("se cerró")?;
+    let (mut player, listed) = Player::new(plugin, instrument, open.state).ok_or("se cerró")?;
+    let presets = (open.presets.into_iter())
+        .map(|state| player.preset(state))
+        .collect::<Option<_>>()
+        .ok_or("se cerró")?;
     let ready = Opened::Ready {
         instrument,
         features: desc.features,
         listed,
+        presets,
     };
     Ok((player, ready))
 }
@@ -130,5 +135,6 @@ fn pump() {
             }
         }
     }
+    #[cfg(unix)]
     os_host::runloop::dispatch();
 }

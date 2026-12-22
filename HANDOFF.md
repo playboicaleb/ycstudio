@@ -103,7 +103,7 @@ Update this file after each task (DONE + commit hash). The full task description
       DISTRHO's plugins throw away. The released note of a map also came 21 ms late (`automap::Mapped::piece`).
     - Blind, before and after: Nekobi 21% to 90%, ZynAddSubFX 76% to 88%, Kars 58% to 67% (76% alike to itself),
       amsynth 69% to 72%. Surge XT 72%, Dexed 61%. An effect that is no pitch corrector is refused with its reason.
-    Next: training (practice where the copy is least alike, knobs together, presets, the songs' settings), Pro-Q.
+    Next: 6r, then Pro-Q.
 6p. The web editor's lag (2026-12-22). Picture: on the web a frame starts cleared to the theme's background and nothing
     fills it again (`app::CLEARED`), and `studio-cloud.js` asks for a WebGL canvas without antialiasing or depth. Sound: it
     is rendered on the page's own thread, 46 ms at a time, so keep an edit short: `generators::knobs` keeps the Knobs'
@@ -113,6 +113,19 @@ Update this file after each task (DONE + commit hash). The full task description
    every channel, opened by the grid button of the transport bar. Drum pads are steps, instruments are small notes that
    open the piano roll; mute, volume, mixer number, swing, one or two bars. Checked on an iPhone-sized browser, not on a
    real iPhone or Mac. Later: patterns ("Patrón 1").
+
+6r. DONE A mapped plugin learns (`automap_make::Learner`, 2026-12-22). Several knobs moved at once lost the most (50 to 70%
+    alike), and only a recording of that very setting gives it back (95%), so a map keeps whole settings (`automap::Point`)
+    and plays from the nearest (`Mapped::choose`).
+    - `presets`: the plugin's states in the song, each recorded on the keys its track plays. Mapping a plugin that has its
+      copy already trains that copy (`automap_make::train`) from `General`'s state. A preset of amsynth's went from 8% to
+      93%, of Dexed's from 35% to 86%, in 2 to 5 s each. `Point::own` is what a preset has that no mapped knob says, and
+      `Map::others` the params that only tell presets apart.
+    - `practise`: random settings are listened to, the least alike are recorded, and it is all dropped if the blind check
+      does not gain. Blind: amsynth 73% to 79%, Surge XT 73% to 77% (81% with 14 MB instead of 6: `MOST_SPARE`).
+    - A map is once in a song's file and once among a plugin's presets (`plugins::maps::SHARED`).
+    - `ycmap --presets N` tries it. `crates/mapper` has to build on Windows too: `cargo check -p honeydew-mapper --target
+      x86_64-pc-windows-gnu` with `g++-mingw-w64-x86-64`.
 
 ## Task details
 

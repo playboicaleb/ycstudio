@@ -51,6 +51,65 @@ pub fn has(module: &ModuleInstance) -> bool {
     data(module).is_some()
 }
 
+/// The data of a plugin whose map is told once: a preset's, whose map is its plugin's general one, or a song's module's,
+/// after the first with that map. A map is megabytes.
+pub const SHARED: &[u8] = b"YCSHARE\0";
+
+/// Whether `module` says its map is elsewhere ([`SHARED`]).
+pub fn shares(module: &ModuleInstance) -> bool {
+    module.file.custom_data.as_deref() == Some(SHARED)
+}
+
+/// The name of the plugin of `module`, and what kind it is.
+fn plugin_of(module: &ModuleInstance) -> Option<(u16, String)> {
+    let plugin = module.file.plugin.as_deref()?;
+    Some((module.type_id, plugin.name.to_lowercase()))
+}
+
+/// `song` with each map in it once, for its file; `None` where that is how it is.
+pub fn share(song: &Song) -> Option<Song> {
+    let modules = || song.channels.iter().flat_map(|c| &c.rack.modules);
+    let mut told: Vec<&ModuleInstance> = Vec::new();
+    let mut again = Vec::new();
+    for (i, module) in modules().enumerate().filter(|(_, m)| has(m)) {
+        match told.iter().find(|t| plugin_of(t) == plugin_of(module)) {
+            None => told.push(module),
+            Some(first) if first.file.custom_data == module.file.custom_data => again.push(i),
+            Some(_) => {}
+        }
+    }
+    if again.is_empty() {
+        return None;
+    }
+    let mut song = song.clone();
+    let modules = song.channels.iter_mut().flat_map(|c| &mut c.rack.modules);
+    for (_, module) in modules.enumerate().filter(|(i, _)| again.contains(i)) {
+        module.file.custom_data = Some(SHARED.to_vec());
+    }
+    Some(song)
+}
+
+/// Undoes [`share`]. One whose map is not in the song is left without, as a plugin that was never mapped.
+pub fn unshare(song: &mut Song) {
+    let modules = || song.channels.iter().flat_map(|c| &c.rack.modules);
+    if !modules().any(shares) {
+        return;
+    }
+    let mut maps = Vec::new();
+    for module in modules().filter(|m| has(m)) {
+        let plugin = plugin_of(module);
+        if maps.iter().all(|m: &(_, Vec<u8>)| m.0 != plugin) {
+            maps.extend(module.file.custom_data.clone().map(|data| (plugin, data)));
+        }
+    }
+    let modules = song.channels.iter_mut().flat_map(|c| &mut c.rack.modules);
+    for module in modules.filter(|m| shares(m)) {
+        let plugin = plugin_of(module);
+        let map = maps.iter().find(|m| m.0 == plugin);
+        module.file.custom_data = map.map(|m| m.1.clone());
+    }
+}
+
 /// Gives `module`, a plugin whose map the user has, that map. Whether it has one now.
 pub fn complete(module: &mut ModuleInstance) -> bool {
     if has(module) {
@@ -141,7 +200,7 @@ pub fn link(song: &mut Song) -> bool {
     if !(song.channels.iter()).any(|c| c.rack.modules.iter().any(plugin)) {
         return false;
     }
-    let maps = super::cloud::presets(has);
+    let maps = super::cloud::presets(|m| has(m) || shares(m));
     let mut linked = false;
     let modules = (song.channels.iter_mut()).flat_map(|c| {
         let name = c.name.trim().to_owned();
@@ -151,6 +210,7 @@ pub fn link(song: &mut Song) -> bool {
         if !plugin(module) {
             continue;
         }
+        let size_now = module.file.custom_data.as_ref().map_or(0, Vec::len);
         let old = has(module).then(|| likeness(module).unwrap_or(0.0));
         let (type_id, preset) = (module.type_id, module.file.preset_name.clone());
         let Some(plugin) = module.file.plugin.as_deref_mut() else {
@@ -172,10 +232,24 @@ pub fn link(song: &mut Song) -> bool {
         let Some(map) = found else {
             continue;
         };
-        if map.file.custom_data == module.file.custom_data {
+        // Its map is the general one's, where it only says so.
+        let whole = match shares(map) {
+            true => maps.iter().filter(same).find(|m| has(m)),
+            false => Some(map),
+        };
+        let Some(whole) = whole else {
+            continue;
+        };
+        if whole.file.custom_data == module.file.custom_data {
             continue;
         }
-        if old.is_some_and(|old| likeness(map).unwrap_or(0.0) <= old + 1e-4) {
+        // One that learned more is better too, though it may be as alike where it was checked.
+        let size = |m: &ModuleInstance| m.file.custom_data.as_ref().map_or(0, Vec::len);
+        let better = |old: f32| {
+            let new = likeness(whole).unwrap_or(0.0);
+            new > old + 1e-4 || new > old - 0.05 && size(whole) > size_now
+        };
+        if old.is_some_and(|old| !better(old)) {
             continue;
         }
         // An .flp says nothing of the knobs of a plugin that is not here: they start where they were mapped.
@@ -186,7 +260,7 @@ pub fn link(song: &mut Song) -> bool {
             module.params.truncate(1);
             module.params.extend(map.params.iter().skip(1));
         }
-        module.file.custom_data.clone_from(&map.file.custom_data);
+        module.file.custom_data.clone_from(&whole.file.custom_data);
         linked = true;
     }
     linked

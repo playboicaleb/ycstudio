@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::project_files::mem::MemFiles;
+use crate::song::ModuleInstance;
 use crate::ui::track_menu::TrackOp;
 
 fn capture(kind: SynthKind) -> Rig {
@@ -504,6 +505,62 @@ fn a_songs_plugin_takes_its_map_and_a_better_one() {
     list(0.5);
     assert!(!maps::link(&mut song));
     assert_eq!(of(&song).0, better);
+}
+
+/// A map is in a song's file once, whatever number of its modules play it, and in its plugin's general preset once.
+#[test]
+fn a_map_is_kept_once() {
+    use crate::plugins::{cloud, maps};
+    use crate::song::plugin::{PLUGIN_INSTRUMENT, PluginRef};
+    let map = honeydew_audio::automap::Map {
+        plugin: "Once Test".into(),
+        others: vec![(0, 0.5); 5000],
+        ..Default::default()
+    };
+    let module = |preset: &str| {
+        let mut module = ModuleInstance::new(PLUGIN_INSTRUMENT, 0);
+        module.file.preset_name = preset.into();
+        module.file.custom_data = Some(map.write());
+        module.file.plugin = Some(Box::new(PluginRef {
+            name: "Once Test".into(),
+            ..PluginRef::default()
+        }));
+        module
+    };
+    let mut song = Song::default();
+    let kind = ChannelKind::Synth(SynthKind::SoundFontPlayer);
+    for at in 1..4 {
+        let index = song.insert_channel(at, kind).unwrap();
+        let rack = &mut song.channels[index].rack;
+        rack.modules.clear();
+        let id = rack.add(PLUGIN_INSTRUMENT);
+        rack.get_mut(id).unwrap().load_preset(module("Bass"));
+    }
+    let bytes = crate::flm::write(&song).unwrap();
+    assert!(bytes.len() < 2 * map.write().len(), "{}", bytes.len());
+    let read = crate::flm::read(&bytes).unwrap();
+    for channel in &read.channels[1..4] {
+        let data = &channel.rack.modules[0].file.custom_data;
+        assert_eq!(data.as_deref(), Some(&map.write()[..]));
+    }
+
+    let list = |preset: ModuleInstance| {
+        let name = preset.file.preset_name.clone();
+        let path = format!("\u{1}plugins/Once Test/{name}/{name}.flmpst");
+        let kind = cloud::Kind::Preset(std::sync::Arc::new(preset));
+        cloud::register(&path, "Once Test", true, kind);
+    };
+    let mut lead = module("Lead");
+    lead.file.custom_data = Some(maps::SHARED.to_vec());
+    list(lead);
+    let (uid, _) = cloud::of("Once Test")[0].clone();
+    assert!(cloud::get(uid).is_none(), "nothing to play yet");
+    list(module("General"));
+    assert_eq!(cloud::of("Once Test").len(), 2);
+    let cloud::Kind::Preset(lead) = cloud::get(uid).unwrap().kind else {
+        panic!("a preset");
+    };
+    assert!(maps::has(&lead) && lead.file.preset_name == "Lead");
 }
 
 /// An `.flp`'s samples that are only in the cloud library come by themselves; one that could be two waits for a choice.

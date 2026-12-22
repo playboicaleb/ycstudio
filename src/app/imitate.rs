@@ -14,8 +14,8 @@ use honeydew_audio::sample::decode_with_limit;
 
 use super::HoneydewApp;
 use super::capture::{BUSY, Captured, Recording};
-use crate::plugins::cloud::GENERAL;
-use crate::plugins::mapping::{Mapped, Mapping};
+use crate::plugins::cloud::{self, GENERAL};
+use crate::plugins::mapping::{Lesson, Mapped, Mapping, teachable};
 use crate::project_files::export::{Done, Export, Exporting, Job, NO_AUDIO_RATE, Split};
 use crate::render::{Remainder, RenderError};
 use crate::sample_cache::reader;
@@ -127,6 +127,7 @@ impl HoneydewApp {
         let instrument = module.type_id == PLUGIN_INSTRUMENT;
         // Every sound the song makes with it becomes a preset, named as its track.
         let mut presets: Vec<(String, ModuleInstance)> = Vec::new();
+        let mut lesson = Lesson::default();
         for channel in &song.channels {
             let of = |m: &&ModuleInstance| {
                 m.type_id == module.type_id
@@ -140,13 +141,42 @@ impl HoneydewApp {
                 let taken = |n: &str| n == GENERAL || presets.iter().any(|p| p.0 == n);
                 let name = crate::token_map::free(name, |n| taken(n));
                 presets.push((name, theirs.clone()));
+                lesson.keys.push(capture::keys(channel));
             }
         }
         let copy = (!instrument).then(|| copy_name(source, &module));
-        let mapping = crate::plugins::elsewhere(plugin).and_then(|open| Mapping::new(&name, open));
+        // The copy there is learns these presets, from the sound it was mapped at.
+        let general = (cloud::of(&name).first())
+            .filter(|(_, preset)| instrument && preset == GENERAL)
+            .and_then(|(uid, _)| match cloud::get(uid)?.kind {
+                cloud::Kind::Preset(general) => Some(general),
+                _ => None,
+            })
+            .filter(|general| {
+                (general.file.custom_data.as_deref()).is_some_and(|d| teachable(d).is_some())
+            });
+        let from = general.as_deref().unwrap_or(&module);
+        let said = match general.is_some() {
+            true => {
+                format!("Entrenando tu copia de «{name}» con esta canción. Deja la app abierta.")
+            }
+            false => format!("Mapeando «{name}» solo. Deja la app abierta."),
+        };
+        lesson.known = (general.as_ref()).and_then(|g| g.file.custom_data.clone());
+        let mapping = (from.file.plugin.as_deref())
+            .ok_or_else(|| FAILED_MAP.to_owned())
+            .and_then(crate::plugins::elsewhere)
+            .and_then(|mut open| {
+                for (_, theirs) in presets.iter().filter(|_| instrument) {
+                    let theirs = theirs.file.plugin.as_deref().ok_or(FAILED_MAP)?;
+                    open.presets.push(crate::plugins::elsewhere(theirs)?.state);
+                }
+                Mapping::new(&name, open, lesson)
+            });
+        let module = general.as_deref().cloned().unwrap_or(module);
         match mapping {
             Ok(mapping) => {
-                (self.files).flash(format!("Mapeando «{name}» solo. Deja la app abierta."));
+                self.files.flash(said);
                 self.mappings.push(MappingOf {
                     name,
                     module,
@@ -207,6 +237,9 @@ impl HoneydewApp {
             self.files.message = Some(vec![title, why]);
             return;
         }
+        let presets_alike: Vec<_> = (of.presets.iter().map(|p| p.0.clone()))
+            .zip(mapped.presets.iter().copied())
+            .collect();
         let presets = std::iter::once((GENERAL.to_owned(), of.module)).chain(of.presets);
         let mut names = Vec::new();
         let mut uploads = false;
@@ -234,8 +267,12 @@ impl HoneydewApp {
             names.push(name);
         }
         self.maps_looked = f64::NEG_INFINITY;
+        let done = match mapped.trained {
+            true => "aprendió de esta canción",
+            false => "quedó mapeado",
+        };
         let mut lines = vec![
-            format!("«{}» quedó mapeado", of.name),
+            format!("«{}» {done}", of.name),
             format!(
                 "{} perillas. Se parece {percent}% en ajustes que no había medido",
                 mapped.knobs
@@ -248,7 +285,15 @@ impl HoneydewApp {
                 100.0 * mapped.itself
             ));
         }
-        lines.extend([format!("Presets: {}", names.join(", "))]);
+        for (name, alike) in presets_alike {
+            lines.push(match alike {
+                Some((_, now)) => format!("{name}: {:.0}%", 100.0 * now),
+                None => format!("{name}: no sonó, así que toca con las perillas"),
+            });
+        }
+        if mapped.presets.is_empty() {
+            lines.push(format!("Presets: {}", names.join(", ")));
+        }
         lines.extend(mapped.notes);
         lines.push(match uploads {
             true => "Se está subiendo a tu cuenta, en Plugins".into(),

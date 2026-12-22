@@ -92,6 +92,20 @@ pub fn played(channel: &Channel) -> Option<Vec<(u8, u8)>> {
     Some(notes)
 }
 
+/// The keys the channel plays, the most played first.
+pub fn keys(channel: &Channel) -> Vec<u8> {
+    let events = (channel.lanes.iter().flat_map(|l| &l.clips)).flat_map(|c| &c.events);
+    let mut times = [0u32; 128];
+    for event in events {
+        if let Event::Note { key, .. } = event {
+            times[usize::from(*key).min(127)] += 1;
+        }
+    }
+    let mut keys: Vec<u8> = (0..128).filter(|&k| times[usize::from(k)] > 0).collect();
+    keys.sort_by_key(|&k| std::cmp::Reverse(times[usize::from(k)]));
+    keys
+}
+
 /// Names the sound of what is recorded of the channel ([`recorded`]): the same for the same modules with their knobs where they are, a plugin's as
 /// its instance has them now.
 #[cfg(desktop)]

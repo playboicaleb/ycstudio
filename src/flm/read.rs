@@ -56,7 +56,8 @@ pub fn read_with_notices(bytes: &[u8]) -> Result<(Song, Vec<String>), FlmError> 
         budget: BUDGET_BASE.saturating_add(bytes.len().saturating_mul(2)),
         notices: Vec::new(),
     };
-    let song = reader.song(bytes)?;
+    let mut song = reader.song(bytes)?;
+    crate::plugins::maps::unshare(&mut song);
     Ok((song, reader.notices))
 }
 

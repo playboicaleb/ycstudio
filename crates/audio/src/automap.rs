@@ -29,6 +29,10 @@ pub const MOMENTS: usize = 47;
 pub const KNOB_KEYS: [u8; 2] = [48, 72];
 /// A change is stored in steps of this many decibels.
 pub const STEP_DB: f32 = 0.75;
+/// Two positions farther apart than this in a band, dB, are mixed as volumes.
+const FAR_DB: f32 = 15.0;
+/// This far down, dB, there is nothing: a change cannot say how much less.
+const NOTHING_DB: f32 = -90.0;
 /// The most a recording is made louder in a band, dB.
 const MOST_BOOST: f32 = 30.0;
 
@@ -68,6 +72,8 @@ pub struct Knob {
 pub struct Source {
     /// The knob off its anchor and its position; `None` is the anchor.
     pub at: Option<(u16, u16)>,
+    /// The [`Map::points`] it is of instead, with several knobs off theirs.
+    pub point: Option<u16>,
     pub key: u8,
     /// The frame it was let go at.
     pub hold: u32,
@@ -80,6 +86,16 @@ pub struct Source {
 
 /// [`Source::sound`]; `None` inside where it doesn't decode.
 pub type Decoded = Arc<OnceLock<Option<Arc<Sound>>>>;
+
+/// Knobs set together and recorded as they stood: a preset, or a place knobs measured one by one do not add up to.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Point {
+    /// Each knob off its anchor, by its place in [`Map::knobs`] and, after them, [`Map::others`]; and its value.
+    pub knobs: Vec<(u16, f32)>,
+    /// How far, 0 to 1, the sound is from what the map makes of these values without it: what a preset has that no
+    /// mapped knob says.
+    pub own: f32,
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct Map {
@@ -94,7 +110,15 @@ pub struct Map {
     pub sources: Vec<Source>,
     /// How many [`HOP`]s its moments are apart, 1 at least: a slow sound is measured for longer. 0 says 1.
     pub pace: u32,
+    pub points: Vec<Point>,
+    /// The plugin's other params, with the anchor's values: they only tell its presets apart.
+    pub others: Vec<(u32, f32)>,
+    /// What playing a recording a semitone off costs, as [`Mapped::choose`] counts; 0 says [`SHIFT`].
+    pub shift: f32,
 }
+
+/// [`Map::shift`] of a sound that is moved well.
+pub const SHIFT: f32 = 0.8;
 
 pub(crate) fn edge(band: f64) -> f64 {
     30.0 * 600f64.powf(band / BANDS as f64)
@@ -118,10 +142,37 @@ impl Knob {
         }
     }
 
+    /// How many positions along its turn `value` is.
+    fn along(&self, value: f32) -> f32 {
+        let (a, _, t) = self.around(value);
+        a as f32 + t
+    }
+
+    /// How far a recording with this knob at `from` is from one with it at `to`, as what filtering does not reach.
+    fn apart(&self, from: f32, to: f32) -> f32 {
+        if same(from, to) {
+            return 0.0;
+        }
+        let miss = |value| match same(value, self.anchor) {
+            true => 0.0,
+            false => self.mix(self.around(value), |p| p.miss),
+        };
+        // Between two positions the nearer one's recording stands for both.
+        let far = match same(from, self.anchor) || same(to, self.anchor) {
+            true => 1.0,
+            false => (self.along(from) - self.along(to)).abs().min(1.0),
+        };
+        far * (miss(to) + 0.3 * miss(from)).max(miss(from))
+    }
+
     fn mix(&self, (a, b, t): (usize, usize, f32), of: impl Fn(&Position) -> f32) -> f32 {
         let (a, b) = (of(&self.positions[a]), of(&self.positions[b]));
         a + (b - a) * t
     }
+}
+
+fn same(a: f32, b: f32) -> bool {
+    (a - b).abs() <= 1e-5
 }
 
 fn between_keys(key: f32) -> f32 {
@@ -180,6 +231,20 @@ pub fn likeness(bytes: &[u8]) -> Option<f32> {
 }
 
 impl Map {
+    /// Where the plugin's param `param` is among its knobs and the others.
+    pub fn place(&self, param: usize) -> Option<usize> {
+        let knobs = self.knobs.iter().map(|k| k.param);
+        knobs
+            .chain(self.others.iter().map(|o| o.0))
+            .position(|p| p as usize == param)
+    }
+
+    /// The anchor's value of each.
+    pub fn anchor(&self) -> Vec<f32> {
+        let knobs = self.knobs.iter().map(|k| k.anchor);
+        knobs.chain(self.others.iter().map(|o| o.1)).collect()
+    }
+
     pub fn write(&self) -> Vec<u8> {
         let mut o = Out(MAGIC.to_vec());
         o.bytes(self.plugin.as_bytes());
@@ -203,20 +268,43 @@ impl Map {
                 o.0.extend(p.change.iter().flatten().map(|&x| x as u8));
             }
         }
-        o.u32(self.sources.len());
-        for s in &self.sources {
-            let (knob, position) = s.at.map_or((usize::MAX, 0), |(k, p)| (k.into(), p.into()));
+        let source = |o: &mut Out, [of, position]: [usize; 2], s: &Source| {
             let (from, to) = s.looped.unwrap_or_default();
-            for x in [knob, position, s.key.into()] {
+            for x in [of, position, s.key.into()] {
                 o.u32(x);
             }
             for x in [s.hold, from, to] {
                 o.u32(x as usize);
             }
             o.bytes(&s.ogg);
+        };
+        let pointed = |s: &&Source| s.point.is_some();
+        o.u32(self.sources.iter().filter(|s| !pointed(s)).count());
+        for s in self.sources.iter().filter(|s| !pointed(s)) {
+            let of = s.at.map_or([usize::MAX, 0], |(k, p)| [k.into(), p.into()]);
+            source(&mut o, of, s);
         }
-        // After all that a map without it had.
+        // After all that a map without them had: an older reader plays what it knows.
         o.u32(self.pace as usize);
+        o.u32(self.others.len());
+        for &(param, value) in &self.others {
+            o.u32(param as usize);
+            o.f32(value);
+        }
+        o.u32(self.points.len());
+        for point in &self.points {
+            o.f32(point.own);
+            o.u32(point.knobs.len());
+            for &(knob, value) in &point.knobs {
+                o.u32(knob.into());
+                o.f32(value);
+            }
+        }
+        o.u32(self.sources.iter().filter(pointed).count());
+        for s in self.sources.iter().filter(pointed) {
+            source(&mut o, [s.point.unwrap_or_default().into(), 0], s);
+        }
+        o.f32(self.shift);
         o.0
     }
 
@@ -262,26 +350,57 @@ impl Map {
                 positions,
             });
         }
-        for _ in 0..i.count(28)? {
-            let (knob, position, key) = (i.u32()?, i.u32()?, i.u32()?);
+        let source = |i: &mut In| {
+            let (of, position, key) = (i.u32()?, i.u32()?, i.u32()?);
             let [hold, from, to] = [i.u32()?, i.u32()?, i.u32()?];
-            let at = match knob == u32::MAX as usize {
-                true => None,
-                false => {
-                    map.knobs.get(knob)?.positions.get(position)?;
-                    Some((knob as u16, position as u16))
-                }
-            };
-            map.sources.push(Source {
-                at,
+            let source = Source {
+                at: None,
+                point: None,
                 key: u8::try_from(key).ok()?.min(127),
                 hold: hold as u32,
                 looped: (to > from).then_some((from as u32, to as u32)),
                 ogg: i.bytes()?.into(),
                 sound: Decoded::default(),
-            });
+            };
+            Some((of, position, source))
+        };
+        for _ in 0..i.count(28)? {
+            let (knob, position, mut one) = source(&mut i)?;
+            if knob != u32::MAX as usize {
+                map.knobs.get(knob)?.positions.get(position)?;
+                one.at = Some((knob as u16, position as u16));
+            }
+            map.sources.push(one);
         }
         map.pace = i.u32().map_or(1, |x| x.clamp(1, 8) as u32);
+        // One made before there were points ends here.
+        if i.0.is_empty() {
+            return Some(map);
+        }
+        for _ in 0..i.count(8)? {
+            map.others.push((i.u32()? as u32, i.f32()?));
+        }
+        for _ in 0..i.count(8)? {
+            let mut point = Point {
+                own: i.f32()?,
+                ..Point::default()
+            };
+            for _ in 0..i.count(8)? {
+                let (knob, value) = (i.u32()?, i.f32()?);
+                if knob >= map.knobs.len() + map.others.len() {
+                    return None;
+                }
+                point.knobs.push((knob as u16, value));
+            }
+            map.points.push(point);
+        }
+        for _ in 0..i.count(28)? {
+            let (point, _, mut one) = source(&mut i)?;
+            map.points.get(point)?;
+            one.point = Some(point as u16);
+            map.sources.push(one);
+        }
+        map.shift = i.f32().unwrap_or_default();
         Some(map)
     }
 }
@@ -356,11 +475,27 @@ struct Voice {
     out: usize,
 }
 
+/// The knobs as a source was recorded.
+struct Setting {
+    values: Vec<f32>,
+    /// [`Point::own`].
+    own: f32,
+    pitch: f32,
+    /// What they change in each band over the held sound, dB, per key of [`KNOB_KEYS`].
+    held: [[f32; BANDS]; 2],
+}
+
+/// As many recordings are decoded before a map plays; more wait until a note needs them.
+const READY: usize = 160;
+
 pub struct Mapped {
     rate: f64,
     map: Map,
-    /// Each with its source.
-    sounds: Vec<(usize, Arc<Sound>)>,
+    /// The recordings that are decoded, by source.
+    sounds: Vec<Option<Arc<Sound>>>,
+    /// Where the knobs stood in each source, by its place in `settings`.
+    stands: Vec<usize>,
+    settings: Vec<Setting>,
     values: Vec<f32>,
     voices: Vec<Voice>,
     /// Per bin, the band below it and how far it is to the next.
@@ -371,14 +506,75 @@ pub struct Mapped {
     slide: [f32; 3],
 }
 
+/// How many semitones knobs at `values` move the sound from the anchor's pitch.
+fn pitch_of(map: &Map, values: &[f32]) -> f32 {
+    (map.knobs.iter().zip(values))
+        .filter(|(k, v)| !same(k.anchor, **v))
+        .map(|(k, v)| k.mix(k.around(*v), |p| p.pitch))
+        .sum()
+}
+
+impl Setting {
+    fn new(map: &Map, values: Vec<f32>, own: f32) -> Self {
+        let mut held = [[0.0; BANDS]; 2];
+        for (knob, &value) in map.knobs.iter().zip(&values) {
+            if same(knob.anchor, value) {
+                continue;
+            }
+            let around = knob.around(value);
+            for (key, held) in held.iter_mut().enumerate() {
+                for (band, held) in held.iter_mut().enumerate() {
+                    *held += knob.mix(around, |p| over(&p.change[key], band));
+                }
+            }
+        }
+        Self {
+            own,
+            pitch: pitch_of(map, &values),
+            values,
+            held,
+        }
+    }
+}
+
+impl Source {
+    fn decoded(&self) -> Option<Arc<Sound>> {
+        (self
+            .sound
+            .get_or_init(|| Sound::read(&self.ogg).map(Arc::new)))
+        .clone()
+    }
+}
+
 impl Mapped {
     /// `map` at `sample_rate`; param `1 + i` is the plugin's knob `i`.
     pub fn new(sample_rate: f32, map: Map) -> Self {
         let rate = f64::from(sample_rate);
         let sounds = (map.sources.iter().enumerate())
-            .filter_map(|(source, s)| {
-                let sound = s.sound.get_or_init(|| Sound::read(&s.ogg).map(Arc::new));
-                Some((source, sound.clone()?))
+            .map(|(i, s)| if i < READY { s.decoded() } else { None })
+            .collect();
+        let anchor = map.anchor();
+        let mut settings = vec![Setting::new(&map, anchor.clone(), 0.0)];
+        let mut known = std::collections::HashMap::from([((None, None), 0)]);
+        let stands = (map.sources.iter())
+            .map(|s| {
+                *known.entry((s.at, s.point)).or_insert_with(|| {
+                    let mut values = anchor.clone();
+                    if let Some((k, p)) = s.at {
+                        values[usize::from(k)] =
+                            map.knobs[usize::from(k)].positions[usize::from(p)].value;
+                    }
+                    for &(k, value) in s
+                        .point
+                        .iter()
+                        .flat_map(|&p| &map.points[usize::from(p)].knobs)
+                    {
+                        values[usize::from(k)] = value;
+                    }
+                    let own = s.point.map_or(0.0, |p| map.points[usize::from(p)].own);
+                    settings.push(Setting::new(&map, values, own));
+                    settings.len() - 1
+                })
             })
             .collect();
         let bins = (0..=WINDOW / 2)
@@ -411,9 +607,11 @@ impl Mapped {
             .collect();
         Self {
             rate,
-            values: map.knobs.iter().map(|k| k.anchor).collect(),
+            values: anchor,
             map,
             sounds,
+            stands,
+            settings,
             voices,
             bins,
             window,
@@ -423,76 +621,78 @@ impl Mapped {
         }
     }
 
-    fn position_of(&self, source: usize) -> Option<(usize, &Position)> {
-        let (k, p) = self.map.sources[source].at?;
-        let knob = usize::from(k);
-        Some((knob, &self.map.knobs[knob].positions[usize::from(p)]))
-    }
-
-    /// How many semitones the knobs move the sound from the anchor's pitch.
-    fn knob_pitch(&self) -> f32 {
-        (self.map.knobs.iter().zip(&self.values))
-            .filter(|(k, v)| (k.anchor - **v).abs() > 1e-5)
-            .map(|(k, v)| k.mix(k.around(*v), |p| p.pitch))
-            .sum()
-    }
-
     /// The recording that needs the least made of it to play `key` as the knobs stand.
-    fn choose(&self, key: u8) -> Option<usize> {
-        let pitch = self.knob_pitch();
+    fn choose(&mut self, key: u8) -> Option<usize> {
         let blend = between_keys(f32::from(key));
-        // Each band's change, over the held sound.
-        let mut wanted = [0.0f32; BANDS];
-        let mut miss = 0.0;
-        for (knob, &value) in self.map.knobs.iter().zip(&self.values) {
-            if (knob.anchor - value).abs() <= 1e-5 {
-                continue;
-            }
-            let around = knob.around(value);
-            miss += knob.mix(around, |p| p.miss);
-            for (band, wanted) in wanted.iter_mut().enumerate() {
-                *wanted += knob.mix(around, |p| held(p, blend, band));
-            }
-        }
-        let cost = |of: usize| {
-            let source = &self.map.sources[of];
-            let mut cost = 0.0;
-            let (mut own, mut own_pitch, mut own_miss) = (None, 0.0, miss);
-            if let Some((k, p)) = self.position_of(of) {
-                let knob = &self.map.knobs[k];
-                let around = knob.around(self.values[k]);
-                own_miss -= knob.mix(around, |p| p.miss);
-                // Between two positions the nearer one's recording stands for both.
-                let far = match around {
-                    (a, b, t) if knob.positions[a].value == p.value => t * knob.positions[b].miss,
-                    (a, b, t) if knob.positions[b].value == p.value => {
-                        (1.0 - t) * knob.positions[a].miss
-                    }
-                    _ => 1.0,
-                };
-                own_miss += far + 0.3 * p.miss * far.min(1.0);
-                (own, own_pitch) = (Some(p), p.pitch);
-            }
-            cost += 60.0 * own_miss.max(0.0);
-            let mut loudest = f32::MIN;
-            for (band, wanted) in wanted.iter().enumerate() {
-                loudest = loudest.max(self.loud(blend, band) + wanted);
-            }
+        let now = Setting::new(&self.map, self.values.clone(), 0.0);
+        let mix = |s: &Setting, band: usize| {
+            s.held[0][band] + (s.held[1][band] - s.held[0][band]) * blend
+        };
+        let wanted: [f32; BANDS] = std::array::from_fn(|band| mix(&now, band));
+        let loud: [f32; BANDS] = std::array::from_fn(|band| self.loud(blend, band) + wanted[band]);
+        let loudest = loud.iter().copied().fold(f32::MIN, f32::max);
+        // How far the knobs are from the anchor, and from each setting.
+        let away = |setting: &Setting| -> f32 {
+            (setting.values.iter().zip(&self.values))
+                .map(|(a, b)| (a - b).abs())
+                .sum()
+        };
+        let away_anchor = away(&self.settings[0]);
+        let nearer = |own: f32, far: f32, other: f32| match far + other > 1e-4 {
+            true => own * far / (far + other),
+            false => 0.0,
+        };
+        // What a preset has of its own is heard as far as the knobs stand near it.
+        let preset = (self.settings.iter().filter(|s| s.own > 0.0))
+            .map(|s| nearer(s.own, away_anchor, away(s)))
+            .fold(0.0, f32::max);
+        // What has to be made of a recording of each setting, but for its key.
+        let costs = self.settings.iter().map(|setting| {
+            let own = match setting.own > 0.0 {
+                true => nearer(setting.own, away(setting), away_anchor),
+                false => preset,
+            };
+            let knobs = self.map.knobs.iter().zip(&setting.values);
+            let miss: f32 = (knobs.zip(&self.values))
+                .map(|((knob, &from), &to)| knob.apart(from, to))
+                .sum();
             let (mut sum, mut weight) = (0.0, 1e-6);
-            for (band, wanted) in wanted.iter().enumerate() {
-                let w = (self.loud(blend, band) + wanted - loudest + 50.0).max(0.0);
-                let gain = wanted - own.map_or(0.0, |p| held(p, blend, band));
+            for band in 0..BANDS {
+                let w = (loud[band] - loudest + 50.0).max(0.0);
+                let gain = wanted[band] - mix(setting, band);
                 sum += w * if gain > 0.0 { gain } else { -0.4 * gain };
                 weight += w;
             }
-            cost += sum / weight;
-            let shift = f32::from(key) - f32::from(source.key) + pitch - own_pitch;
-            cost + 0.8 * shift.abs()
+            60.0 * (miss + own) + sum / weight
+        });
+        let costs: Vec<f32> = costs.collect();
+        let a_semitone = match self.map.shift > 0.0 {
+            true => self.map.shift,
+            false => SHIFT,
         };
-        (0..self.sounds.len())
-            .map(|i| (i, cost(self.sounds[i].0)))
-            .min_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|(i, _)| i)
+        let cost = |i: usize| {
+            let setting = &self.settings[self.stands[i]];
+            let shift =
+                f32::from(key) - f32::from(self.map.sources[i].key) + now.pitch - setting.pitch;
+            costs[self.stands[i]] + a_semitone * shift.abs()
+        };
+        let mut by_cost: Vec<(usize, f32)> =
+            (0..self.map.sources.len()).map(|i| (i, cost(i))).collect();
+        by_cost.sort_by(|a, b| a.1.total_cmp(&b.1));
+        by_cost.into_iter().map(|x| x.0).find(|&i| {
+            let sound = &mut self.sounds[i];
+            if sound.is_none() {
+                *sound = self.map.sources[i].decoded();
+            }
+            sound.is_some()
+        })
+    }
+
+    /// Every knob at once, in the order of [`Map::anchor`].
+    pub(crate) fn stand(&mut self, values: &[f32]) {
+        for (now, &value) in self.values.iter_mut().zip(values) {
+            *now = value;
+        }
     }
 
     fn loud(&self, blend: f32, band: usize) -> f32 {
@@ -542,22 +742,54 @@ impl Mapped {
                 }
             }
         };
-        for (knob, &value) in self.map.knobs.iter().zip(&self.values) {
-            if (knob.anchor - value).abs() > 1e-5 {
+        let setting = &self.settings[self.stands[voice.sound]];
+        // What a knob does between two of its positions, where they are far apart, moves as a volume does and not by
+        // even decibels: half way to silence is not half way down to it.
+        let mut far: Vec<(usize, usize, usize, f32, f32)> = Vec::new();
+        let knobs = self.map.knobs.iter().zip(&self.values).zip(&setting.values);
+        for (k, ((knob, &value), &from)) in knobs.enumerate() {
+            if same(from, value) {
+                continue;
+            }
+            for (value, sign) in [(value, 1.0), (from, -1.0)] {
+                if same(knob.anchor, value) {
+                    continue;
+                }
                 let (a, b, t) = knob.around(value);
-                add(&knob.positions[a], 1.0 - t);
-                add(&knob.positions[b], t);
+                add(&knob.positions[a], sign * (1.0 - t));
+                add(&knob.positions[b], sign * t);
+                if t > 0.0 && t < 1.0 {
+                    far.push((k, a, b, t, sign));
+                }
             }
         }
-        if let Some((_, p)) = self.position_of(self.sounds[voice.sound].0) {
-            add(p, -1.0);
+        for (k, a, b, t, sign) in far {
+            let positions = &self.map.knobs[k].positions;
+            for (key, share) in [1.0 - blend, blend].into_iter().enumerate() {
+                if share == 0.0 {
+                    continue;
+                }
+                let at = |p: usize, band: usize| {
+                    let change = &positions[p].change[key];
+                    let (x, y) = (change[m * BANDS + band], change[n * BANDS + band]);
+                    (f32::from(x) + (f32::from(y) - f32::from(x)) * mt) * STEP_DB
+                };
+                for (band, gain) in gains.iter_mut().enumerate() {
+                    let (x, y) = (at(a, band), at(b, band));
+                    if (x - y).abs() > FAR_DB {
+                        let even = x + (y - x) * t;
+                        let volume = 10f32.powf(x / 20.0) * (1.0 - t) + 10f32.powf(y / 20.0) * t;
+                        *gain += sign * share * (20.0 * volume.max(1e-6).log10() - even);
+                    }
+                }
+            }
         }
     }
 
     /// The next piece of voice `i`: read, filtered and added to what it plays.
     fn piece(&mut self, i: usize) {
         let voice = &self.voices[i];
-        let hold = f64::from(self.map.sources[self.sounds[voice.sound].0].hold);
+        let hold = f64::from(self.map.sources[voice.sound].hold);
         if voice.at == 0 || voice.read >= hold || voice.released.is_none_or(|r| r > voice.at) {
             self.make(i);
             return;
@@ -584,11 +816,14 @@ impl Mapped {
 
     fn make(&mut self, i: usize) {
         let mut voice = std::mem::replace(&mut self.voices[i], QUIET);
-        let (of, sound) = &self.sounds[voice.sound];
-        let of = *of;
-        let source = &self.map.sources[of];
-        let own_pitch = self.position_of(of).map_or(0.0, |(_, p)| p.pitch);
-        let shift = f32::from(voice.key) - f32::from(source.key) + self.knob_pitch() - own_pitch
+        let Some(sound) = &self.sounds[voice.sound] else {
+            return;
+        };
+        let source = &self.map.sources[voice.sound];
+        let own_pitch = self.settings[self.stands[voice.sound]].pitch;
+        let shift = f32::from(voice.key) - f32::from(source.key)
+            + pitch_of(&self.map, &self.values)
+            - own_pitch
             + self.bend
             + self.slide[0];
         let step = 2f64.powf(f64::from(shift) / 12.0) * f64::from(RATE) / self.rate;
@@ -631,7 +866,10 @@ impl Mapped {
         for k in 0..=WINDOW / 2 {
             let (band, t) = self.bins[k];
             let gain = gains[band] + (gains[band + 1] - gains[band]) * f64::from(t);
-            let gain = 10f64.powf(gain);
+            let gain = match gain * 20.0 <= f64::from(NOTHING_DB) {
+                true => 0.0,
+                false => 10f64.powf(gain),
+            };
             re[k] *= gain;
             im[k] *= gain;
             if k > 0 && k < WINDOW / 2 {
@@ -683,17 +921,14 @@ const QUIET: Voice = Voice {
     out: 0,
 };
 
-/// What a position changes in `band`, dB, over the held sound.
-fn held(p: &Position, blend: f32, band: usize) -> f32 {
-    let mean = |change: &Vec<i8>| {
-        let moments = [2, 8, 16, 24];
-        let sum: f32 = moments
-            .iter()
-            .map(|m| f32::from(change[m * BANDS + band]))
-            .sum();
-        sum * STEP_DB / moments.len() as f32
-    };
-    mean(&p.change[0]) * (1.0 - blend) + mean(&p.change[1]) * blend
+/// `change` in `band`, dB, over the held sound.
+fn over(change: &[i8], band: usize) -> f32 {
+    let moments = [2, 8, 16, 24];
+    let sum: f32 = moments
+        .iter()
+        .map(|m| f32::from(change[m * BANDS + band]))
+        .sum();
+    sum * STEP_DB / moments.len() as f32
 }
 
 fn read(x: &[i16], at: f64) -> f32 {
@@ -717,10 +952,8 @@ fn read(x: &[i16], at: f64) -> f32 {
 
 impl Instrument for Mapped {
     fn set_parameter(&mut self, index: usize, value: f32) {
-        for (knob, v) in self.map.knobs.iter().zip(&mut self.values) {
-            if knob.param as usize + 1 == index {
-                *v = value;
-            }
+        if let Some(i) = self.map.place(index.wrapping_sub(1)) {
+            self.values[i] = value;
         }
     }
 

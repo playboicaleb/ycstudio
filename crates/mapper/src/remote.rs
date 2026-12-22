@@ -39,6 +39,8 @@ pub struct About {
     pub instrument: bool,
     pub features: Vec<String>,
     pub listed: Vec<Listed>,
+    /// What each param stands at in each of [`Open::presets`].
+    pub presets: Vec<Vec<f32>>,
 }
 
 pub struct Remote {
@@ -138,10 +140,12 @@ impl Remote {
                 instrument,
                 features,
                 listed,
+                presets,
             } => Ok(About {
                 instrument,
                 features,
                 listed,
+                presets,
             }),
             Opened::Failed(why) => Err(why),
         })

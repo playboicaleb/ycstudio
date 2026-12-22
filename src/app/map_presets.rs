@@ -7,6 +7,7 @@ use super::HoneydewApp;
 #[cfg(desktop)]
 use super::capture::Captured;
 use crate::plugins::cloud::{self, Kind};
+use crate::plugins::maps;
 use crate::project_files::CLOUD_PLUGINS;
 use crate::song::ModuleInstance;
 use crate::song::plugin::PLUGIN_INSTRUMENT;
@@ -112,7 +113,18 @@ impl HoneydewApp {
     ) -> Option<bool> {
         let [folder, name] = [plugin, name].map(file_name);
         let file = format!("{name}.flmpst");
-        let bytes = crate::flm::write_preset(module).ok()?;
+        // The map is in the general one's file, once.
+        let general = |(uid, name): &(&str, String)| {
+            name == cloud::GENERAL && cloud::get(uid).is_some_and(|p| p.whole())
+        };
+        let mut module = std::borrow::Cow::Borrowed(module);
+        if name != cloud::GENERAL
+            && maps::has(&module)
+            && cloud::of(plugin).first().is_some_and(general)
+        {
+            module.to_mut().file.custom_data = Some(maps::SHARED.to_vec());
+        }
+        let bytes = crate::flm::write_preset(&module).ok()?;
         let dir = self.files.captured_presets()?.join(&folder).join(&name);
         (self.files.write_user_file(&dir.join(&file), bytes.clone())).ok()?;
         let title = cloud::title(&folder, &name);
@@ -120,7 +132,7 @@ impl HoneydewApp {
             &format!("{CLOUD_PLUGINS}{folder}/{name}/{file}"),
             &title,
             matches!(module.type_id, PLUGIN_INSTRUMENT | MAPPED),
-            Kind::Preset(std::sync::Arc::new(module.clone())),
+            Kind::Preset(std::sync::Arc::new(module.into_owned())),
         );
         #[cfg(desktop)]
         return Some(self.cloud.upload_captured(Captured {

@@ -8,7 +8,8 @@ use std::sync::Arc;
 use honeydew_audio::mapped::MAPPED;
 
 use crate::project_files::CLOUD_PLUGINS;
-use crate::song::{ModuleInstance, plugin::intern};
+use crate::song::ModuleInstance;
+use crate::song::plugin::{PluginRef, intern};
 
 /// What an entry adds.
 #[derive(Clone, Debug)]
@@ -64,7 +65,7 @@ impl Plugin {
     /// The plugin this is a preset of, when it was mapped ([`super::maps`]).
     fn mapped(&self) -> Option<(&str, &str)> {
         match &self.kind {
-            Kind::Preset(module) if super::maps::has(module) => {
+            Kind::Preset(module) if super::maps::has(module) || super::maps::shares(module) => {
                 let plugin = module.file.plugin.as_deref()?;
                 Some((&plugin.name, &module.file.preset_name))
             }
@@ -78,6 +79,11 @@ impl Plugin {
             }
             _ => None,
         }
+    }
+
+    /// Whether it is a preset with its map in it.
+    pub fn whole(&self) -> bool {
+        matches!(&self.kind, Kind::Preset(module) if super::maps::has(module))
     }
 
     /// Whether it is its plugin's [`GENERAL`].
@@ -154,8 +160,24 @@ pub fn presets(wanted: impl Fn(&ModuleInstance) -> bool) -> Vec<Arc<ModuleInstan
     })
 }
 
+/// The entry `uid`, its map in it.
 pub fn get(uid: &str) -> Option<Plugin> {
-    LIST.with_borrow(|list| list.iter().find(|p| p.uid == uid).cloned())
+    let mut found = LIST.with_borrow(|list| list.iter().find(|p| p.uid == uid).cloned())?;
+    if let Kind::Preset(module) = &mut found.kind
+        && super::maps::shares(module)
+    {
+        let plugin = module.file.plugin.as_deref()?.name.clone();
+        let whole = presets(|m| {
+            let same = |p: &PluginRef| p.name.eq_ignore_ascii_case(&plugin);
+            m.type_id == module.type_id
+                && super::maps::has(m)
+                && m.file.plugin.as_deref().is_some_and(same)
+        });
+        // Without it there is nothing it could play.
+        let data = whole.first()?.file.custom_data.clone();
+        Arc::make_mut(module).file.custom_data = data;
+    }
+    Some(found)
 }
 
 pub fn wait(channel: i32, instance: i32, path: PathBuf) {

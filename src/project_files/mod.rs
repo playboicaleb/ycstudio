@@ -882,7 +882,8 @@ impl ProjectFiles {
             let Ok(module) = crate::flm::read_preset(&bytes, None) else {
                 continue;
             };
-            if crate::plugins::maps::has(&module) {
+            use crate::plugins::maps;
+            if maps::has(&module) || maps::shares(&module) {
                 let instrument = module.type_id == crate::song::plugin::PLUGIN_INSTRUMENT;
                 let kind = crate::plugins::cloud::Kind::Preset(Arc::new(module));
                 crate::plugins::cloud::register(&cloud, "", instrument, kind);

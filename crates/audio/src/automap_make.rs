@@ -5,12 +5,14 @@
 //! The plugin is reached through a function that plays one note ([`Ask`]), so [`make`] runs on a worker while the
 //! plugin's own calls stay on the app's thread.
 
+use std::time::{Duration, Instant};
+
 use serde::{Deserialize, Serialize};
 
 use crate::ProcessContext;
 use crate::automap::{
-    BANDS, Decoded, HELD, HOP, KNOB_KEYS, Knob, Levels, MOMENTS, Map, Mapped, Position, RATE,
-    STEP_DB, Source, VELOCITY, edge, pack,
+    BANDS, Decoded, HELD, HOP, KNOB_KEYS, Knob, Levels, MOMENTS, Map, Mapped, Point, Position,
+    RATE, SHIFT, STEP_DB, Source, VELOCITY, edge, pack,
 };
 use crate::autotune_fit::apart;
 pub use crate::autotune_map::Listed;
@@ -71,6 +73,7 @@ impl Manner {
     }
     fn ask(self, moved: Vec<(usize, f64)>, key: u8) -> Ask {
         Ask {
+            state: 0,
             clean: Clean::Knobs,
             manner: self,
             moved,
@@ -94,6 +97,9 @@ pub enum Fail {
 /// A note to play on the plugin as it was found, but for `moved` (a knob's index, its value).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Ask {
+    /// Which state of the plugin the knobs are moved from: 0 is the anchor's, then the presets'.
+    #[serde(default)]
+    pub state: usize,
     pub clean: Clean,
     pub manner: Manner,
     pub moved: Vec<(usize, f64)>,
@@ -113,6 +119,10 @@ pub enum Stage {
     Listening,
     /// What each does.
     Measuring,
+    /// The presets it is given.
+    Presets,
+    /// Where it is the least alike, listened to again.
+    Practicing,
     /// How alike it is.
     Checking,
 }
@@ -127,22 +137,52 @@ pub struct Report {
     pub notes: Vec<String>,
     /// How many knobs are heard, of how many.
     pub heard: (usize, usize),
+    /// How alike each preset was with the knobs alone, and is with its recordings, on the key it is played on the most;
+    /// `None` where it could not be learned.
+    pub presets: Vec<Option<(f32, f32)>>,
+}
+
+/// A state of the plugin worth playing as it is: a preset, a song's.
+#[derive(Clone, Debug, Default)]
+pub struct Preset {
+    /// Every param's value in it, as they are listed.
+    pub values: Vec<f32>,
+    /// The keys it is played on, the most played first; empty where that is not known.
+    pub keys: Vec<u8>,
 }
 
 pub fn mean(x: &[f32]) -> f32 {
     x.iter().sum::<f32>() / x.len().max(1) as f32
 }
 
-/// The keys the anchor is recorded on: a recording two keys off already sounds like another note of the plugin.
-const KEYS: std::ops::RangeInclusive<u8> = 33..=96;
-const KEY_STEP: usize = 3;
+/// The keys the anchor is recorded on. Each one where most is played: a recording a single key off lost 20% on an FM
+/// synth.
+fn anchor_keys() -> impl Iterator<Item = u8> {
+    (30..36)
+        .step_by(3)
+        .chain(36..=84)
+        .chain((87..=96).step_by(3))
+}
 /// The keys a knob's own recordings are on, and how many positions have them at most.
-const SPARE_KEYS: [u8; 7] = [42, 48, 54, 60, 66, 72, 78];
+fn spare_keys(step: usize) -> impl Iterator<Item = u8> {
+    (42..=78).step_by(step)
+}
+/// How many bytes of recordings with knobs moved a map holds, for a phone to load it; and the seconds they may take.
+const MOST_SPARE: usize = if cfg!(test) { 1 << 19 } else { 6 << 20 };
+const MOST_PRACTICE: Duration = Duration::from_secs(420);
+/// Of them, those of single knobs.
+const MOST_SINGLE: usize = MOST_SPARE / 2;
+/// [`Map::shift`] from which a sound is recorded on closer keys.
+const STEEP: f32 = 3.0;
+/// How many of the keys a preset is played on are recorded.
+const MOST_KEYS: usize = 24;
+/// How many places are listened to for each that is recorded, and how many in a row may have nothing to teach.
+const LISTENED: usize = 4;
+const LEARNED: usize = 6;
 /// The most knobs measured, the most heard first.
 const MOST_KNOBS: usize = 32;
 /// The most positions a knob is measured at.
 const MOST_POSITIONS: usize = 9;
-const MOST_SPARE: usize = 14;
 /// Farther than this from the plugin, a filtered anchor asks for a recording.
 const MISS: f32 = 0.06;
 /// The range of a band that counts, dB under the loudest.
@@ -273,13 +313,14 @@ fn spread(all: &[Levels], mean: &Levels) -> Levels {
 pub fn make(
     plugin: &str,
     listed: &[Listed],
+    presets: &[Preset],
     play: &mut Play,
     progress: &mut dyn FnMut(Stage, f32),
 ) -> Option<(Map, Report)> {
     let mut manner = prepare(play, progress).ok()?;
     // Each way is tried once at most: some plugins show only once their knobs are turned that they need another manner.
     loop {
-        match measure(plugin, listed, manner, play, progress) {
+        match measure(plugin, listed, presets, manner, play, progress) {
             Ok(made) => return Some(made),
             Err(Undone::Manner(other)) if other != manner => manner = other,
             Err(Undone::Lost(line)) => {
@@ -365,6 +406,7 @@ fn prepare(play: &mut Play, progress: &mut dyn FnMut(Stage, f32)) -> Result<Mann
 fn measure(
     plugin: &str,
     listed: &[Listed],
+    presets: &[Preset],
     manner: Manner,
     play: &mut Play,
     progress: &mut dyn FnMut(Stage, f32),
@@ -404,10 +446,6 @@ fn measure(
         return Err(Undone::Lost(line!()));
     }
 
-    let level = |audio: &Audio| -> f32 {
-        let sum: f64 = audio.iter().flatten().map(|x| f64::from(x * x)).sum();
-        (sum as f32).max(1e-9)
-    };
     // Each knob at its ends (and its middle, where it stands at one of them).
     let mut heard = Vec::new();
     let mute = |take: &Audio| level(take) < 1e-4 * level(&anchor[0].0);
@@ -508,7 +546,7 @@ fn measure(
     map.curve = (0.5 * (level(&anchor[0].0) / level(&soft)).log2()).clamp(0.0, 3.0);
     // How loud each band is on the anchor's keys, for what a knob that moves the pitch is compared with.
     let mut scale: Vec<(u8, Levels)> = Vec::new();
-    for key in KEYS.step_by(KEY_STEP) {
+    for key in anchor_keys() {
         scale.push((
             key,
             level_of(&play(ask(Vec::new(), key)).map_err(|_| Undone::Lost(line!()))?),
@@ -522,6 +560,18 @@ fn measure(
         .map_err(|_| Undone::Lost(line!()))?;
         map.sources.extend(source(None, key, take, hold));
     }
+
+    // How badly the sound takes being moved to another key: recordings are made as close as it needs.
+    let mut moved = 0.0;
+    for key in KNOB_KEYS {
+        let mut one = map.clone();
+        one.sources.retain(|s| s.key == key);
+        let real = play(ask(Vec::new(), key + 3)).map_err(|_| Undone::Lost(line!()))?;
+        let ours = render(&one, &[], key + 3, manner.hold(), manner.length());
+        moved += 0.5 * (steady - alike(&ours, &real)).max(0.0);
+    }
+    map.shift = (60.0 * moved / 3.0).clamp(SHIFT, 8.0);
+    let step = if map.shift > STEEP { 3 } else { 6 };
 
     // Each heard knob along its turn, closer where it changes the most between two positions.
     let mut spare = Vec::new();
@@ -656,78 +706,375 @@ fn measure(
         }
         map.knobs.push(alone(&positions));
     }
+    let of = |i: usize| heard.iter().any(|h| h.1 == i);
+    map.others = (listed.iter().enumerate())
+        .filter(|(i, k)| !k.skip && !of(*i))
+        .map(|(i, k)| (i as u32, k.value))
+        .collect();
     spare.sort_by(|a, b| b.0.total_cmp(&a.0));
-    spare.truncate(MOST_SPARE);
-    for (_, at, moved) in spare {
-        for key in SPARE_KEYS {
-            let audio = take!(@lost play(ask(vec![moved], key)), continue);
-            map.sources
-                .extend(source(Some(at), key, audio, manner.hold()));
+    let mut learner = Learner {
+        loud: level(&anchor[0].0),
+        play,
+        manner,
+        steady,
+        step,
+        began: Instant::now(),
+        bytes: 0,
+    };
+    let learned = learner.presets(&mut map, presets, progress);
+    learner.alone(&mut map, spare);
+    let unpractised = map.clone();
+    learner.practise(&mut map, progress);
+    let (map, mut report) = learner
+        .check(map, unpractised, progress)
+        .ok_or(Undone::Lost(line!()))?;
+    (report.heard, report.presets) = (count, learned);
+    Ok((map, report))
+}
+
+/// Teaches `map`, made by [`make`], the plugin's `presets` it does not know, and practises where it is weakest. The
+/// plugin has to stand where the map was made from.
+pub fn train(
+    mut map: Map,
+    presets: &[Preset],
+    play: &mut Play,
+    progress: &mut dyn FnMut(Stage, f32),
+) -> Option<(Map, Report)> {
+    let mut manner = prepare(play, progress).ok()?;
+    manner.pace = map.pace.max(1) as usize;
+    let takes = [(); 3].map(|()| play(manner.ask(Vec::new(), KNOB_KEYS[0])));
+    let [Ok(a), Ok(b), Ok(c)] = takes else {
+        return None;
+    };
+    let was = render(
+        &map,
+        &map.anchor(),
+        KNOB_KEYS[0],
+        manner.hold(),
+        manner.length(),
+    );
+    let steady = 0.5 * (alike(&a, &b) + alike(&a, &c));
+    // Another sound than the map's: nothing it learned here would be true.
+    if steady - alike(&was, &a) > 0.25 {
+        return None;
+    }
+    let mut learner = Learner {
+        loud: level(&a),
+        play,
+        manner,
+        steady,
+        step: if map.shift > STEEP { 3 } else { 6 },
+        began: Instant::now(),
+        bytes: (map.sources.iter())
+            .filter(|s| s.at.is_some() || s.point.is_some())
+            .map(|s| s.ogg.len())
+            .sum(),
+    };
+    let learned = learner.presets(&mut map, presets, progress);
+    let unpractised = map.clone();
+    learner.practise(&mut map, progress);
+    let (map, mut report) = learner.check(map, unpractised, progress)?;
+    report.heard = (map.knobs.len(), map.knobs.len() + map.others.len());
+    report.presets = learned;
+    Some((map, report))
+}
+
+/// How far filtering the anchor stays from a knob's position, that position, and the knob as it is turned.
+type Spare = (f32, (u16, u16), (usize, f64));
+
+/// What records whole settings of the plugin into a map.
+struct Learner<'a, 'b> {
+    play: &'a mut Play<'b>,
+    manner: Manner,
+    /// How alike the plugin is to itself.
+    steady: f32,
+    /// How loud its anchor is.
+    loud: f32,
+    /// How many keys apart it is recorded.
+    step: usize,
+    began: Instant,
+    bytes: usize,
+}
+
+impl Learner<'_, '_> {
+    fn ours(&self, map: &Map, values: &[f32], key: u8) -> Audio {
+        render(map, values, key, self.manner.hold(), self.manner.length())
+    }
+
+    /// A note in state `state`, with `knobs` of `map` moved.
+    fn hear(
+        &mut self,
+        map: &Map,
+        state: usize,
+        knobs: &[(u16, f32)],
+        key: u8,
+    ) -> Result<Audio, Fail> {
+        let of =
+            |&(n, value): &(u16, f32)| (map.knobs[usize::from(n)].param as usize, f64::from(value));
+        (self.play)(Ask {
+            state,
+            ..self.manner.ask(knobs.iter().map(of).collect(), key)
+        })
+    }
+
+    fn keep(&mut self, map: &mut Map, made: Option<Source>) {
+        self.bytes += made.as_ref().map_or(0, |s| s.ogg.len());
+        map.sources.extend(made);
+    }
+
+    /// The presets, each as it stands, whatever they weigh: they are what is played.
+    fn presets(
+        &mut self,
+        map: &mut Map,
+        presets: &[Preset],
+        progress: &mut dyn FnMut(Stage, f32),
+    ) -> Vec<Option<(f32, f32)>> {
+        let mut learned = Vec::new();
+        for (i, preset) in presets.iter().enumerate() {
+            progress(Stage::Presets, i as f32 / presets.len() as f32);
+            learned.push(self.preset(map, 1 + i, preset));
+        }
+        learned
+    }
+
+    fn preset(&mut self, map: &mut Map, state: usize, preset: &Preset) -> Option<(f32, f32)> {
+        let mut values = map.anchor();
+        for (param, &value) in preset.values.iter().enumerate() {
+            if let Some(place) = map.place(param) {
+                values[place] = value;
+            }
+        }
+        let anchor = map.anchor();
+        let knobs: Vec<(u16, f32)> = (values.iter().zip(&anchor).enumerate())
+            .filter(|(_, (a, b))| (*a - *b).abs() > 1e-4)
+            .map(|(i, (a, _))| (i as u16, *a))
+            .collect();
+        // Heard where it is played, or in the middle.
+        let key = preset.keys.first().copied().unwrap_or(55);
+        let real = self.hear(map, state, &[], key).ok()?;
+        if level(&real) < 1e-5 * self.loud {
+            return None;
+        }
+        let before = alike(&self.ours(map, &values, key), &real);
+        // The anchor itself, or one it has already.
+        let close = |p: &Point| {
+            p.knobs.len() == knobs.len()
+                && (p.knobs.iter().zip(&knobs)).all(|(a, b)| a.0 == b.0 && (a.1 - b.1).abs() < 1e-3)
+        };
+        if knobs.is_empty() || map.points.iter().any(|p| p.own > 0.0 && close(p)) {
+            return Some((before, before));
+        }
+        // Its own keys, and closely enough around them for what is written with it later.
+        let mut keys: Vec<u8> = preset.keys.iter().copied().take(MOST_KEYS).collect();
+        for key in (36..=84).step_by(self.step.min(4)) {
+            if keys.iter().all(|k| k.abs_diff(key) > 1) {
+                keys.push(key);
+            }
+        }
+        let at = map.points.len() as u16;
+        let mut sources = Vec::new();
+        for key in keys {
+            let audio = match self.hear(map, state, &[], key) {
+                Ok(audio) => audio,
+                Err(Fail::Skip) => continue,
+                Err(Fail::Stop) => return None,
+            };
+            let made = source(None, key, audio, self.manner.hold());
+            sources.extend(made.map(|s| Source {
+                point: Some(at),
+                ..s
+            }));
+        }
+        if sources.is_empty() {
+            return None;
+        }
+        map.points.push(Point {
+            knobs,
+            own: (self.steady - before).clamp(0.05, 1.0),
+        });
+        map.sources.extend(sources);
+        let after = alike(&self.ours(map, &values, key), &real);
+        Some((before, after))
+    }
+
+    /// Where filtering the anchor does not reach a knob: `spare` are how far it stays, the position, and the knob.
+    fn alone(&mut self, map: &mut Map, spare: Vec<Spare>) {
+        for (_, at, moved) in spare {
+            if self.bytes > MOST_SINGLE || self.began.elapsed() > MOST_PRACTICE {
+                break;
+            }
+            for key in spare_keys(self.step) {
+                match (self.play)(self.manner.ask(vec![moved], key)) {
+                    Ok(audio) => {
+                        let made = source(Some(at), key, audio, self.manner.hold());
+                        self.keep(map, made);
+                    }
+                    Err(Fail::Skip) => {}
+                    Err(Fail::Stop) => return,
+                }
+            }
         }
     }
 
-    // Notes and knobs it was not measured at.
-    let mut report = Report {
-        heard: count,
-        ..Report::default()
-    };
-    let mut seed = 0x2545_F491u32;
-    let mut random = || {
+    /// Where the map is the least like the plugin with several knobs moved, it is recorded.
+    fn practise(&mut self, map: &mut Map, progress: &mut dyn FnMut(Stage, f32)) {
+        // Not the places it was at before.
+        let mut random = dice(0x1234_5678 ^ (map.points.len() as u32) << 8);
+        let mut nothing = 0;
+        while map.knobs.len() > 1 && self.bytes < MOST_SPARE && nothing < LEARNED {
+            let took = self.began.elapsed().as_secs_f32() / MOST_PRACTICE.as_secs_f32();
+            if took > 1.0 {
+                break;
+            }
+            let far = (self.bytes as f32 / MOST_SPARE as f32).max(took);
+            progress(Stage::Practicing, far);
+            let mut worst: Option<(f32, Vec<(u16, f32)>)> = None;
+            for k in 0..LISTENED {
+                let mut knobs: Vec<(u16, f32)> = Vec::new();
+                for _ in 0..2 + k % 3 {
+                    let n = (random() * map.knobs.len() as f64) as usize;
+                    let knob = &map.knobs[n];
+                    let at = (random() * knob.positions.len() as f64) as usize;
+                    let value = knob.positions[at].value;
+                    if value != knob.anchor && knobs.iter().all(|k| usize::from(k.0) != n) {
+                        knobs.push((n as u16, value));
+                    }
+                }
+                let key = 41 + (random() * 38.0) as u8;
+                let real = match self.hear(map, 0, &knobs, key) {
+                    Ok(real) => real,
+                    Err(Fail::Skip) => continue,
+                    Err(Fail::Stop) => return,
+                };
+                if level(&real) < 1e-5 * self.loud {
+                    continue;
+                }
+                let mut values = map.anchor();
+                for &(n, value) in &knobs {
+                    values[usize::from(n)] = value;
+                }
+                let off = self.steady - alike(&self.ours(map, &values, key), &real);
+                if worst.as_ref().is_none_or(|w| off > w.0) {
+                    worst = Some((off, knobs));
+                }
+            }
+            let Some((_, knobs)) = worst.filter(|w| w.0 > MISS) else {
+                nothing += 1;
+                continue;
+            };
+            nothing = 0;
+            let point = map.points.len() as u16;
+            for key in spare_keys(self.step) {
+                match self.hear(map, 0, &knobs, key) {
+                    Ok(audio) => {
+                        let made = source(None, key, audio, self.manner.hold());
+                        let made = made.map(|s| Source {
+                            point: Some(point),
+                            ..s
+                        });
+                        self.keep(map, made);
+                    }
+                    Err(Fail::Skip) => {}
+                    Err(Fail::Stop) => break,
+                }
+            }
+            map.points.push(Point { knobs, own: 0.0 });
+        }
+    }
+
+    /// Notes and knobs it was not measured at: how alike they are, and whichever is more so of `map` and what it was
+    /// before it practised.
+    fn check(
+        &mut self,
+        mut map: Map,
+        unpractised: Map,
+        progress: &mut dyn FnMut(Stage, f32),
+    ) -> Option<(Map, Report)> {
+        let mut report = Report::default();
+        let mut random = dice(0x2545_F491);
+        let mut without = Vec::new();
+        let mut tries = 0;
+        while report.map.len() < CHECKS && tries < 3 * CHECKS {
+            progress(Stage::Checking, report.map.len() as f32 / CHECKS as f32);
+            tries += 1;
+            let key = 41 + (random() * 38.0) as u8;
+            let mut values = map.anchor();
+            let mut knobs: Vec<(u16, f32)> = Vec::new();
+            for _ in 0..1 + tries % 4 {
+                if map.knobs.is_empty() {
+                    break;
+                }
+                let n = (random() * map.knobs.len() as f64) as usize;
+                if knobs.iter().all(|k| usize::from(k.0) != n) {
+                    let knob = &map.knobs[n];
+                    let mut value = random() as f32;
+                    if knob.stepped {
+                        let to = |p: &&crate::automap::Position| (p.value - value).abs();
+                        value = (knob.positions.iter())
+                            .min_by(|a, b| to(a).total_cmp(&to(b)))?
+                            .value;
+                    }
+                    values[n] = value;
+                    knobs.push((n as u16, value));
+                }
+            }
+            let hear = |own: &mut Self, knobs: &[(u16, f32)]| match own.hear(&map, 0, knobs, key) {
+                Ok(real) => Ok(Some(real)),
+                Err(Fail::Skip) => Ok(None),
+                Err(Fail::Stop) => Err(()),
+            };
+            let Some(real) = hear(self, &knobs).ok()? else {
+                continue;
+            };
+            // A sound the knobs silenced says nothing.
+            if level(&real) < 1e-5 * self.loud {
+                continue;
+            }
+            let Some(again) = hear(self, &knobs).ok()? else {
+                continue;
+            };
+            let still = hear(self, &[]).ok()??;
+            report
+                .map
+                .push(alike(&self.ours(&map, &values, key), &real));
+            without.push(alike(&self.ours(&unpractised, &values, key), &real));
+            report.itself.push(alike(&again, &real));
+            report.untouched.push(alike(&still, &real));
+            let names =
+                (knobs.iter()).map(|&(n, v)| format!("{} {v:.2}", map.knobs[usize::from(n)].name));
+            let names: Vec<String> = names.collect();
+            report.notes.push(format!("{key}: {}", names.join(", ")));
+        }
+        // What it practised is kept only where it helps with what it did not hear.
+        if mean(&without) > mean(&report.map) {
+            map = unpractised;
+            report.map = without;
+        }
+        map.likeness = mean(&report.map);
+        Some((map, report))
+    }
+}
+
+/// The energy of a take.
+fn level(audio: &Audio) -> f32 {
+    let sum: f64 = audio.iter().flatten().map(|x| f64::from(x * x)).sum();
+    (sum as f32).max(1e-9)
+}
+
+/// Numbers from 0 to 1, the same ones each time.
+fn dice(mut seed: u32) -> impl FnMut() -> f64 {
+    move || {
         seed ^= seed << 13;
         seed ^= seed >> 17;
         seed ^= seed << 5;
         f64::from(seed) / 4_294_967_296.0
-    };
-    let mut tries = 0;
-    while report.map.len() < CHECKS && tries < 3 * CHECKS {
-        progress(Stage::Checking, report.map.len() as f32 / CHECKS as f32);
-        tries += 1;
-        let key = 41 + (random() * 38.0) as u8;
-        let mut values: Vec<f32> = map.knobs.iter().map(|k| k.anchor).collect();
-        let mut moved: Vec<(usize, f64)> = Vec::new();
-        for _ in 0..1 + tries % 4 {
-            if heard.is_empty() {
-                break;
-            }
-            let n = (random() * heard.len() as f64) as usize;
-            let i = heard[n].1;
-            if moved.iter().all(|m| m.0 != i) {
-                let mut value = random();
-                if listed[i].steps > 0 {
-                    let steps = f64::from(listed[i].steps);
-                    value = (value * steps).round() / steps;
-                }
-                values[n] = value as f32;
-                moved.push((i, value));
-            }
-        }
-        let real = take!(@lost play(ask(moved.clone(), key)), continue);
-        // A sound the knobs silenced says nothing.
-        if level(&real) < 1e-5 * level(&anchor[0].0) {
-            continue;
-        }
-        let again = take!(@lost play(ask(moved.clone(), key)), continue);
-        let ours = render(&map, &values, key, manner.hold(), manner.length());
-        let still = play(ask(Vec::new(), key)).map_err(|_| Undone::Lost(line!()))?;
-        report.map.push(alike(&ours, &real));
-        report.itself.push(alike(&again, &real));
-        report.untouched.push(alike(&still, &real));
-        let names = moved
-            .iter()
-            .map(|(i, v)| format!("{} {v:.2}", listed[*i].name));
-        let names: Vec<String> = names.collect();
-        report.notes.push(format!("{key}: {}", names.join(", ")));
     }
-    map.likeness = mean(&report.map);
-    Ok((map, report))
 }
 
 /// A note of `map` with its knobs at `values`.
 pub fn render(map: &Map, values: &[f32], key: u8, hold: usize, length: usize) -> Audio {
     let mut instrument = Mapped::new(RATE as f32, map.clone());
-    for (i, &value) in values.iter().enumerate() {
-        instrument.set_parameter(1 + map.knobs[i].param as usize, value);
-    }
+    instrument.stand(values);
     let mut out = [vec![0.0; length], vec![0.0; length]];
     let [left, right] = &mut out;
     instrument.note_on(key, f32::from(VELOCITY) / 127.0, 0.5);
@@ -756,6 +1103,7 @@ fn source(at: Option<(u16, u16)>, key: u8, mut audio: Audio, hold: usize) -> Opt
     audio.iter_mut().for_each(|side| side.truncate(end));
     Some(Source {
         at,
+        point: None,
         key,
         hold: hold as u32,
         looped,
@@ -964,7 +1312,20 @@ mod tests {
             Ok([side.clone(), side])
         }
 
-        fn map(mut self) -> (Map, Report) {
+        fn map(self) -> (Map, Report) {
+            self.taught(&[], None)
+        }
+
+        fn taught(mut self, presets: &[Preset], known: Option<Map>) -> (Map, Report) {
+            // A preset's state stands where its values say.
+            let states: Vec<Vec<f32>> = presets.iter().map(|p| p.values.clone()).collect();
+            let mut play = move |mut ask: Ask| {
+                if let Some(state) = ask.state.checked_sub(1) {
+                    let stands = states[state].iter().enumerate();
+                    ask.moved = stands.map(|(i, &v)| (i, f64::from(v))).collect();
+                }
+                self.play(ask)
+            };
             let knob = |name: &str| Listed {
                 name: name.into(),
                 value: 0.5,
@@ -973,7 +1334,11 @@ mod tests {
                 skip: false,
             };
             let listed = ["Volume", "Cutoff", "Trouble"].map(knob);
-            make("Synth", &listed, &mut |ask| self.play(ask), &mut |_, _| {}).expect("a map")
+            match known {
+                Some(map) => train(map, presets, &mut play, &mut |_, _| {}),
+                None => make("Synth", &listed, presets, &mut play, &mut |_, _| {}),
+            }
+            .expect("a map")
         }
     }
 
@@ -1015,5 +1380,27 @@ mod tests {
         .map();
         assert!(map.pace > 1);
         assert_eq!(Map::read(&map.write()).unwrap().pace, map.pace);
+    }
+
+    #[test]
+    fn a_map_learns_the_presets_it_is_given_later_and_keeps_them_in_its_bytes() {
+        let (map, _) = Synth::default().map();
+        let preset = Preset {
+            values: vec![0.9, 0.12, 0.5],
+            keys: vec![50, 53],
+        };
+        let bytes = map.write();
+        let known = Map::read(&bytes).unwrap();
+        let (more, report) = Synth::default().taught(std::slice::from_ref(&preset), Some(known));
+        let (_, now) = report.presets[0].expect("it sounds");
+        assert!(now > 0.9, "{:?}", report.presets);
+        assert!(more.points.len() > map.points.len());
+        let read = Map::read(&more.write()).unwrap();
+        assert_eq!((&read.points, &read.others), (&more.points, &more.others));
+        assert_eq!(read.sources.len(), more.sources.len());
+        // Known already: it is not recorded again.
+        let points = |m: &Map| m.points.iter().filter(|p| p.own > 0.0).count();
+        let (again, _) = Synth::default().taught(&[preset], Some(read));
+        assert_eq!((points(&more), points(&again)), (1, 1));
     }
 }

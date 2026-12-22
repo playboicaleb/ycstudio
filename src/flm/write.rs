@@ -26,6 +26,8 @@ use crate::song::{
 /// sizes past the chunk limits.
 pub fn write(song: &Song) -> Result<Vec<u8>, FlmError> {
     check(song)?;
+    let shared = crate::plugins::maps::share(song);
+    let song = shared.as_ref().unwrap_or(song);
     // Racks in kind order (master, sends, the rest), the mixer order.
     let channels: Vec<(usize, &Channel)> = (song.rack_order().into_iter())
         .map(|i| (i, &song.channels[i]))
