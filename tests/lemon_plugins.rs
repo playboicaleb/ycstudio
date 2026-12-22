@@ -2,7 +2,7 @@
 //! file, and an installed copy of one is not listed. No audio device: songs render offline.
 
 use honeydew::plugins::{self, builtin};
-use honeydew::render::{Remainder, Render, RenderRange, RenderSpec};
+use honeydew::render::{Remainder, Render, RenderError, RenderRange, RenderSpec};
 use honeydew::sample_cache::SampleCache;
 use honeydew::song::plugin::{PLUGIN_EFFECT, PLUGIN_INSTRUMENT};
 use honeydew::song::{ChannelKind, Event, Song, SynthKind};
@@ -19,6 +19,11 @@ fn uid(name: &str) -> String {
 
 /// `song` rendered offline (the export's renderer) at 48 kHz, its tail cut.
 fn rendered(song: &Song) -> honeydew::render::Stream {
+    render(song).unwrap()
+}
+
+/// [`rendered`], or why it was not.
+fn render(song: &Song) -> Result<honeydew::render::Stream, RenderError> {
     let spec = RenderSpec {
         range: RenderRange::Full,
         remainder: Remainder::Cut,
@@ -31,12 +36,14 @@ fn rendered(song: &Song) -> honeydew::render::Stream {
     Render::new(song, &SampleCache::default(), spec)
         .unwrap()
         .finish()
-        .unwrap()
 }
 
-/// The energy of `song` rendered offline, its tail cut.
+/// The energy of `song` rendered offline, its tail cut: none when it is silent.
 fn rendered_energy(song: &Song) -> f32 {
-    let mut stream = rendered(song);
+    let mut stream = match render(song) {
+        Err(RenderError::Silent) => return 0.0,
+        stream => stream.unwrap(),
+    };
     let mut energy = 0.0f32;
     while !stream.done() {
         if let Some([l, r]) = stream.step() {
