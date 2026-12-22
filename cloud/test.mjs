@@ -292,6 +292,25 @@ test("a recorded plugin is shared, listed for the editor, and answers a friend's
   assert.equal((await ok(await beto("GET", "sounds?folder=shared"))).folders.length, 0);
 });
 
+test("a preset saved again takes its own place, and is deleted by its name", async () => {
+  const ana = await signUp("ana");
+  const beto = await signUp("beto");
+  const save = async (name, bytes) => {
+    await ok(await ana("PUT", `blobs/${sha(bytes)}`, bytes));
+    return ok(await ana("POST", "plugins", { name, source: "Hybrid", percent: 80, files: [{ path: `${name}.flmpst`, hash: sha(bytes) }] }));
+  };
+  const { plugin } = await save("General", noise(50, 1));
+  await save("Whistle", noise(50, 2));
+  const again = await save("General", noise(50, 3));
+  assert.equal(again.plugin.id, plugin.id);
+  const names = async () => (await ok(await ana("GET", "sounds/all"))).plugins.map((p) => [p.folder, p.files.map((f) => f.hash)]).sort();
+  assert.deepEqual(await names(), [["General", [sha(noise(50, 3))]], ["Whistle", [sha(noise(50, 2))]]]);
+  await ok(await beto("DELETE", "plugins", { source: "Hybrid", name: "Whistle" }));
+  assert.equal((await names()).length, 2, "somebody else's stays");
+  await ok(await ana("DELETE", "plugins", { source: "Hybrid", name: "Whistle" }));
+  assert.deepEqual((await names()).map((n) => n[0]), ["General"]);
+});
+
 test("a plugin's files stay inside its folder", async () => {
   const ana = await signUp("ana");
   const hash = await upload(ana, noise(10, 1));

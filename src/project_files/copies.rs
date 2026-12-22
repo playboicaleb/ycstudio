@@ -103,6 +103,14 @@ fn best<'a>(recorded: &'a [Recorded], plugin: &str, name: &str) -> Option<&'a Pa
             is_preset(&r.path) && same_plugin(&r.source, plugin) && words(&stem) == words(base)
         })
     });
+    // The plugin as it was mapped is nearer to it than another instrument.
+    let general = |r: &&Recorded| {
+        let stem = r.path.file_stem().unwrap_or_default();
+        is_preset(&r.path)
+            && same_plugin(&r.source, plugin)
+            && stem == crate::plugins::cloud::GENERAL
+    };
+    let found = found.or_else(|| recorded.iter().find(general));
     found.map(|r| r.path.as_path())
 }
 
@@ -164,5 +172,7 @@ mod tests {
         let knobs = [copy("FabFilter Twin 2", "a/Sine Lead.flmpst")];
         let best = |name| super::best(&knobs, "Twin 2", name).is_some();
         assert!(best("Sine Lead") && best("Sine Lead 2") && !best("Pad"));
+        let general = [copy("Hybrid", "a/General.flmpst")];
+        assert!(super::best(&general, "Hybrid", "Pad").is_some());
     }
 }

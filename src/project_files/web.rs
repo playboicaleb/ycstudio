@@ -243,6 +243,48 @@ pub(crate) fn cloud_sounds(files: std::collections::BTreeMap<String, Vec<u8>>) {
     }
 }
 
+/// Calls the cloud's `method` with an object of `fields`; false without a cloud that has it.
+fn cloud_call(method: &str, fields: &[(&str, JsValue)]) -> bool {
+    let Some(cloud) = cloud() else { return false };
+    let request = web_sys::js_sys::Object::new();
+    for (key, value) in fields {
+        let _ = Reflect::set(&request, &JsValue::from_str(key), value);
+    }
+    Reflect::get(&cloud, &JsValue::from_str(method))
+        .and_then(|f| f.dyn_into::<web_sys::js_sys::Function>())
+        .and_then(|f| f.call1(&cloud, &request))
+        .is_ok()
+}
+
+/// Sends the preset `name` of the mapped `plugin` to the account.
+pub(crate) fn cloud_keep_plugin(
+    plugin: &str,
+    name: &str,
+    percent: Option<u8>,
+    file: &str,
+    bytes: &[u8],
+) -> bool {
+    let percent = percent.map_or(JsValue::NULL, |p| f64::from(p).into());
+    cloud_call(
+        "keepPlugin",
+        &[
+            ("source", plugin.into()),
+            ("name", name.into()),
+            ("percent", percent),
+            ("file", file.into()),
+            ("bytes", Uint8Array::from(bytes).into()),
+        ],
+    )
+}
+
+/// Takes the preset `name` of the mapped `plugin` out of the account.
+pub(crate) fn cloud_drop_plugin(plugin: &str, name: &str) {
+    cloud_call(
+        "dropPlugin",
+        &[("source", plugin.into()), ("name", name.into())],
+    );
+}
+
 /// Playground's file store (`globalThis.playgroundFiles`), when the page runs inside Playground.
 fn playground_files() -> Option<JsValue> {
     let files = Reflect::get(

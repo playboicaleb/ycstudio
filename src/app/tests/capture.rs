@@ -290,9 +290,15 @@ fn an_imitated_corrector_is_a_preset_of_our_autotune() {
         id
     });
     let lines = message(&rig);
-    assert_eq!(lines[0], "«Copia de mi Autotune» quedó imitado", "{lines:?}");
+    assert_eq!(
+        lines[0], "«Copia de mi Autotune» quedó imitado",
+        "{lines:?}"
+    );
     let files = &rig.app.files;
-    let path = files.captured_presets().unwrap().join("Copia de mi Autotune.flmpst");
+    let path = files
+        .captured_presets()
+        .unwrap()
+        .join("Copia de mi Autotune.flmpst");
     let preset = files.read_user_file(&path).unwrap();
     let found = crate::flm::read_preset(&preset, Some(AUTOTUNE)).unwrap();
     assert!((found.params[TRANSPOSE] - 0.625).abs() < 0.01, "{found:?}");
@@ -356,4 +362,84 @@ fn a_missing_plugin_plays_the_copy_it_carries() {
         }
     }
     assert!(loud > 0.01, "{loud}");
+}
+
+/// A mapped plugin's card: its presets load, are heard, saved and deleted; `General` is not.
+#[cfg(desktop)]
+#[test]
+fn a_mapped_plugin_keeps_its_presets() {
+    use crate::plugins::cloud;
+    use crate::song::plugin::{PLUGIN_INSTRUMENT, PluginRef};
+    use crate::ui::rack::PresetAsk;
+    let map = honeydew_audio::automap::Map {
+        plugin: "Hybrid Test".into(),
+        ..Default::default()
+    };
+    let mut rig = Rig::new();
+    let user = std::env::temp_dir().join(format!("yc-presets-{}", std::process::id()));
+    rig.app.files = ProjectFiles::on_disk(&user);
+    let mut module = crate::song::ModuleInstance::new(PLUGIN_INSTRUMENT, 0);
+    module.params = vec![0.0, 0.25];
+    module.file.custom_data = Some(map.write());
+    module.file.plugin = Some(Box::new(PluginRef {
+        name: "Hybrid Test".into(),
+        ..PluginRef::default()
+    }));
+    for (name, value) in [("Whistle", 0.75), ("General", 0.25)] {
+        module.params[1] = value;
+        module.file.preset_name = name.into();
+        (rig.app.keep_preset("Hybrid Test", name, Some(80), &module)).unwrap();
+    }
+    let names = || -> Vec<String> { cloud::of("Hybrid Test").into_iter().map(|p| p.1).collect() };
+    assert_eq!(names(), ["General", "Whistle"]);
+    let listed: Vec<_> = (cloud::list().iter())
+        .filter(|p| p.name.contains("Hybrid Test"))
+        .map(|p| p.name)
+        .collect();
+    assert_eq!(listed, ["Hybrid Test"], "one plugin in the menus");
+
+    let kind = crate::song::ChannelKind::Synth(SynthKind::SoundFontPlayer);
+    let index = (rig.app.song).insert_channel(1, kind).unwrap();
+    let channel = &mut rig.app.song.channels[index];
+    channel.rack.modules.clear();
+    let id = channel.rack.add(PLUGIN_INSTRUMENT);
+    channel.rack.get_mut(id).unwrap().load_preset(module);
+    let channel = channel.id;
+    let uid = |name: &str| {
+        (cloud::of("Hybrid Test").iter())
+            .find(|p| p.1 == name)
+            .unwrap()
+            .0
+    };
+    let of = |rig: &Rig| {
+        let module = rig.app.song.channels[index].rack.get(id).unwrap();
+        (module.file.preset_name.clone(), module.params[1])
+    };
+    rig.app.files.preset_asked = Some((channel, id, PresetAsk::Hear(uid("Whistle"))));
+    rig.frame(vec![]);
+    assert_eq!(of(&rig), ("Whistle".into(), 0.75));
+    assert!(rig.app.gated.iter().any(|g| (g.1, g.2) == (index, 60)));
+
+    let source = rig.app.song.channels[index].rack.get(id).unwrap().clone();
+    let source = crate::project_files::PresetSource::Module(source);
+    rig.app.files.ask_preset(source, channel);
+    assert!(!rig.app.files.save_preset("general"), "it stays as it was");
+    rig.app.files.message = None;
+    assert!(rig.app.files.save_preset("Mi lead"));
+    rig.frame(vec![]);
+    assert_eq!(names(), ["General", "Mi lead", "Whistle"]);
+    assert_eq!(of(&rig).0, "Mi lead");
+
+    for name in ["General", "Whistle"] {
+        rig.app.files.preset_asked = Some((channel, id, PresetAsk::Delete(uid(name))));
+        rig.frame(vec![]);
+    }
+    assert_eq!(names(), ["General", "Mi lead"]);
+    // The next start finds them on disk.
+    for (uid, _) in cloud::of("Hybrid Test") {
+        cloud::remove(uid);
+    }
+    rig.app.files.list_mapped();
+    assert_eq!(names(), ["General", "Mi lead"]);
+    let _ = std::fs::remove_dir_all(user);
 }

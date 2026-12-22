@@ -123,6 +123,7 @@ async function route(request, env, path, user) {
   if (head === "plugins") {
     if (!id && method === "GET") return pluginLibrary(env, user);
     if (!id && method === "POST") return createPlugin(request, env, user);
+    if (!id && method === "DELETE") return deletePluginPreset(request, env, user);
     if (id === "pc" && !sub && method === "PUT") return putPcPlugins(request, env, user);
     if (id === "pc" && sub && method === "GET") return pcPlugins(env, user, sub);
     if (id === "viewers" && !sub && method === "POST") return addPcViewer(request, env, user);
@@ -1267,19 +1268,26 @@ async function createPlugin(request, env, user) {
   if (missing.length) fail(409, "Faltan sonidos por subir");
   const wish = asked ? await env.DB.prepare("SELECT * FROM plugin_requests WHERE id = ? AND to_id = ? AND state = 'open'").bind(asked, user.id).first() : null;
   if (asked && !wish) fail(404, "Ese pedido ya no está");
-  const id = newId();
+  // A preset saved again (a plugin mapped again) takes the place of the one it was: its folder, and who it is shared with, stay.
+  const again = files.length === 1 && /\.flmpst$/i.test(files[0].path) ? await pluginPreset(env, user, source, name) : null;
+  const id = again ?? newId();
   const t = now();
-  const statements = [
+  const statements = again ? [
+    env.DB.prepare("DELETE FROM sounds WHERE folder_id = ? AND owner_id = ?").bind(id, user.id),
+    env.DB.prepare("UPDATE plugins SET percent = ? WHERE folder_id = ?").bind(percent ?? null, id),
+  ] : [
     env.DB.prepare("INSERT INTO sound_folders (id, owner_id, parent_id, name, color, created, updated) VALUES (?, ?, NULL, ?, ?, ?, ?)").bind(
       id, user.id, cleanName(name), crypto.getRandomValues(new Uint8Array(1))[0] % 8, t, t,
     ),
     env.DB.prepare("INSERT INTO plugins (folder_id, source, percent, created) VALUES (?, ?, ?, ?)").bind(id, cleanName(source), percent ?? null, t),
+  ];
+  statements.push(
     // A sound's name holds no "/": a sample's folder goes in it with ":" (pluginFiles).
     env.DB.prepare(
       `INSERT INTO sounds (id, owner_id, folder_id, name, hash, size, created, updated)
        SELECT value ->> 'id', ?1, ?2, value ->> 'name', blobs.hash, blobs.size, ?3, ?3 FROM json_each(?4) JOIN blobs ON blobs.hash = value ->> 'hash'`,
     ).bind(user.id, id, t, JSON.stringify(files.map((f) => ({ id: newId(), name: f.path.replaceAll("/", ":"), hash: f.hash })))),
-  ];
+  );
   if (wish)
     statements.push(
       env.DB.prepare("INSERT INTO shares (id, item_type, item_id, user_id, can_edit, created) VALUES (?, 'sound_folder', ?, ?, 0, ?)").bind(newId(), id, wish.from_id, t),
@@ -1287,6 +1295,24 @@ async function createPlugin(request, env, user) {
     );
   await env.DB.batch(statements);
   return json({ plugin: { id } }, 201);
+}
+
+// The folder of the user's own preset `name` of plugin `source`, or null.
+async function pluginPreset(env, user, source, name) {
+  const row = await env.DB.prepare(
+    `SELECT sound_folders.id FROM plugins JOIN sound_folders ON sound_folders.id = folder_id
+     WHERE owner_id = ?1 AND source = ?2 AND sound_folders.name = ?3
+       AND EXISTS (SELECT 1 FROM sounds WHERE folder_id = sound_folders.id AND sounds.name LIKE '%.flmpst')
+     ORDER BY plugins.created DESC LIMIT 1`,
+  ).bind(user.id, cleanName(source), cleanName(name)).first();
+  return row?.id ?? null;
+}
+
+// A preset deleted from its plugin's card in the editor.
+async function deletePluginPreset(request, env, user) {
+  const { source, name } = await body(request);
+  const id = await pluginPreset(env, user, source, name);
+  return id ? deleteSoundFolder(env, user, id) : json({ ok: true });
 }
 
 async function putPcPlugins(request, env, user) {

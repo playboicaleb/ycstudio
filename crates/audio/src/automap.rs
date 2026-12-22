@@ -292,7 +292,10 @@ pub const VELOCITY: u8 = 100;
 
 #[derive(Debug)]
 pub struct Sound {
-    sides: [Arc<[f32]>; 2],
+    /// 16 bits: a map holds minutes of them. One side of a mono one stands for both.
+    sides: [Arc<[i16]>; 2],
+    /// What one step of them is worth.
+    unit: f32,
     /// Its level at each hundredth of a second, for a note let go before it was.
     level: Vec<f32>,
 }
@@ -307,8 +310,16 @@ impl Sound {
                 (sum / 960.0).sqrt()
             })
             .collect();
-        (data.left.len() > 4).then_some(Sound {
-            sides: [data.left, right],
+        let peak = (data.left.iter().chain(right.iter())).fold(1e-9f32, |m, x| m.max(x.abs()));
+        let unit = peak / 32767.0;
+        let small = |side: &[f32]| -> Arc<[i16]> {
+            (side.iter()).map(|x| (x / unit).round() as i16).collect()
+        };
+        let left = small(&data.left);
+        let right = Some(small(&right)).filter(|r| *r != left);
+        (left.len() > 4).then(|| Sound {
+            sides: [left.clone(), right.unwrap_or(left)],
+            unit,
             level,
         })
     }
@@ -555,6 +566,7 @@ impl Mapped {
         let from = voice.read - LATER as f64 * step;
         let [re, im] = &mut self.work;
         let [left, right] = &sound.sides;
+        let unit = f64::from(sound.unit);
         let mut at = from;
         let held = voice.released.is_none_or(|r| r > voice.at);
         for ((l, r), &w) in re.iter_mut().zip(im.iter_mut()).zip(&self.window) {
@@ -565,8 +577,8 @@ impl Mapped {
                     place = a + (place - a) % (b - a);
                 }
             }
-            *l = f64::from(read(left, place)) * w;
-            *r = f64::from(read(right, place)) * w;
+            *l = f64::from(read(left, place)) * w * unit;
+            *r = f64::from(read(right, place)) * w * unit;
             at += step;
         }
         fft(re, im);
@@ -643,7 +655,7 @@ fn held(p: &Position, blend: f32, band: usize) -> f32 {
     mean(&p.change[0]) * (1.0 - blend) + mean(&p.change[1]) * blend
 }
 
-fn read(x: &[f32], at: f64) -> f32 {
+fn read(x: &[i16], at: f64) -> f32 {
     if at < 0.0 {
         return 0.0;
     }
@@ -656,7 +668,8 @@ fn read(x: &[f32], at: f64) -> f32 {
         [p[0], p[0], p[1], p[2]]
     } else {
         [p[0], p[1], p[2], p[3]]
-    };
+    }
+    .map(f32::from);
     // Catmull-Rom.
     b + 0.5 * t * (c - a + t * (2.0 * a - 5.0 * b + 4.0 * c - d + t * (3.0 * (b - c) + d - a)))
 }

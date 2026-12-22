@@ -524,6 +524,15 @@ pub enum CardAction {
     MapKnobs,
 }
 
+/// What a mapped plugin's card asks of one of its presets, by its uid ([`crate::plugins::cloud::of`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PresetAsk {
+    Load(&'static str),
+    /// Load it and play a key.
+    Hear(&'static str),
+    Delete(&'static str),
+}
+
 /// What a preset picker loads into.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PresetTarget {
@@ -1244,6 +1253,8 @@ pub struct RackActions {
     pub builder: Option<i32>,
     /// A third-party effect's `Imitar autotune`: fit our Autotune to the module with this instance id.
     pub imitate: Option<i32>,
+    /// What a mapped plugin's card asks of its presets, by its instance id.
+    pub preset_ask: Option<(i32, PresetAsk)>,
     /// `Mapear perillas` on the module with this instance id.
     pub map_knobs: Option<i32>,
     /// Issue #68: a Lemon card's full screen button: show the editor of the module with this instance id full screen.
@@ -1290,6 +1301,10 @@ struct CardEdits {
     header: gesture::Press,
     /// A double tap on the module-name label.
     double_tap: bool,
+    /// What a mapped plugin's card asked of its presets.
+    ask: Option<PresetAsk>,
+    /// Its `+ Guardar preset` was clicked.
+    save: bool,
     /// Issue #68: a Lemon card's full screen button was clicked.
     full: bool,
 }
@@ -2227,11 +2242,29 @@ impl RackPanel {
                 key,
                 value,
             }));
-        if edits.presets {
+        // A mapped plugin's presets are on its card.
+        let presets = plugin_card::presets(module);
+        if edits.presets && presets.is_empty() {
             actions.picker = Some(PresetTarget::Module(id));
+        } else if edits.presets {
+            let card = self.plugin_cards.entry((index, id)).or_default();
+            card.list = !card.list;
         }
-        if edits.step != 0 {
+        if edits.step != 0 && presets.is_empty() {
             actions.step_preset = Some((id, edits.step));
+        } else if edits.step != 0 {
+            let name = &module.file.preset_name;
+            let at = presets.iter().position(|(_, n)| n == name);
+            let next = at.map_or(0, |i| {
+                (i as i32 + edits.step).rem_euclid(presets.len() as i32) as usize
+            });
+            actions.preset_ask = Some((id, PresetAsk::Load(presets[next].0)));
+        }
+        if let Some(ask) = edits.ask {
+            actions.preset_ask = Some((id, ask));
+        }
+        if edits.save {
+            actions.preset = Some(PresetSource::Module(module.clone()));
         }
         if edits.full {
             actions.lemon_full = Some(id);
@@ -2488,10 +2521,10 @@ impl RackPanel {
             if plugin {
                 let key = (self.channel, id);
                 let state = self.plugin_cards.entry(key).or_default();
-                let (moved, pressed) =
-                    plugin_card::show(ui, cx, content, self.channel_id, module, state, ink);
-                edits.changed.extend(moved);
-                if let Some(p) = pressed {
+                let done = plugin_card::show(ui, cx, content, self.channel_id, module, state, ink);
+                edits.changed.extend(done.moved);
+                (edits.ask, edits.save) = (done.ask, done.save);
+                if let Some(p) = done.pressed {
                     edits.touch = Some(Touch {
                         target: AutomationTarget {
                             instance_id: id,

@@ -222,6 +222,33 @@
     },
     library,
     fetchSound,
+    // A mapped plugin's preset saved on its card, and one deleted there.
+    async keepPlugin({ source, name, percent, file, bytes }) {
+      try {
+        const data = bytes.slice();
+        const hash = await ycLib.sha256(data);
+        await ycLib.uploadBlobs([{ path: file, bytes: data, hash }], () => {});
+        await api("plugins", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ source, name, percent, files: [{ path: file, hash }] }),
+        });
+        setStatus(`Preset «${name}» guardado en tu cuenta ✓`);
+      } catch (err) {
+        setStatus(`No se guardó el preset: ${err.message}`, true);
+      }
+    },
+    async dropPlugin({ source, name }) {
+      try {
+        await api("plugins", {
+          method: "DELETE",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ source, name }),
+        });
+      } catch (err) {
+        setStatus(`No se borró el preset: ${err.message}`, true);
+      }
+    },
     // Edits once they settle.
     autosave({ name, bytes }) {
       if (readOnly) return setStatus("Solo lectura: guarda para tener tu copia", true);

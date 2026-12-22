@@ -70,6 +70,7 @@ mod capture;
 mod freeze;
 #[cfg(desktop)]
 mod imitate;
+mod map_presets;
 // The desktop's sound library: its install and the notice at start.
 #[cfg(all(not(target_arch = "wasm32"), not(mobile)))]
 mod sounds;
@@ -317,6 +318,8 @@ pub struct HoneydewApp {
     mappings: Vec<imitate::MappingOf>,
     /// When the song's plugins last looked for their maps ([`crate::plugins::maps::link`]).
     maps_looked: f64,
+    /// The mapped plugins' presets on disk are listed.
+    presets_listed: bool,
     /// What of the song's plugins was recorded by itself.
     #[cfg(desktop)]
     auto_capture: capture::Auto,
@@ -361,6 +364,7 @@ impl Default for HoneydewApp {
             #[cfg(desktop)]
             mappings: Vec::new(),
             maps_looked: f64::NEG_INFINITY,
+            presets_listed: false,
             #[cfg(desktop)]
             auto_capture: Default::default(),
             #[cfg(target_os = "macos")]
@@ -2970,6 +2974,7 @@ impl HoneydewApp {
         self.capture_frame(ctx);
         self.use_cloud_plugin(tick);
         self.use_copies(tick);
+        self.map_presets(tick);
         self.link_maps(ctx, tick);
         self.use_picked(tick);
         self.quit(ctx);

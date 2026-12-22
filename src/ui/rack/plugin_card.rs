@@ -2,14 +2,22 @@
 //! or why it is not running) and its params as sliders, a page at a time (the header's pop-out button opens the
 //! plugin's own window). The sliders are the generic editor where the plugin has no window of its own (or it failed),
 //! and each is a bound control: the recent control for REC and the CTRL menu, its moves `SetParam`s.
+//!
+//! YC Studio: a plugin the user mapped ([`crate::plugins::maps`]) lists its presets too, over the sliders (the header's
+//! preset name opens and closes the list) or beside them on a wide card: ▶ plays a key of one, a tap loads it, `Borrar`
+//! asks once more and deletes it, `+ Guardar preset` saves the knobs as they stand. `General` cannot be deleted.
 
-use eframe::egui::{Align2, Color32, Rect, Ui, pos2, vec2};
+use eframe::egui::{self, Align2, Color32, Rect, Ui, pos2, vec2};
 
+use crate::icons::IconId;
 use crate::metrics::FontSize;
+use crate::plugins::cloud::GENERAL;
 use crate::plugins::{self, State};
 use crate::song::ModuleInstance;
+use crate::song::plugin::PLUGIN_INSTRUMENT;
 use crate::ui::UiCtx;
-use crate::ui::widgets::{self, Control};
+use crate::ui::rack::PresetAsk;
+use crate::ui::widgets::{self, Button, Control};
 
 /// The status row and the page buttons, in U.
 const ROW: f32 = 1.2;
@@ -18,14 +26,159 @@ const SLIDER: f32 = 1.5;
 /// The page buttons' width, in U.
 const PAGE_W: f32 = 1.5;
 
-/// A plugin card's own state: its page of params.
+/// The list of presets beside the knobs, in U, on a card at least [`WIDE`] across.
+const LIST_W: f32 = 10.0;
+const WIDE: f32 = 24.0;
+/// `Borrar`, in U.
+const DELETE_W: f32 = 3.5;
+
+/// A plugin card's own state: its page of params, and its list of presets.
 #[derive(Debug, Default)]
 pub(super) struct PluginCard {
     page: usize,
+    /// The list is open over the params.
+    pub(super) list: bool,
+    list_page: usize,
+    /// The preset whose `Borrar` was tapped once.
+    deleting: Option<&'static str>,
+}
+
+/// What the user did on a card.
+#[derive(Debug, Default)]
+pub(super) struct Done {
+    /// The params moved (module indices, ≥ 1), and the last one pressed.
+    pub moved: Vec<i32>,
+    pub pressed: Option<i32>,
+    pub ask: Option<PresetAsk>,
+    pub save: bool,
+}
+
+/// The presets of `module`'s plugin, if it was mapped: uid and name.
+pub(super) fn presets(module: &ModuleInstance) -> Vec<(&'static str, String)> {
+    let plugin = module.file.plugin.as_deref();
+    plugin.map_or_else(Vec::new, |p| plugins::cloud::of(&p.name))
+}
+
+/// The rows of [`PluginCard`]'s list in `area`: a page of `presets`, then `+ Guardar preset`.
+#[allow(clippy::too_many_arguments)]
+fn list(
+    ui: &mut Ui,
+    cx: &UiCtx,
+    area: Rect,
+    id: egui::Id,
+    module: &ModuleInstance,
+    presets: &[(&'static str, String)],
+    card: &mut PluginCard,
+    ink: Color32,
+    done: &mut Done,
+) {
+    let (m, colors) = (cx.m, &cx.theme.colors);
+    let u = m.u(1.0);
+    let text = colors.text.to_color32();
+    let rows = ((area.height() / (SLIDER * u)).floor() as usize).max(2) - 1;
+    let pages = presets.len().div_ceil(rows).max(1);
+    card.list_page = card.list_page.min(pages - 1);
+    let row = |k: usize| {
+        Rect::from_min_size(
+            pos2(area.left(), area.top() + k as f32 * SLIDER * u),
+            vec2(area.width(), SLIDER * u),
+        )
+        .shrink2(vec2(0.3 * u, 0.08 * u))
+    };
+    let label = |rect: Rect, name: &str, color: Color32, painter: &egui::Painter| {
+        let font = m.font_id(FontSize::Pt14);
+        widgets::truncated(painter, rect, Align2::LEFT_CENTER, name, font, color, 5);
+    };
+    let word = |ui: &mut Ui, key: &str, rect: Rect, label: &str| {
+        let c = Control {
+            label_font: FontSize::Pt10,
+            ..Control::new(id.with(key), rect, label, ink, 0.0)
+        };
+        widgets::text_button(ui, cx, &c).clicked()
+    };
+    let page = presets.iter().skip(card.list_page * rows).take(rows);
+    for (k, (uid, name)) in page.enumerate() {
+        let rect = row(k);
+        let current = *name == module.file.preset_name;
+        if current {
+            ui.painter().rect_filled(rect, 0.2 * u, ink);
+        }
+        let mut left = rect.left() + 0.4 * u;
+        if module.type_id == PLUGIN_INSTRUMENT {
+            let play = rect.with_max_x(rect.left() + SLIDER * u);
+            let b = Button {
+                icon: Some(IconId::Play),
+                fill_on: Color32::TRANSPARENT,
+                fill_off: Color32::TRANSPARENT,
+                ..Button::new(id.with(("play", uid)), play, "", false, colors)
+            };
+            if widgets::button(ui, cx, &b, true).clicked() {
+                done.ask = Some(PresetAsk::Hear(uid));
+            }
+            left = play.right() + 0.2 * u;
+        }
+        let end = rect.right() - DELETE_W * u;
+        let name_rect = rect.with_min_x(left).with_max_x(end);
+        let tap = ui.interact(name_rect, id.with(("load", uid)), egui::Sense::click());
+        tap.widget_info(|| {
+            egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, current, name)
+        });
+        if tap.clicked() {
+            done.ask = Some(PresetAsk::Load(uid));
+            card.deleting = None;
+        }
+        label(name_rect, name, text, ui.painter());
+        let last = rect.with_min_x(end);
+        if name == GENERAL {
+            let font = m.font_id(FontSize::Pt10);
+            let faint = text.gamma_multiply(0.6);
+            widgets::truncated(
+                ui.painter(),
+                last,
+                Align2::CENTER_CENTER,
+                "Fijo",
+                font,
+                faint,
+                0,
+            );
+        } else {
+            let sure = card.deleting == Some(*uid);
+            let ask = if sure { "¿Borrar?" } else { "Borrar" };
+            if word(ui, &format!("delete {uid}"), last, ask) {
+                card.deleting = (!sure).then_some(*uid);
+                if sure {
+                    done.ask = Some(PresetAsk::Delete(uid));
+                }
+            }
+        }
+    }
+    let foot = row(rows);
+    let arrows = if pages > 1 { 2.0 * PAGE_W * u } else { 0.0 };
+    let save = foot.with_max_x(foot.right() - arrows);
+    let b = Button {
+        corner: 0.2 * u,
+        fill_off: colors.menu_fill.to_color32(),
+        text_off: Some(text),
+        ..Button::new(id.with("save"), save, "+ Guardar preset", false, colors)
+    };
+    done.save |= widgets::button(ui, cx, &b, false).clicked();
+    if pages > 1 {
+        let half = save.right() + PAGE_W * u;
+        let (back, next) = (
+            foot.with_min_x(save.right()).with_max_x(half),
+            foot.with_min_x(half),
+        );
+        if word(ui, "list back", back, "<") {
+            card.list_page = (card.list_page + pages - 1) % pages;
+        }
+        if word(ui, "list next", next, ">") {
+            card.list_page = (card.list_page + 1) % pages;
+        }
+    }
 }
 
 /// Draws module `module`'s plugin card in `content` (the module is on the channel with id `channel_id`); `ink` is the
-/// channel colour. Returns the params the user moved (module indices, ≥ 1) and the last one pressed.
+/// channel colour.
 pub(super) fn show(
     ui: &mut Ui,
     cx: &UiCtx,
@@ -34,13 +187,28 @@ pub(super) fn show(
     module: &mut ModuleInstance,
     card: &mut PluginCard,
     ink: Color32,
-) -> (Vec<i32>, Option<i32>) {
+) -> Done {
     let (m, colors) = (cx.m, &cx.theme.colors);
     let u = m.u(1.0);
     let text = colors.text.to_color32();
     let id = ui
         .id()
         .with(("plugin card", channel_id, module.instance_id));
+    let presets = presets(module);
+    let mut done = Done::default();
+    let mut content = content;
+    if !presets.is_empty() && (card.list || content.width() >= WIDE * u) {
+        let wide = content.width() >= WIDE * u;
+        let area = match wide {
+            true => content.with_max_x(content.left() + LIST_W * u),
+            false => content,
+        };
+        list(ui, cx, area, id, module, &presets, card, ink, &mut done);
+        if !wide {
+            return done;
+        }
+        content.min.x += LIST_W * u;
+    }
     let row = Rect::from_min_size(content.min, vec2(content.width(), ROW * u));
     let state = plugins::state(channel_id, module.instance_id);
     let live = match &state {
@@ -75,6 +243,15 @@ pub(super) fn show(
             }
         }
         right -= 2.0 * PAGE_W * u;
+    }
+    if !presets.is_empty() && content.width() < (WIDE - LIST_W) * u {
+        let rect = row.with_min_x(right - 4.0 * u).with_max_x(right);
+        let c = Control {
+            label_font: FontSize::Pt10,
+            ..Control::new(id.with("list"), rect, "Presets", ink, 0.0)
+        };
+        card.list |= widgets::text_button(ui, cx, &c).clicked();
+        right = rect.left();
     }
     let plugin = module.file.plugin.as_deref();
     let status = match (&state, plugin) {
@@ -118,7 +295,6 @@ pub(super) fn show(
     );
 
     // The params of the page.
-    let (mut changed, mut pressed) = (Vec::new(), None);
     let names: Vec<(String, f32)> = (plugin.iter())
         .flat_map(|p| p.params.iter().map(|p| (p.name.clone(), p.default)))
         .collect();
@@ -149,11 +325,11 @@ pub(super) fn show(
         };
         let response = widgets::h_slider(ui, cx, &c, value, display);
         if response.changed() {
-            changed.push(param as i32);
+            done.moved.push(param as i32);
         }
         if response.is_pointer_button_down_on() || response.changed() {
-            pressed = Some(param as i32);
+            done.pressed = Some(param as i32);
         }
     }
-    (changed, pressed)
+    done
 }

@@ -275,6 +275,21 @@ impl ProjectFiles {
         let Some(name) = self.typed_name(name, kind.ext()) else {
             return false;
         };
+        // A mapped plugin's go with the ones it was mapped with.
+        if let Some((PresetSource::Module(module), channel)) = &self.preset {
+            let plugin = module.file.plugin.as_deref().map(|p| p.name.as_str());
+            let of = plugin.map(crate::plugins::cloud::of).unwrap_or_default();
+            if of.iter().any(|(_, n)| n.eq_ignore_ascii_case(&name)) {
+                let line = format!("Ya hay un preset «{name}». Ponle otro nombre.");
+                self.message = Some(vec![line]);
+                return false;
+            }
+            if !of.is_empty() {
+                self.mapped_named = Some((*channel, module.clone(), name));
+                self.preset = None;
+                return true;
+            }
+        }
         let Some(dir) = self.preset.as_ref().and_then(|(s, _)| self.dir_of(s)) else {
             self.preset = None;
             self.fail(SAVE_FILE_FAILED, "There is no user folder.".into());

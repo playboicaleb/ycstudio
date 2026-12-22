@@ -410,7 +410,7 @@ fn add_cloud(
         Kind::Preset(preset) => {
             let id = rack.insert(index, preset.type_id);
             let module = rack.get_mut(id).expect("just added");
-            module.load_preset(*preset);
+            module.load_preset((*preset).clone());
             id
         }
         Kind::Copy(path) => {

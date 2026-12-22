@@ -27,6 +27,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use eframe::egui::{Context, Key, KeyboardShortcut, Modifiers};
 
@@ -51,7 +52,7 @@ pub use presets::{
 #[cfg(target_arch = "wasm32")]
 mod web;
 #[cfg(target_arch = "wasm32")]
-pub(crate) use web::download;
+pub(crate) use web::{cloud_drop_plugin, cloud_keep_plugin, download};
 mod soundfonts;
 mod themes;
 pub use soundfonts::{SF2_EXT, SFZ_EXT, SOUNDFONT_EXTS, SOUNDFONTS_FOLDER};
@@ -443,6 +444,10 @@ pub struct ProjectFiles {
     remote: BTreeMap<PathBuf, bool>,
     /// The effect a card's `Imitar autotune` asks the app to fit our Autotune to: its channel's id and its instance id.
     pub(crate) imitate: Option<(i32, i32)>,
+    /// What a mapped plugin's card asked of its presets: its channel's id, its instance id and what.
+    pub(crate) preset_asked: Option<(i32, i32, crate::ui::rack::PresetAsk)>,
+    /// A mapped plugin's preset the dialog named: its channel's id, the module and the name.
+    pub(crate) mapped_named: Option<(i32, crate::song::ModuleInstance, String)>,
     /// `Mapear perillas` was asked for on this channel's module (ids).
     pub(crate) map_knobs: Option<(i32, i32)>,
     /// The recorded instrument the cloud library's page opened the editor to play ([`CLOUD_USE`]).
@@ -595,6 +600,8 @@ impl ProjectFiles {
             preset: None,
             preset_dialog: None,
             imitate: None,
+            preset_asked: None,
+            mapped_named: None,
             map_knobs: None,
             overwrite: None,
             preset_saving: None,
@@ -852,6 +859,39 @@ impl ProjectFiles {
         Some(dir.join(CAPTURED))
     }
 
+    /// Lists the mapped plugins' presets this computer keeps, which the cloud library may not have.
+    pub(crate) fn list_mapped(&self) {
+        #[cfg(desktop)]
+        for path in (self.captured_presets().iter()).flat_map(|dir| files_below(dir)) {
+            let (Some(cloud), Ok(bytes)) = (self.cloud_path(&path), std::fs::read(&path)) else {
+                continue;
+            };
+            let Ok(module) = crate::flm::read_preset(&bytes, None) else {
+                continue;
+            };
+            if crate::plugins::maps::has(&module) {
+                let instrument = module.type_id == crate::song::plugin::PLUGIN_INSTRUMENT;
+                let kind = crate::plugins::cloud::Kind::Preset(Arc::new(module));
+                crate::plugins::cloud::register(&cloud, "", instrument, kind);
+            }
+        }
+    }
+
+    /// Lets go of the mapped plugin's preset the cloud library lists at `path`.
+    pub(crate) fn drop_mapped(&mut self, path: &str) {
+        let Some(target) = self.cloud_target(path) else {
+            return;
+        };
+        self.remote.remove(&target);
+        self.presets.remove(&target);
+        self.recorded.retain(|r| r.path != target);
+        #[cfg(desktop)]
+        if let Err(err) = std::fs::remove_file(&target) {
+            eprintln!("{}: {err}", target.display());
+        }
+        self.library_changes += 1;
+    }
+
     /// The path [`Self::cloud_target`] put at `target`.
     fn cloud_path(&self, target: &Path) -> Option<String> {
         let plugins = self.soundfonts_dir()?.join(CAPTURED);
@@ -940,7 +980,7 @@ impl ProjectFiles {
                 }
                 let instrument = crate::params::module_spec(module.type_id)
                     .is_some_and(|s| s.role == crate::params::Role::Instrument);
-                let kind = crate::plugins::cloud::Kind::Preset(Box::new(module));
+                let kind = crate::plugins::cloud::Kind::Preset(Arc::new(module));
                 crate::plugins::cloud::register(path, &name, instrument, kind);
             }
             self.write_user_file(&target, bytes)
@@ -1926,6 +1966,21 @@ pub const CLOUD_FOLDER: &str = "Mis sonidos";
 fn cloud_title(source: &str, main: &str) -> String {
     let folder = main.rsplit('/').nth(1).unwrap_or(main);
     crate::plugins::cloud::title(source, folder)
+}
+
+/// The presets in `dir`'s folders, `<plugin>/<preset>/<file>`.
+#[cfg(desktop)]
+fn files_below(dir: &Path) -> Vec<PathBuf> {
+    let read = |dir: &Path| {
+        (std::fs::read_dir(dir).into_iter().flatten().flatten())
+            .map(|e| e.path())
+            .collect::<Vec<_>>()
+    };
+    (read(dir).iter())
+        .flat_map(|plugin| read(plugin))
+        .flat_map(|preset| read(&preset))
+        .filter(|f| f.to_str().is_some_and(is_preset))
+        .collect()
 }
 
 fn is_preset(path: &str) -> bool {

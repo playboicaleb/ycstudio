@@ -360,6 +360,14 @@ impl Api {
         Ok(())
     }
 
+    /// Deletes the user's own preset `name` of `plugin`; one that is not there is no error.
+    pub fn delete_plugin(&self, plugin: &str, name: &str) -> Result<()> {
+        send(
+            (self.0.delete(format!("{BASE}/plugins"))).json(&json!({"source":plugin,"name":name})),
+        )?;
+        Ok(())
+    }
+
     pub fn decline(&self, request: &str) -> Result<()> {
         send(self.0.delete(format!("{BASE}/plugins/requests/{request}")))?;
         Ok(())

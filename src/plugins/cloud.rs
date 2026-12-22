@@ -3,6 +3,7 @@
 
 use std::cell::RefCell;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use crate::song::{ModuleInstance, plugin::intern};
 
@@ -10,7 +11,7 @@ use crate::song::{ModuleInstance, plugin::intern};
 #[derive(Clone, Debug)]
 pub enum Kind {
     /// This module, as it is.
-    Preset(Box<ModuleInstance>),
+    Preset(Arc<ModuleInstance>),
     /// A SoundFont Player that plays this recorded instrument, once its files are here.
     Copy(PathBuf),
 }
@@ -53,19 +54,69 @@ pub fn register(path: &str, name: &str, instrument: bool, kind: Kind) {
     });
 }
 
-/// Every entry, by name.
+/// The preset of a mapped plugin that is always there, as it was mapped.
+pub const GENERAL: &str = "General";
+
+impl Plugin {
+    /// The plugin this is a preset of, when it was mapped ([`super::maps`]).
+    fn mapped(&self) -> Option<(&str, &str)> {
+        match &self.kind {
+            Kind::Preset(module) if super::maps::has(module) => {
+                let plugin = module.file.plugin.as_deref()?;
+                Some((&plugin.name, &module.file.preset_name))
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether it is its plugin's [`GENERAL`].
+    pub fn general(&self) -> bool {
+        self.mapped().is_some_and(|(_, preset)| preset == GENERAL)
+    }
+}
+
+/// The presets of the mapped plugin called `plugin`, by uid and name: [`GENERAL`], then the others by name.
+pub fn of(plugin: &str) -> Vec<(&'static str, String)> {
+    LIST.with_borrow(|list| {
+        let mut of: Vec<_> = (list.iter())
+            .filter_map(|p| {
+                let (of, preset) = p.mapped()?;
+                (of.eq_ignore_ascii_case(plugin)).then(|| (p.uid, preset.to_owned()))
+            })
+            .collect();
+        of.sort_by_key(|(_, name)| (name != GENERAL, name.to_lowercase()));
+        of
+    })
+}
+
+/// Takes the entry `uid` off the list.
+pub fn remove(uid: &str) {
+    LIST.with_borrow_mut(|list| list.retain(|p| p.uid != uid));
+}
+
+/// Every entry, by name; a mapped plugin once, by its own, its presets being on its card ([`of`]).
 pub fn list() -> Vec<Plugin> {
     let mut list = LIST.with_borrow(Vec::clone);
+    let first = |p: &Plugin| {
+        let (plugin, _) = p.mapped()?;
+        of(plugin).first().map(|&(uid, _)| uid)
+    };
+    list.retain(|p| first(p).is_none_or(|uid| uid == p.uid));
+    for p in &mut list {
+        if let Some(name) = p.mapped().map(|(plugin, _)| intern(plugin)) {
+            p.name = name;
+        }
+    }
     list.sort_by_key(|p| p.name);
     list
 }
 
 /// The modules of the presets listed that `wanted` takes.
-pub fn presets(wanted: impl Fn(&ModuleInstance) -> bool) -> Vec<ModuleInstance> {
+pub fn presets(wanted: impl Fn(&ModuleInstance) -> bool) -> Vec<Arc<ModuleInstance>> {
     LIST.with_borrow(|list| {
         (list.iter())
             .filter_map(|p| match &p.kind {
-                Kind::Preset(module) if wanted(module) => Some((**module).clone()),
+                Kind::Preset(module) if wanted(module) => Some(module.clone()),
                 _ => None,
             })
             .collect()
@@ -99,7 +150,7 @@ mod tests {
         let mut preset = ModuleInstance::new(MAPPED, 9);
         preset.file.custom_data = Some(b"KNOB{}".to_vec());
         let name = title("Cloud Test", "Glass");
-        let kind = Kind::Preset(Box::new(preset));
+        let kind = Kind::Preset(Arc::new(preset));
         register("cloud-test/glass.flmpst", &name, true, kind);
         let listed = rows("cloud test", ModuleOrdering::Category, Takes::Instruments);
         assert!(

@@ -14,6 +14,7 @@ use honeydew_audio::sample::decode_with_limit;
 
 use super::HoneydewApp;
 use super::capture::{BUSY, Captured, Recording};
+use crate::plugins::cloud::GENERAL;
 use crate::plugins::mapping::{self, Mapped, Mapping};
 use crate::project_files::export::{Done, Export, Exporting, Job, NO_AUDIO_RATE, Split};
 use crate::render::{Remainder, RenderError};
@@ -45,18 +46,6 @@ enum Step {
     After(Box<Exporting>, Vec<u8>),
     /// How far the worker is, in thousandths, and what it finds.
     Search(Arc<AtomicU32>, Receiver<Option<Fit>>),
-}
-
-/// The preset a mapped plugin always has: as it stood when it was mapped.
-const GENERAL: &str = "General";
-
-/// `name` as a file or folder may be called.
-fn file_name(name: &str) -> String {
-    let name = name.replace(|c: char| FORBIDDEN.contains(c) || c.is_control(), "_");
-    match name.trim_start_matches('.').trim() {
-        "" => "Plugin".into(),
-        name => name.to_owned(),
-    }
 }
 
 /// `Mapear perillas` under way.
@@ -221,7 +210,7 @@ impl HoneydewApp {
         for (name, mut module) in presets {
             module.file.custom_data = Some(mapped.data.clone());
             module.file.preset_name.clone_from(&name);
-            match self.keep_preset(&of.name, &name, percent, &module) {
+            match self.keep_preset(&of.name, &name, Some(percent), &module) {
                 Some(sent) => uploads = sent,
                 None => {
                     self.files.message = Some(vec![FAILED_MAP.into()]);
@@ -236,7 +225,7 @@ impl HoneydewApp {
                 let mut ours = ModuleInstance::new(AUTOTUNE, 0);
                 let values = module.params.get(1..).unwrap_or_default();
                 ours.params = map.params(values).to_vec();
-                self.keep_preset("Skatotune", copy, percent, &ours);
+                self.keep_preset("Skatotune", copy, Some(percent), &ours);
                 names.push(copy.clone());
             }
             names.push(name);
@@ -256,37 +245,6 @@ impl HoneydewApp {
             false => "Inicia sesión en la Biblioteca para tenerlo en el celular".into(),
         });
         self.files.message = Some(lines);
-    }
-
-    /// Keeps `module` as the preset `name` of `plugin`, lists it, and sends it to the account; whether it goes up.
-    /// `None` when it could not be written.
-    fn keep_preset(
-        &mut self,
-        plugin: &str,
-        name: &str,
-        percent: u8,
-        module: &ModuleInstance,
-    ) -> Option<bool> {
-        let [folder, name] = [plugin, name].map(file_name);
-        let file = format!("{name}.flmpst");
-        let bytes = crate::flm::write_preset(module).ok()?;
-        let dir = self.files.captured_presets()?.join(&folder).join(&name);
-        (self.files.write_user_file(&dir.join(&file), bytes.clone())).ok()?;
-        let path = format!(
-            "{}{folder}/{name}/{file}",
-            crate::project_files::CLOUD_PLUGINS
-        );
-        let title = crate::plugins::cloud::title(&folder, &name);
-        let instrument = module.type_id == PLUGIN_INSTRUMENT;
-        let kind = crate::plugins::cloud::Kind::Preset(Box::new(module.clone()));
-        crate::plugins::cloud::register(&path, &title, instrument, kind);
-        Some(self.cloud.upload_captured(Captured {
-            name,
-            source: folder,
-            percent: Some(percent),
-            files: vec![(file, bytes)],
-            request: None,
-        }))
     }
 
     fn voice_job(&mut self, song: &Song) -> Result<Box<Exporting>, RenderError> {

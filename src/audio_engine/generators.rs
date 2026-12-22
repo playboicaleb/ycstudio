@@ -2,8 +2,8 @@
 //! [`instrument`].
 
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use super::samples::{sampler_zones, shape_key};
 use crate::flm::sf2d::Sf2d;
@@ -151,6 +151,25 @@ fn soundfont_player(
     player
 }
 
+/// The plugin map in `data`, read once for as long as an engine plays it: its recordings take a while to decode.
+fn read_map(data: &[u8]) -> Option<automap::Map> {
+    static READ: Mutex<Vec<(u64, automap::Map)>> = Mutex::new(Vec::new());
+    let mut hasher = DefaultHasher::new();
+    data.hash(&mut hasher);
+    let key = hasher.finish();
+    let mut read = READ.lock().unwrap_or_else(PoisonError::into_inner);
+    // Let go of the ones no engine plays any more.
+    let played =
+        |map: &automap::Map| (map.sources.first()).is_some_and(|s| Arc::strong_count(&s.sound) > 1);
+    read.retain(|(k, map)| *k == key || played(map));
+    if let Some((_, map)) = read.iter().find(|(k, _)| *k == key) {
+        return Some(map.clone());
+    }
+    let map = automap::Map::read(data)?;
+    read.push((key, map.clone()));
+    Some(map)
+}
+
 /// The copy recorded from a plugin that is not running here, which its module carries as a SoundFont Player's `SF2D`.
 fn recorded(
     module: &ModuleInstance,
@@ -161,10 +180,7 @@ fn recorded(
     let data = module.file.custom_data.as_deref()?;
     if data.starts_with(automap::MAGIC) {
         data.hash(origin);
-        return Some(Box::new(automap::Mapped::new(
-            sample_rate,
-            automap::Map::read(data)?,
-        )));
+        return Some(Box::new(automap::Mapped::new(sample_rate, read_map(data)?)));
     }
     let player = soundfont_player(module, sample_rate, samples, origin);
     Some(Box::new(Recorded(player)))

@@ -440,6 +440,17 @@ impl Cloud {
         }
         self.api.is_some()
     }
+
+    /// Takes the preset `name` of the mapped `plugin` out of the account, in the background.
+    pub(super) fn delete_captured(&mut self, plugin: &str, name: &str) {
+        let Some(api) = self.api.clone() else { return };
+        let (plugin, name) = (plugin.to_owned(), name.to_owned());
+        std::thread::spawn(move || {
+            if let Err(err) = api.delete_plugin(&plugin, &name) {
+                eprintln!("cloud: {plugin}, {name}: {err}");
+            }
+        });
+    }
 }
 
 impl HoneydewApp {
