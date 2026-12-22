@@ -1005,12 +1005,17 @@ impl HoneydewApp {
             }
             // A plugin's presets go under it.
             let mut plugins: Vec<_> = list.plugins.iter().collect();
-            plugins.sort_by_key(|p| p.source.to_lowercase());
+            // A copy of the user's own plugin is listed as one, though it is a preset where it plays.
+            let shown = |p: &api::Plugin| match p.name.strip_prefix("Copia de mi ") {
+                Some(what) if p.source == "Skatotune" => format!("{} - Copia de {what}", p.source),
+                _ => p.source.clone(),
+            };
+            plugins.sort_by_key(|p| shown(p).to_lowercase());
             let mut last = None;
             for p in plugins {
-                let source = p.source.to_lowercase();
+                let source = shown(p).to_lowercase();
                 if last.as_ref() != Some(&source) {
-                    ui.strong(format!("🎹  {}", p.source));
+                    ui.strong(format!("🎹  {}", shown(p)));
                     last = Some(source);
                 }
                 let owner = match p.owner == self.cloud.account {
