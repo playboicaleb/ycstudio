@@ -816,7 +816,7 @@ impl Bench<'_, '_> {
         Some(slides.collect())
     }
 
-    /// How alike a voice comes out of the plugin with `moved` and of the curve it has then, as a click says: less where
+    /// How alike a voice comes out of the plugin with `moved` and of what a click says it does then: less where
     /// it does more than equalize (a compressor, one side alone). `None` where it leaves too little to say.
     fn equalizes(&mut self, moved: &Moved) -> Result<Option<f32>, Fail> {
         let click = (self.play)(moved, Feed::Click(0.5))?;
@@ -833,15 +833,27 @@ impl Bench<'_, '_> {
         {
             return Ok(Some(0.0));
         }
-        let map = Map {
-            base: respond(&click, 0.5),
-            ..Map::default()
-        };
-        let mut ours = [self.melody.clone(), self.melody.clone()];
-        let [l, r] = &mut ours;
-        Equalized::new(map, &[], RATE as f32).process(l, r, CONTEXT);
+        let ours = through(&click, 0.5, &self.melody);
         let alike = likeness([&ours[0], &ours[1]], [&voice[0], &voice[1]], RATE);
         Ok(Some(alike))
+    }
+
+    /// Where the most of `knobs` are heard, if it is not `awake`: in another place of its list of shapes.
+    fn full(&mut self, knobs: &[usize], awake: &Moved) -> Option<Option<Moved>> {
+        let lists = |k: &usize| (3..=MOST_STEPS).contains(&self.steps[*k].len());
+        let lists: Vec<usize> = knobs.iter().copied().filter(lists).collect();
+        let mut best = (self.heard(knobs, awake)?.len(), None);
+        let Some(shapes) = (self.heard(&lists, awake)?).first().map(|h| h.1) else {
+            return Some(None);
+        };
+        for shape in self.steps[shapes].clone() {
+            let state = Self::with(awake, shapes, shape);
+            let (state, heard) = self.open(knobs, &state)?;
+            if heard.len() > best.0 {
+                best = (heard.len(), Some(state));
+            }
+        }
+        Some(best.1)
     }
 
     /// The knobs of `knobs` that do something else than equalize from `awake`, or change what `other`, another band's
@@ -1148,7 +1160,16 @@ pub fn make(
                         None => None,
                     };
                     let foreign = bench.foreign(&first, &awake, other.as_ref());
-                    let foreign = foreign.ok_or_else(String::new)?;
+                    let mut foreign = foreign.ok_or_else(String::new)?;
+                    // The loudest shape may leave some of them nothing to do: the one with the most to say has its go.
+                    let full = bench.full(&first, &awake).ok_or_else(String::new)?;
+                    if let Some(full) = full {
+                        let rest: Vec<usize> = (first.iter().copied())
+                            .filter(|k| !foreign.contains(k))
+                            .collect();
+                        let more = bench.foreign(&rest, &full, None);
+                        foreign.extend(more.ok_or_else(String::new)?);
+                    }
                     // What was heard with it on is nothing to judge the others by.
                     let own: Vec<usize> = (awake.iter().map(|m| m.0))
                         .filter(|k| listed[*k].steps == 1 && foreign.contains(k))
@@ -1210,7 +1231,14 @@ pub fn make(
         }
     }
     if count >= 3 && map.bands.is_empty() {
-        return Err("No encontré cómo se encienden sus bandas".into());
+        let left: Vec<&str> = solos.iter().map(String::as_str).collect();
+        return Err(match left.is_empty() {
+            true => "No encontré cómo se encienden sus bandas".into(),
+            false => format!(
+                "No encontré cómo se encienden sus bandas (aparté {})",
+                left.join(", ")
+            ),
+        });
     }
     progress("midiendo las demás perillas", 0.8);
     for knobs in bench.groups(&alone).ok_or_else(String::new)? {
@@ -1367,6 +1395,27 @@ const CONTEXT: ProcessContext = ProcessContext {
     playing: false,
 };
 
+/// `x` through what gave `click` from a click of `level`, whatever that is, as long as it does the same to every sound.
+fn through(click: &Audio, level: f32, x: &[f32]) -> Audio {
+    let size = (x.len() + click[0].len()).next_power_of_two();
+    let of = |x: &[f32]| {
+        let mut x: Vec<f64> = x.iter().map(|&x| f64::from(x)).collect();
+        x.resize(size, 0.0);
+        x
+    };
+    let (mut re, mut im) = (of(&click[0]), of(&click[1]));
+    let (mut a, mut b) = (of(x), vec![0.0; size]);
+    fft(&mut re, &mut im);
+    fft(&mut a, &mut b);
+    for i in 0..size {
+        (re[i], im[i]) = (re[i] * a[i] - im[i] * b[i], re[i] * b[i] + im[i] * a[i]);
+    }
+    // Back: the inverse is the forward one with its parts swapped.
+    fft(&mut im, &mut re);
+    let by = 1.0 / (size as f64 * f64::from(level));
+    [re, im].map(|side| side[..x.len()].iter().map(|x| (x * by) as f32).collect())
+}
+
 /// Whether turning the knobs `b` changes what turning `a` the same way does. `None`: the plugin is gone.
 fn same_laws(a: &[usize], b: &[usize], bench: &mut Bench) -> Option<bool> {
     let mut random = crate::automap_make::dice(0x51ED_270B);
@@ -1420,6 +1469,15 @@ mod tests {
     }
 
     /// A bell of `db` at `hz`, `q` wide, over `x`.
+    fn cut(x: &mut [f32], hz: f64) {
+        let by = (-std::f64::consts::TAU * hz / f64::from(RATE)).exp();
+        let mut low = 0.0;
+        for x in x {
+            low = f64::from(*x) * (1.0 - by) + low * by;
+            *x -= low as f32;
+        }
+    }
+
     fn bell(x: &mut [f32], hz: f64, db: f64, q: f64) {
         let a = 10f64.powf(db / 40.0);
         let (sin, cos) = (std::f64::consts::TAU * hz / f64::from(RATE)).sin_cos();
@@ -1445,9 +1503,9 @@ mod tests {
         Everything,
     }
 
-    const OWN: usize = 8;
+    const OWN: usize = 9;
 
-    /// Two bells, each used and enabled or not, with its gain at 0 dB.
+    /// Two bells, notches or low cuts, each used and enabled or not, with its gain at 0 dB.
     fn play(moved: &[(usize, f32)], feed: Feed, also: Also) -> Audio {
         let mut values: Vec<f32> = listed(also).iter().map(|k| k.value).collect();
         for &(i, v) in moved {
@@ -1479,6 +1537,12 @@ mod tests {
             let db = 36.0 * v(3) - 18.0 - squeeze;
             let only = if v(7) > 0.5 { 1 } else { 2 };
             for x in &mut sides[..only] {
+                // A cut so steep that a voice is hardly left.
+                if v(8) > 0.75 {
+                    (0..6).for_each(|_| cut(x, 40.0 * 300f64.powf(v(2))));
+                    continue;
+                }
+                let db = if v(8) > 0.25 { -40.0 } else { db };
                 bell(x, 40.0 * 300f64.powf(v(2)), db, 0.4 * 10f64.powf(v(4)));
             }
         }
@@ -1504,6 +1568,7 @@ mod tests {
                 ("Solo", 0.0, 1),
                 ("Dynamics", 0.0, 0),
                 ("Left", 0.0, 1),
+                ("Shape", 0.0, 2),
             ]
             .map(|(name, value, steps)| {
                 let mut knob = knob(&format!("Band {n} {name}"), value, steps);
@@ -1526,7 +1591,7 @@ mod tests {
         let (map, report) = make("Eq", &listed(also), &mut through, &mut |_, _| {}).unwrap();
         assert_eq!(map.bands.len(), 2);
         let names: Vec<&str> = map.knobs.iter().map(|k| k.name.as_str()).collect();
-        assert_eq!(names.len(), 10, "{names:?}");
+        assert_eq!(names.len(), 12, "{names:?}");
         assert_eq!(map.bands[0].switches.len(), 2);
         assert_eq!(map.bands[1].like, Some(0));
         assert!(map.likeness > 0.95, "{} {report:?}", map.likeness);
