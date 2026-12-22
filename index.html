@@ -35,6 +35,7 @@
   .cover.folder { background: #232733; color: #ffcf5c; font-size: 28px; }
   .main { flex: 1; min-width: 0; }
   .title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .title.whole { white-space: normal; }
   .sub { color: var(--dim); font-size: 13px; display: flex; align-items: center; gap: 6px; margin-top: 2px; white-space: nowrap; overflow: hidden; }
   .more { background: none; border: 0; color: var(--dim); font-size: 22px; padding: 8px 6px; line-height: 1; }
   .empty { color: var(--dim); text-align: center; padding: 48px 24px; }
@@ -3024,28 +3025,46 @@ globalThis.ycBeats = (() => {
     const own = new Set(["Desde un audio", "Instalado"]);
     const groups = new Map();
     for (const p of [...data.plugins].sort(by)) {
-      const at = own.has(p.source) ? p.id : p.source.toLowerCase();
+      // A copy of the user's own plugin has its row too, with how alike it is; in the editor it is one more preset.
+      const at = own.has(p.source) || isCopy(p) ? p.id : p.source.toLowerCase();
       groups.set(at, [...(groups.get(at) ?? []), p]);
     }
     for (const presets of groups.values()) {
       if (own.has(presets[0].source)) list.append(presetRow(presets[0]));
+      else if (isCopy(presets[0])) list.append(copyRow(presets[0]));
       else list.append(groupRow(presets));
+    }
+    function isCopy(p) {
+      return /^Copia de mi /i.test(p.name) && p.source === "Skatotune";
+    }
+    function copyRow(p) {
+      const cover = document.createElement("div");
+      cover.className = "cover kit";
+      cover.style.background = COLORS[(p.color || 0) % COLORS.length];
+      cover.textContent = "🎤";
+      // "Copia de mi Auto-Tune de Antares (Key A, Retune 20 ms)": its settings go below.
+      const [, what, had] = /^Copia de mi (.*?)(?: \((.*)\))?$/i.exec(p.name);
+      const says = [had, p.percent == null ? "accuracy sin medir" : "se parece al original"].filter(Boolean).join(" · ");
+      const li = row(cover, `${p.source} - Copia de ${what}`, `${lock(p)} ${ownerOf(p)}${says}`, () => openPlugin(p), () => pluginSheet(p), p.percent == null ? null : ring(p.percent));
+      li.querySelector(".title").classList.add("whole");
+      return li;
     }
     function groupRow(presets) {
       const { source } = presets[0];
       const cover = document.createElement("div");
       cover.className = "cover kit";
       cover.style.background = COLORS[(presets[0].color || 0) % COLORS.length];
-      cover.textContent = "🎹";
+      cover.textContent = source === "Skatotune" ? "🎤" : "🎹";
       // A tap opens the plugin, with its keys and knobs; its presets are on its card there.
-      const open = () => openPlugin(presets.find((p) => p.name === "General") ?? presets[0]);
+      const first = presets.find((p) => p.name === "General") ?? presets[0];
+      const open = () => openPlugin(first);
       const menu = () =>
         sheet(source, (box, close) => {
           for (const p of presets) item(box, `${p.name}${p.percent == null ? "" : ` · ${p.percent}%`}${p.owner_id === state.user.id ? "" : ` · @${p.owner}`}`, () => { close(); pluginSheet(p); });
           item(box, "Cancelar", close);
         });
       const names = presets.map((p) => p.name).join(", ");
-      return row(cover, source, `${presets.length} ${presets.length === 1 ? "preset" : "presets"} · ${names}`, open, menu);
+      return row(cover, source, `${presets.length} ${presets.length === 1 ? "preset" : "presets"} · ${names}`, open, menu, first.percent == null ? null : ring(first.percent));
     }
     function presetRow(p) {
       const cover = document.createElement("div");
