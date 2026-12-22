@@ -1,0 +1,32 @@
+name: Mac check
+on: { push: { branches: [mac-check] } }
+jobs:
+  check:
+    strategy: { fail-fast: false, matrix: { os: [macos-15, macos-26] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - run: YC_API=http://localhost:8790/api cargo build --locked --bin honeydew-native
+      - shell: bash
+        run: |
+          mkdir -p site shots
+          awk -v lib=cloud/site/yc-lib.js -v beats=cloud/site/beats.js '/<!-- yc-beats -->/ { print "<script>"; while ((getline line < beats) > 0) print line; print "</script>"; next } /<!-- yc-lib -->/ { print "<script>"; while ((getline line < lib) > 0) print line; print "</script>"; next } { print }' cloud/site/index.html > site/index.html
+          cp -r cloud/site/drums site/drums
+          node tools/mac-check/serve.mjs "$PWD/site" > shots/serve.log 2>&1 &
+          sleep 3
+          token=$(curl -si -X POST -H 'content-type: application/json' -d '{"username":"prueba","password":"12345678"}' http://localhost:8790/api/signup | sed -n 's/.*yc_session=\([0-9a-f]*\).*/\1/p')
+          mkdir -p "$HOME/Library/Application Support/Honeydew"
+          printf %s "$token" > "$HOME/Library/Application Support/Honeydew/cloud-session"
+          chmod 600 "$HOME/Library/Application Support/Honeydew/cloud-session"
+          target/debug/honeydew-native > shots/app.log 2>&1 &
+          for i in $(seq 1 38); do sleep 3; screencapture -x "shots/$(printf %03d $((i*3))).png" || true; done
+          kill %2 || true
+          tail -60 shots/app.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "shots-${{ matrix.os }}", path: shots }

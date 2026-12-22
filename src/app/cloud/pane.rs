@@ -109,10 +109,12 @@ impl Cloud {
 impl HoneydewApp {
     /// Each frame, after the library's own: what the page said, and where it goes now.
     pub(in crate::app) fn pane_ui(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        self.check_step(ctx);
         let heard: Vec<String> = (self.cloud.pane.heard.iter())
             .flat_map(|h| h.try_iter())
             .collect();
         for message in heard {
+            eprintln!("heard {}", message.chars().take(90).collect::<String>());
             match serde_json::from_str(&message) {
                 Ok(said) => self.page_said(ctx, said),
                 Err(err) => eprintln!("web pane: {err}"),
@@ -174,6 +176,51 @@ impl HoneydewApp {
                 // Told once: the page answers with the section it shows, another one if a beat is not saved yet.
                 pane.shows = Some(tab);
                 page.run(&format!("ycPane.show('{}')", name_of(tab)));
+            }
+        }
+    }
+
+    /// Test branch only: clicks through the page by the clock.
+    fn check_step(&mut self, ctx: &egui::Context) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        let click = |css: &str, text: &str| {
+            format!("[...document.querySelectorAll('{css}')].find((e) => e.textContent.includes(\"{text}\"))?.click()")
+        };
+        let steps: Vec<(f64, &str, String)> = vec![
+            (8.0, "tab", String::new()),
+            (16.0, "page", click(".bt-card", "erre")),
+            (20.0, "page", click("button", "Reproducir")),
+            (24.0, "requests", String::new()),
+            (30.0, "beats", String::new()),
+            (34.0, "page", click(".bt-card", "erre")),
+            (36.0, "page", click("button", "Importar al Studio")),
+            (46.0, "rack", String::new()),
+            (54.0, "page", click(".bt-item", "Usar un beat listo")),
+            (58.0, "page", click(".bt-tryrow", "Tay Keith")),
+            (66.0, "page", click(".bt-go", "Poner en la")),
+            (76.0, "rack", String::new()),
+            (82.0, "page", click(".bt-item", "Guardar de esta")),
+            (88.0, "page", click(".bt-go", "Guardar")),
+            (100.0, "home", String::new()),
+        ];
+        let next = NEXT.load(Ordering::Relaxed);
+        let Some((at, what, script)) = steps.get(next) else { return };
+        if ctx.input(|i| i.time) < *at {
+            return;
+        }
+        NEXT.store(next + 1, Ordering::Relaxed);
+        eprintln!("check {next} {what}: shows={} over={} home={} song={:?} channels={}", self.cloud.pane.shows.is_some(), self.cloud.pane.over, self.cloud.home, self.song.title, self.song.channels.len());
+        match *what {
+            "tab" | "beats" => self.cloud.show_tab(ctx, Tab::Beats),
+            "requests" => self.cloud.show_tab(ctx, Tab::Requests),
+            "rack" => self.slots.channel_rack.beats = Some(0),
+            "home" => self.cloud.home = true,
+            _ => {
+                if let Some(page) = &self.cloud.pane.page {
+                    page.run(script);
+                }
             }
         }
     }
