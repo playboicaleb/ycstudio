@@ -269,7 +269,7 @@ test("a recorded plugin is shared, listed for the editor, and answers a friend's
   const library = await ok(await ana("GET", "plugins"));
   assert.deepEqual(library.plugins.map((p) => [p.folder, p.source, p.percent]), [["Pad", "Serum", 97], ["Pad (2)", "Serum", 97]]);
   const all = await ok(await ana("GET", "sounds/all"));
-  assert.deepEqual([all.sounds.length, all.plugins.length, all.plugins[0].main], [0, 2, "Pad.sfz"]);
+  assert.deepEqual([all.sounds.length, all.plugins.length, all.plugins[0].main, all.plugins[0].source], [0, 2, "Pad.sfz", "Serum"]);
   assert.deepEqual(all.plugins[0].files.map((f) => f.path).sort(), ["Pad.sfz", "Pad/C3 40.ogg"]);
   assert.equal((await ok(await ana("GET", "sounds"))).folders.length, 0, "no kit");
   assert.equal((await ok(await beto("GET", "plugins"))).plugins.length, 0, "private");

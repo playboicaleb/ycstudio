@@ -127,6 +127,11 @@ pub fn show(
             patches,
             index,
         } => (path, index, Ok(patches)),
+        // The web: a recorded plugin of the cloud library comes when it is picked.
+        SoundFontAction::Failed { path, .. } if app.files.fetch(&path) => {
+            app.files.flash(crate::project_files::NOT_HERE);
+            return None;
+        }
         SoundFontAction::Failed { path, error } => {
             stop(state, app.audio);
             state.picker = None;

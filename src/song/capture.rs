@@ -3,7 +3,7 @@
 
 use honeydew_audio::multisample::{Note, Slots};
 
-use super::freeze::{index_of, isolate};
+use super::freeze::{index_of, isolate, third_party};
 use super::{Channel, ChannelKind, Event, Lane, LaneKind, ModuleInstance, PPQ, Song};
 use crate::params::{Role, module_spec};
 
@@ -61,12 +61,43 @@ pub fn records(song: &Song, index: usize) -> bool {
     })
 }
 
-/// Names the sound of the channel's rack: the same for the same modules with their knobs where they are, a plugin's as
+/// How many of the channel's modules a recording of it has in it. A third-party instrument's: up to the last of the
+/// third-party effects right after it, which play nowhere else; our own effects go on playing after the copy. All of
+/// them for one of ours.
+fn recorded(channel: &Channel) -> usize {
+    let modules = &channel.rack.modules;
+    let theirs = instrument(channel).filter(|m| third_party(m));
+    let Some(at) = theirs.and_then(|m| channel.rack.index_of(m.instance_id)) else {
+        return modules.len();
+    };
+    let effects = modules[at + 1..].iter().take_while(|m| third_party(m));
+    at + 1 + effects.count()
+}
+
+/// The notes the channel plays, as (key, velocity); `None` when a note effect may turn them into others.
+pub fn played(channel: &Channel) -> Option<Vec<(u8, u8)>> {
+    let note_effect = |id| module_spec(id).is_some_and(|m| m.role == Role::NoteEffect);
+    if (channel.rack.modules.iter()).any(|m| note_effect(m.type_id)) {
+        return None;
+    }
+    let events = (channel.lanes.iter().flat_map(|l| &l.clips)).flat_map(|c| &c.events);
+    let mut notes: Vec<_> = events
+        .filter_map(|e| match e {
+            Event::Note { key, velocity, .. } => Some((*key, velocity / 2)),
+            _ => None,
+        })
+        .collect();
+    notes.sort_unstable();
+    notes.dedup();
+    Some(notes)
+}
+
+/// Names the sound of what is recorded of the channel ([`recorded`]): the same for the same modules with their knobs where they are, a plugin's as
 /// its instance has them now.
 #[cfg(desktop)]
 pub fn sound(channel: &Channel) -> String {
     use sha2::{Digest, Sha256};
-    let mut modules = channel.rack.modules.clone();
+    let mut modules = channel.rack.modules[..recorded(channel)].to_vec();
     crate::plugins::store_copy_states(channel.id, &mut modules);
     let mut h = Sha256::new();
     for module in &modules {
@@ -75,7 +106,9 @@ pub fn sound(channel: &Channel) -> String {
         for v in &module.params {
             h.update(((v * 1000.0).round() as i32).to_le_bytes());
         }
-        h.update(module.file.custom_data.as_deref().unwrap_or_default());
+        // A plugin's is the copy recorded of it.
+        let data = module.file.custom_data.as_deref();
+        h.update(data.filter(|_| !third_party(module)).unwrap_or_default());
         if let Some(plugin) = &module.file.plugin {
             h.update(plugin.id.as_bytes());
             h.update(&plugin.state);
@@ -97,7 +130,7 @@ pub fn up_to(song: &Song, source: i32, module: i32, through: bool) -> Option<Son
     Some(song)
 }
 
-/// The song that plays `notes` in turn on the instrument with its effects of the channel with id `source`, alone at the
+/// The song that plays `notes` in turn on the instrument with its effects ([`recorded`]) of the channel with id `source`, alone at the
 /// master's input, before its strip: at the song's tempo, which a plugin's synced effects follow, without its
 /// automation or its note effects. `None` for a channel that is gone or no instrument.
 pub fn song(song: &Song, source: i32, notes: &[Note]) -> Option<Song> {
@@ -107,6 +140,7 @@ pub fn song(song: &Song, source: i32, notes: &[Note]) -> Option<Song> {
     song.channels[0].lanes.clear();
     let [hold, length] = ticks(&song);
     let channel = &mut song.channels[index];
+    channel.rack.modules.truncate(recorded(channel));
     let note_effect = |id| module_spec(id).is_some_and(|m| m.role == Role::NoteEffect);
     channel.rack.modules.retain(|m| !note_effect(m.type_id));
     let mut lane = Lane::new(LaneKind::Notes);

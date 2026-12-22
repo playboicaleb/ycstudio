@@ -96,6 +96,7 @@ impl ProjectFiles {
                 None => missing.push(self.stand_in(&mut song, sample, dir.clone())),
             }
         }
+        self.want_copies(&song, imported.replaced);
         load_dw_programs(&mut song, &reader(self));
         song.title = stem(path);
         song.file.meta.created = created_now();

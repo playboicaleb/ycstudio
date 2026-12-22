@@ -40,7 +40,10 @@ fn a_recorded_synth_plays_like_itself_in_the_soundfont_player() {
     let lines = message(&rig);
     assert_eq!(lines[0], "«Mi pad» quedó grabado", "{lines:?}");
     let files = &rig.app.files;
-    let path = files.soundfonts_dir().unwrap().join("Grabados/Mi pad.sfz");
+    let path = files
+        .soundfonts_dir()
+        .unwrap()
+        .join("Grabados/MiniSynth/Mi pad.sfz");
     let text = files.read_user_file(&path).unwrap();
     let percent = ProjectFiles::captured_likeness(&text).expect("measured");
     assert!(percent >= 85, "{percent}% {lines:?}");
@@ -109,6 +112,81 @@ fn a_plugin_from_the_cloud_comes_whole_and_gets_a_channel() {
     assert_eq!(rig.app.files.library_path(&sf2d.path), Some(path));
     rig.frame(vec![]);
     assert_eq!(rig.app.song.channels.len(), 2, "once");
+}
+
+/// The web: an `.flp` whose plugin does not run here plays the user's recorded copy of it, its notes as they were.
+#[test]
+fn an_flp_plays_the_recorded_copy_of_its_plugin() {
+    use crate::flp::tests::{ev, flp, note, utf16};
+    use crate::flp::{Value, id};
+    // "Kick" asks for a drum stand-in, which turns the notes into hits.
+    let wrapper = {
+        let mut state = 10u32.to_le_bytes().to_vec();
+        state.extend(54u32.to_le_bytes());
+        state.extend(16u64.to_le_bytes());
+        state.extend(b"FabFilter Twin 2");
+        Value::var(state)
+    };
+    let project = flp(
+        96,
+        vec![
+            ev(id::VERSION, Value::var(b"24.2.2.4597\0".to_vec())),
+            ev(id::PAT_NEW, Value::U16(1)),
+            ev(id::PAT_NOTES, Value::var(note(0, 0, 96, 67, 100))),
+            ev(id::CH_NEW, Value::U16(0)),
+            ev(id::CH_TYPE, Value::U8(2)),
+            ev(id::PLUGIN_NAME, utf16("Fruity Wrapper")),
+            ev(id::DISPLAY_NAME, utf16("Kick Lead")),
+            ev(id::PLUGIN_STATE, wrapper),
+        ],
+    );
+    let mem = MemFiles::with_file("Song.flp", &project);
+    let sfz = "\u{1}plugins/Kick Lead/Kick Lead.sfz";
+    {
+        let mut cloud = mem.0.borrow_mut();
+        let text = b"<region> sample=Kick Lead/C3.ogg pitch_keycenter=60".to_vec();
+        cloud.cloud.insert(sfz.into(), text);
+        cloud
+            .cloud
+            .insert(format!("\u{1}source/Twin 2{sfz}"), b"not a file".to_vec());
+    }
+    let mut rig = Rig::new();
+    rig.app.files = ProjectFiles::with_provider(Box::new(mem.clone()));
+    rig.app.song = Song::default();
+    rig.app.files.open();
+    rig.frame(vec![]);
+    rig.frame(vec![]);
+    let kind = |rig: &Rig| rig.app.song.channels[1].kind;
+    assert_eq!(kind(&rig), ChannelKind::Drums, "the stand-in");
+    mem.list_cloud();
+    rig.frame(vec![]);
+    assert_eq!(mem.0.borrow().fetches, [sfz]);
+    assert_eq!(kind(&rig), ChannelKind::Drums, "not before it is here");
+    mem.deliver();
+    rig.frame(vec![]);
+    rig.frame(vec![]);
+    // The plugin itself with the copy in it: where it is installed, it plays.
+    let channel = &rig.app.song.channels[1];
+    let module = &channel.rack.modules[0];
+    assert_eq!(module.type_id, crate::song::plugin::PLUGIN_INSTRUMENT);
+    assert_eq!(module.title(), "FabFilter Twin 2");
+    let data = module.file.custom_data.as_deref();
+    let sf2d = crate::flm::sf2d::Sf2d::read(data.unwrap()).unwrap();
+    let dir = rig.app.files.soundfonts_dir().unwrap().join("Grabados");
+    let path = dir.join("Kick Lead/Kick Lead.sfz");
+    assert_eq!(rig.app.files.library_path(&sf2d.path), Some(path));
+    let clips = &channel.lanes[0].clips;
+    assert!(
+        clips
+            .iter()
+            .flat_map(|c| &c.events)
+            .all(|e| matches!(e, crate::song::Event::Note { key: 67, .. }))
+    );
+    assert!(clips.iter().any(|c| !c.events.is_empty()));
+    // The SoundFont Player's picker lists the copy's folder.
+    let library = rig.app.files.preset_library(&["sfz"]);
+    let listed = library.list(Some(&dir)).unwrap();
+    assert!(listed.iter().any(|e| e.is_folder && e.name == "Kick Lead"));
 }
 
 /// An imitated corrector from the cloud: its preset is read at once, for the Autotune's picker, and opens on a voice's
@@ -220,4 +298,62 @@ fn an_imitated_corrector_is_a_preset_of_our_autotune() {
     assert!((found.params[TRANSPOSE] - 0.625).abs() < 0.01, "{found:?}");
     assert!((found.params[SCALE] - 1.0 / 23.0).abs() < 0.01, "{found:?}");
     assert_eq!(rig.app.song.channels.len(), 2, "the song is as it was");
+}
+
+/// A plugin that is not installed here plays the copy its module carries, which a save keeps and the song's sounds have.
+#[test]
+fn a_missing_plugin_plays_the_copy_it_carries() {
+    use crate::song::plugin::{PLUGIN_INSTRUMENT, PluginRef};
+    let mut rig = capture(SynthKind::MiniSynth);
+    let dir = rig.app.files.soundfonts_dir().unwrap();
+    let path = dir.join("Grabados/MiniSynth/Mi pad.sfz");
+    let data = crate::flm::sf2d::Sf2d {
+        path: rig.app.files.shorthand(&path).unwrap(),
+        patch: 0,
+    };
+    let mut module = crate::song::ModuleInstance::new(PLUGIN_INSTRUMENT, 7);
+    module.file.plugin = Some(Box::new(PluginRef {
+        format: "vst3".into(),
+        id: "00".into(),
+        name: "Not Here".into(),
+        state: b"knobs".as_slice().into(),
+        ..PluginRef::default()
+    }));
+    module.file.custom_data = Some(data.write(None).unwrap());
+    let song = &mut rig.app.song;
+    song.channels[1].kind = ChannelKind::Instrument;
+    song.channels[1].rack.modules = vec![module];
+    let clip = song.channels[1].lanes[0].add_clip(0, 4.0);
+    clip.events.push(crate::song::Event::Note {
+        pos: 0,
+        len_beats: 2.0,
+        key: 60,
+        velocity: 200,
+        pan: 127,
+        slide: false,
+    });
+    let bytes = crate::flm::write(&rig.app.song).unwrap();
+    let song = crate::flm::read(&bytes).unwrap();
+    let kept = &song.channels[1].rack.modules[0].file;
+    assert_eq!(&*kept.plugin.as_ref().unwrap().state, b"knobs");
+    let mut samples = crate::sample_cache::SampleCache::default();
+    samples.load(&song, &crate::sample_cache::reader(&rig.app.files));
+    let spec = crate::render::RenderSpec {
+        range: crate::render::RenderRange::Full,
+        remainder: crate::render::Remainder::Cut,
+        normalize: false,
+        high_quality: false,
+        rate: 44_100,
+        solo: None,
+        master_effects: true,
+    };
+    let render = crate::render::Render::new(&song, &samples, spec).unwrap();
+    let mut stream = render.finish().unwrap();
+    let mut loud = 0.0f32;
+    while !stream.done() {
+        for x in stream.step().into_iter().flatten().flatten() {
+            loud = loud.max(x.abs());
+        }
+    }
+    assert!(loud > 0.01, "{loud}");
 }

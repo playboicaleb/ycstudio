@@ -73,6 +73,7 @@ mod verify;
 pub use picks::{DWP_EXT, SPECTRA_EXT, WAVESHAPES_FOLDER, fits, is_audio, load_pick, read_spectra};
 pub(crate) mod fst;
 pub use fst::{FST_EXT, FstImport, import_fst};
+mod copies;
 mod flp;
 pub use flp::{LOCATE, LOCATE_TAG};
 mod archive;
@@ -443,6 +444,10 @@ pub struct ProjectFiles {
     pub(crate) imitate: Option<(i32, i32)>,
     /// The recorded instrument the cloud library's page opened the editor to play ([`CLOUD_USE`]).
     use_plugin: Option<PathBuf>,
+    /// The recorded instruments the cloud library lists, by the plugin each was recorded from ([`CLOUD_SOURCE`]).
+    recorded: Vec<copies::Recorded>,
+    /// The channels of the last FLP opened that play a stand-in for a plugin ([`Self::take_copy`]).
+    wanted: Vec<copies::Wanted>,
     /// The export waiting for the [`OVERWRITE_TAG`] question.
     export_asked: Option<export::Asked>,
     /// The export that went ahead, until [`Self::take_export`] hands it over.
@@ -592,6 +597,8 @@ impl ProjectFiles {
             user_copies: MemoryLibrary::default(),
             remote: BTreeMap::new(),
             use_plugin: None,
+            recorded: Vec::new(),
+            wanted: Vec::new(),
             export_asked: None,
             exported: None,
             export_saving: None,
@@ -780,6 +787,16 @@ impl ProjectFiles {
                 self.use_plugin = self.cloud_target(path);
                 continue;
             }
+            if let Some((source, main)) = (path.strip_prefix(CLOUD_SOURCE))
+                .and_then(|rest| rest.split_at_checked(rest.find('\u{1}')?))
+            {
+                // A preset fits a voice, no instrument's channel.
+                if let Some(path) = self.cloud_target(main).filter(|_| !is_preset(main)) {
+                    let source = source.to_owned();
+                    self.recorded.push(copies::Recorded { source, path });
+                }
+                continue;
+            }
             let Some(target) = self.cloud_target(&path) else {
                 continue;
             };
@@ -903,6 +920,7 @@ impl ProjectFiles {
             Err(err) => {
                 // Not asked for again each frame.
                 self.use_plugin = None;
+                self.wanted.clear();
                 self.fail(READ_FAILED, format!("{path}: {err}"));
             }
         }
@@ -1881,6 +1899,8 @@ fn is_preset(path: &str) -> bool {
 const CLOUD_PLUGINS: &str = "\u{1}plugins/";
 /// Starts an entry of that list that is no file: the instrument (its SFZ's path) the editor was opened to play.
 const CLOUD_USE: &str = "\u{1}use/";
+/// Starts another: the plugin an instrument was recorded from, then its SFZ's path ([`CLOUD_PLUGINS`]).
+const CLOUD_SOURCE: &str = "\u{1}source/";
 
 /// Why a sound of the cloud library does not read before it came ([`ProjectFiles::fetch`]).
 pub const NOT_HERE: &str = "Se está bajando. Tócalo otra vez en un momento.";

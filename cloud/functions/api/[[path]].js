@@ -1248,7 +1248,7 @@ async function pluginFiles(env, user) {
     const rows = await env.DB.prepare(`SELECT folder_id, name, hash FROM sounds WHERE folder_id IN (${part.map(() => "?").join(",")})`).bind(...part).all();
     for (const f of rows.results) files.get(f.folder_id).push({ path: f.name.replaceAll(":", "/"), hash: f.hash });
   }
-  return plugins.map((p) => ({ id: p.id, folder: p.folder, main: files.get(p.id).find((f) => MAIN.test(f.path))?.path, files: files.get(p.id) })).filter((p) => p.main);
+  return plugins.map((p) => ({ id: p.id, folder: p.folder, source: p.source, main: files.get(p.id).find((f) => MAIN.test(f.path))?.path, files: files.get(p.id) })).filter((p) => p.main);
 }
 
 // Keeps an instrument whose files are uploaded: `files` are { path, hash }, the SFZ (or SoundFont) at the top and its samples beside

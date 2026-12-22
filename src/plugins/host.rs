@@ -527,6 +527,8 @@ impl Host {
                 format!(
                     "{name} ({format}) is not installed: it plays nothing, and its settings are kept."
                 )
+            } else if module.file.custom_data.is_some() {
+                format!("{name}: suena con la copia grabada en la Mac.")
             } else {
                 format!("{name} ({format}) runs in the desktop app only; its settings are kept.")
             }

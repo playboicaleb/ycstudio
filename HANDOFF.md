@@ -38,8 +38,15 @@ Update this file after each task (DONE + commit hash). The full task description
    memory access still ends the app). The recent state keeps which cloud song is open, a song is saved before another
    opens, the window's title says whether it is saved, Save goes to the cloud (`src/app/cloud.rs`). Recorded plugins
    wait on disk until uploaded. "Mover al Drive" is a server job (`moveToDrive`, a `drive_imports` row).
-6i. TODO Third-party plugins of an .flp: the import drops effects and replaces instruments; use the installed plugin of
-   that name with FL's saved state (Fruity Wrapper record 53) where there is one.
+6i. DONE Recorded copies are exact and automatic. On the desktop `auto_capture` (src/app/capture.rs) records each
+   third-party instrument with notes once per sound (its state and the third-party effects right after it), in
+   `Grabados/<plugin>/<channel>.sfz`; `ya-grabados.txt` maps a sound to its copy. The plugin module then carries, in its
+   `CSTM`, an `SF2D` of `Grabados/Canciones/<name> <hash>.sfz`: only the samples the song plays (`multisample::only`).
+   Where the plugin is not installed the engine plays that (`generators::recorded`), so the phone and friends hear it and
+   the Mac keeps the plugin. An .flp opened without the plugin takes the cloud copy of the same plugin recorded on a
+   channel of the same name (src/project_files/copies.rs); else a stand-in, as before. A missing third-party effect stays,
+   silent, with its state. The Plugins lists show one plugin with its presets inside. Not tested on a real Mac nor with
+   FabFilter; FL's saved state (Fruity Wrapper record 53) loaded into the installed VST3 is untested too.
 6f. TODO, next update: harmonies and doubler (Quackapella's `quack-dsp`, GPL-3), a copy made of several effects (EQ,
    saturation, doubler in the search), "Buscar parecido": the recorded sound most like an audio, for a .flp whose plugin
    is missing.
