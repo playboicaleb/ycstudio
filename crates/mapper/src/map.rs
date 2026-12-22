@@ -157,6 +157,11 @@ fn instrument(
             None => "preset: not learned".into(),
         });
     }
+    log.extend(map.knobs.iter().filter_map(|k| {
+        let (gate, open) = k.gate?;
+        let gate = &map.knobs[usize::from(gate)].name;
+        Some(format!("{} is heard with {gate} at {open:.2}", k.name))
+    }));
     Some(Mapped {
         data: map.write(),
         likeness: map.likeness,

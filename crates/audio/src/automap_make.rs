@@ -597,7 +597,7 @@ fn measure(
     hide(
         listed,
         &heard,
-        (&manner, steady, &chance),
+        (&manner, &chance),
         (&mut grounds, &mut turns),
         play,
         progress,
@@ -1159,7 +1159,7 @@ struct Ground {
 fn hide(
     listed: &[Listed],
     heard: &[(f32, usize)],
-    (manner, steady, chance): (&Manner, f32, &Chance),
+    (manner, chance): (&Manner, &Chance),
     (grounds, turns): (&mut Vec<Ground>, &mut Vec<(usize, usize)>),
     play: &mut Play,
     progress: &mut dyn FnMut(Stage, f32),
@@ -1190,7 +1190,21 @@ fn hide(
                 open = Some((now, end, take));
             }
         }
-        let Some((_, end, from)) = open else { continue };
+        let Some((_, end, from)) = open else {
+            continue;
+        };
+        // How far that sound is from itself: noise is heard anew each time.
+        let mut own = Vec::new();
+        for _ in 0..SURE_TAKES {
+            let take = take!(@lost play(ask(vec![(gate, end)], KNOB_KEYS[0])), break);
+            own.push(alike(&from, &take));
+        }
+        let steady = mean(&own);
+        let wobble = own.iter().fold(0.0f32, |m, x| m.max((x - steady).abs())) + (1.0 - steady);
+        if own.len() < SURE_TAKES || steady < 0.85 {
+            continue;
+        }
+        let least = least.max(2.0 * wobble);
         let left: Vec<usize> = (silent.iter().copied())
             .filter(|i| !hidden.contains(i))
             .collect();
