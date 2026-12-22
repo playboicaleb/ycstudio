@@ -11,6 +11,10 @@ fn main() -> eframe::Result {
         if args.first().map(String::as_str) == Some(honeydew::plugins::scan::ARG) {
             honeydew::plugins::scan::child_main(&args[1..]);
         }
+        // A plugin whose knobs are being mapped, in a process of its own too (`plugins::mapping`).
+        if args.first().map(String::as_str) == Some(honeydew::plugins::mapping::ARG) {
+            honeydew::plugins::mapping::child_main(&args[1..]);
+        }
     }
     #[cfg(target_os = "ios")]
     honeydew::ios::start();

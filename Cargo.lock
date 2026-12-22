@@ -2042,6 +2042,7 @@ dependencies = [
  "eframe",
  "getrandom 0.3.4",
  "honeydew-audio",
+ "honeydew-mapper",
  "jni 0.21.1",
  "lemon-3x-osc",
  "lemon-balance",
@@ -2115,6 +2116,23 @@ dependencies = [
  "symphonia 0.5.5",
  "wasm-bindgen",
  "zvidlib-vorbis-encoder",
+]
+
+[[package]]
+name = "honeydew-mapper"
+version = "0.1.0"
+dependencies = [
+ "honeydew-audio",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "os-clap",
+ "os-host",
+ "os-vst2",
+ "os-vst3",
+ "serde",
+ "serde_json",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

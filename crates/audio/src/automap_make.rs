@@ -5,6 +5,8 @@
 //! The plugin is reached through a function that plays one note ([`Ask`]), so [`make`] runs on a worker while the
 //! plugin's own calls stay on the app's thread.
 
+use serde::{Deserialize, Serialize};
+
 use crate::ProcessContext;
 use crate::automap::{
     BANDS, Decoded, HELD, HOP, KNOB_KEYS, Knob, Levels, MOMENTS, Map, Mapped, Position, RATE,
@@ -16,11 +18,84 @@ use crate::instrument::Instrument;
 use crate::multisample::{find_loop, likeness};
 use crate::slicer::fft;
 
+/// How the plugin is brought back to how it was found, before a take.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Clean {
+    /// The knobs moved before are put back.
+    #[default]
+    Knobs,
+    /// Its whole state is loaded again.
+    State,
+    /// Another instance, in a process of its own.
+    Instance,
+}
+
+/// What this plugin needs for a take to say only what its knobs do. [`make`] finds it out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Manner {
+    /// It is stopped and started before each note. Some then swallow the note.
+    pub restart: bool,
+    /// Every knob is set again, not only those moved: some do not stand where they say until they are set.
+    pub all: bool,
+    /// A short note goes before each take: some only take a knob's place up with the note after it.
+    pub warm: bool,
+    /// How many times longer than usual its notes are ([`Map::pace`]).
+    pub pace: usize,
+}
+
+impl Default for Manner {
+    fn default() -> Self {
+        Self {
+            restart: true,
+            all: false,
+            warm: false,
+            pace: 1,
+        }
+    }
+}
+
+impl Manner {
+    fn hold(self) -> usize {
+        HELD * HOP * self.pace
+    }
+    fn length(self) -> usize {
+        MOMENTS * HOP * self.pace
+    }
+    /// The anchor's recordings are longer, for held notes.
+    fn long(self) -> (usize, usize) {
+        let rate = RATE as usize;
+        (
+            (self.hold() + rate / 2).max(3 * rate),
+            (self.length() + rate).max(5 * rate),
+        )
+    }
+    fn ask(self, moved: Vec<(usize, f64)>, key: u8) -> Ask {
+        Ask {
+            clean: Clean::Knobs,
+            manner: self,
+            moved,
+            key,
+            velocity: VELOCITY,
+            hold: self.hold(),
+            length: self.length(),
+        }
+    }
+}
+
+/// Why there is no take.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fail {
+    /// These knobs end the plugin: the rest goes on without them.
+    Skip,
+    /// The plugin is gone for good, or its map is no longer wanted.
+    Stop,
+}
+
 /// A note to play on the plugin as it was found, but for `moved` (a knob's index, its value).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Ask {
-    /// The plugin's whole state is loaded again first, not only the knobs moved before put back.
-    pub fresh: bool,
+    pub clean: Clean,
+    pub manner: Manner,
     pub moved: Vec<(usize, f64)>,
     pub key: u8,
     pub velocity: u8,
@@ -58,10 +133,6 @@ pub fn mean(x: &[f32]) -> f32 {
     x.iter().sum::<f32>() / x.len().max(1) as f32
 }
 
-const HOLD: usize = HELD * HOP;
-const LENGTH: usize = MOMENTS * HOP;
-/// The anchor's recordings are longer, for held notes.
-const LONG: (usize, usize) = (3 * RATE as usize, 5 * RATE as usize);
 /// The keys the anchor is recorded on: a recording two keys off already sounds like another note of the plugin.
 const KEYS: std::ops::RangeInclusive<u8> = 33..=96;
 const KEY_STEP: usize = 3;
@@ -92,18 +163,26 @@ const CONTEXT: ProcessContext = ProcessContext {
     playing: false,
 };
 
-type Play<'a> = dyn FnMut(Ask) -> Option<Audio> + 'a;
+pub type Play<'a> = dyn FnMut(Ask) -> Result<Audio, Fail> + 'a;
 
-fn ask(moved: Vec<(usize, f64)>, key: u8) -> Ask {
-    Ask {
-        fresh: false,
-        moved,
-        key,
-        velocity: VELOCITY,
-        hold: HOLD,
-        length: LENGTH,
-    }
+/// The take, or `$skip` where its knobs end the plugin.
+macro_rules! take {
+    ($take:expr, $skip:expr) => {
+        match $take {
+            Ok(take) => take,
+            Err(Fail::Skip) => $skip,
+            Err(Fail::Stop) => return None,
+        }
+    };
+    (@lost $take:expr, $skip:expr) => {
+        match $take {
+            Ok(take) => take,
+            Err(Fail::Skip) => $skip,
+            Err(Fail::Stop) => return Err(Undone::Lost(line!())),
+        }
+    };
 }
+pub(crate) use take;
 
 fn alike(a: &Audio, b: &Audio) -> f32 {
     likeness([&a[0], &a[1]], [&b[0], &b[1]], RATE)
@@ -197,28 +276,132 @@ pub fn make(
     play: &mut Play,
     progress: &mut dyn FnMut(Stage, f32),
 ) -> Option<(Map, Report)> {
+    let mut manner = prepare(play, progress).ok()?;
+    // Each way is tried once at most: some plugins show only once their knobs are turned that they need another manner.
+    loop {
+        match measure(plugin, listed, manner, play, progress) {
+            Ok(made) => return Some(made),
+            Err(Undone::Manner(other)) if other != manner => manner = other,
+            Err(Undone::Lost(line)) => {
+                if std::env::var_os("OS_DEBUG").is_some() {
+                    eprintln!("[automap] {plugin} given up at line {line}, {manner:?}");
+                }
+                return None;
+            }
+            Err(Undone::Manner(_)) => return None,
+        }
+    }
+}
+
+/// Why there is no map.
+enum Undone {
+    /// It has to be measured in this manner.
+    Manner(Manner),
+    /// Where it was given up.
+    Lost(u32),
+}
+
+fn power(audio: &Audio, from: usize, to: usize) -> f32 {
+    let sum: f64 = (audio.iter())
+        .flat_map(|side| side.get(from..to.min(side.len())).unwrap_or_default())
+        .map(|x| f64::from(x * x))
+        .sum();
+    (sum / (2 * (to - from).max(1)) as f64) as f32
+}
+
+/// Listens to the plugin before anything is measured: which way its notes sound, and how long they take to say all.
+fn prepare(play: &mut Play, progress: &mut dyn FnMut(Stage, f32)) -> Result<Manner, Fail> {
+    const SLOW: (usize, usize) = (5 * RATE as usize, 8 * RATE as usize);
+    progress(Stage::Listening, 0.0);
+    let mut manner = Manner::default();
+    let mut note = |manner: Manner| {
+        play(Ask {
+            hold: SLOW.0,
+            length: SLOW.1,
+            ..manner.ask(Vec::new(), 60)
+        })
+    };
+    let stopped = note(manner)?;
+    let on = Manner {
+        restart: false,
+        ..manner
+    };
+    let running = note(on)?;
+    // Four times the power, or a sound that comes out the same twice where it did not.
+    let of = |take: &Audio| power(take, 0, SLOW.0);
+    let mut take = stopped;
+    if of(&running) > 4.0 * of(&take) {
+        (manner, take) = (on, running);
+    } else {
+        let repeats = |play: &mut dyn FnMut(Manner) -> Result<Audio, Fail>, m, first: &Audio| {
+            Ok(alike(first, &play(m)?))
+        };
+        let itself = repeats(&mut note, manner, &take)?;
+        if itself < RESTLESS && repeats(&mut note, on, &running)? > itself + 0.1 {
+            (manner, take) = (on, running);
+        }
+    }
+    let levels: Vec<f32> = (0..SLOW.1 / HOP)
+        .map(|i| power(&take, i * HOP, (i + 1) * HOP))
+        .collect();
+    let (held, after) = levels.split_at(SLOW.0 / HOP);
+    let peak = held.iter().copied().fold(0.0, f32::max);
+    // Until it is half as loud as it gets; and until it is 30 dB down once let go.
+    let rise = held.iter().position(|&x| x >= 0.5 * peak).unwrap_or(0);
+    let last = held.last().copied().unwrap_or(0.0);
+    let fall = match last > 1e-4 * peak {
+        true => (after.iter())
+            .rposition(|&x| x > 1e-3 * last)
+            .map_or(0, |i| i + 1),
+        false => 0,
+    };
+    let rise = (rise as f32 / (0.7 * HELD as f32)).ceil() as usize;
+    let fall = fall.div_ceil(MOMENTS - HELD);
+    manner.pace = rise.max(fall).clamp(1, 3);
+    Ok(manner)
+}
+
+/// [`make`] in `manner`.
+fn measure(
+    plugin: &str,
+    listed: &[Listed],
+    manner: Manner,
+    play: &mut Play,
+    progress: &mut dyn FnMut(Stage, f32),
+) -> Result<(Map, Report), Undone> {
+    let ask = |moved, key| manner.ask(moved, key);
+    let level_of = |audio: &Audio| levels(audio, manner.pace);
+    // Nothing that was tried before is left in it.
+    play(Ask {
+        clean: Clean::Instance,
+        ..ask(Vec::new(), KNOB_KEYS[0])
+    })
+    .map_err(|_| Undone::Lost(line!()))?;
     // The untouched sound on the keys knobs are measured on, and how far it is from itself.
     let mut anchor = Vec::new();
     let mut chance = Chance::default();
     for key in KNOB_KEYS {
-        let mut takes = vec![play(ask(Vec::new(), key))?, play(ask(Vec::new(), key))?];
+        let mut takes = vec![
+            play(ask(Vec::new(), key)).map_err(|_| Undone::Lost(line!()))?,
+            play(ask(Vec::new(), key)).map_err(|_| Undone::Lost(line!()))?,
+        ];
         // One that moves by itself (free LFOs, oscillators that start anywhere) is heard until its mean settles.
         if alike(&takes[0], &takes[1]) < RESTLESS {
             for _ in takes.len()..RESTLESS_TAKES {
-                takes.push(play(ask(Vec::new(), key))?);
+                takes.push(play(ask(Vec::new(), key)).map_err(|_| Undone::Lost(line!()))?);
             }
             chance.takes = POSITION_TAKES;
         }
         let selves = takes[1..].iter().map(|take| alike(&takes[0], take));
         chance.selves.push(selves.collect());
-        let all: Vec<Levels> = takes.iter().map(levels).collect();
+        let all: Vec<Levels> = takes.iter().map(level_of).collect();
         let mean = together(&all);
         chance.spread.push(spread(&all, &mean));
         anchor.push((takes.swap_remove(0), mean));
     }
     let steady = chance.steady();
     if (anchor.iter().flat_map(|(a, _)| a.iter().flatten())).all(|x| x.abs() < 1e-4) {
-        return None;
+        return Err(Undone::Lost(line!()));
     }
 
     let level = |audio: &Audio| -> f32 {
@@ -232,17 +415,21 @@ pub fn make(
         progress(Stage::Listening, i as f32 / listed.len() as f32);
         let ends = [0.0, 1.0, 0.5];
         let mut most = 0.0f32;
+        let mut ends_it = false;
         for end in ends
             .into_iter()
             .filter(|e| (e - f64::from(knob.value)).abs() > 0.3)
         {
-            let take = play(ask(vec![(i, end)], KNOB_KEYS[0]))?;
+            let take = take!(@lost play(ask(vec![(i, end)], KNOB_KEYS[0])), {
+                ends_it = true;
+                break;
+            });
             let mut off = steady - alike(&anchor[0].0, &take);
             // Told from what the plugin does by itself.
             if off > HEARD && off < 5.0 * chance.wobble() {
                 let mut sum = off;
                 for _ in 1..SURE_TAKES {
-                    let take = play(ask(vec![(i, end)], KNOB_KEYS[0]))?;
+                    let take = take!(@lost play(ask(vec![(i, end)], KNOB_KEYS[0])), break);
                     sum += steady - alike(&anchor[0].0, &take);
                 }
                 off = sum / SURE_TAKES as f32;
@@ -256,16 +443,43 @@ pub fn make(
                 break;
             }
         }
-        // One that leaves the plugin mute when it is put back would spoil every take after it: it is left out.
-        if most > 0.2 && mute(&play(ask(Vec::new(), KNOB_KEYS[0]))?) {
-            let again = play(Ask {
-                fresh: true,
-                ..ask(Vec::new(), KNOB_KEYS[0])
-            })?;
-            if mute(&again) {
-                return None;
-            }
+        if ends_it {
             continue;
+        }
+        // One put back that is not heard to be back would spoil every take after it.
+        if most > 0.1 {
+            let gone = |take: &Audio| {
+                mute(take) || steady - alike(&anchor[0].0, take) > (4.0 * chance.wobble()).max(0.05)
+            };
+            let back = |clean, play: &mut Play| {
+                play(Ask {
+                    clean,
+                    ..ask(Vec::new(), KNOB_KEYS[0])
+                })
+                .map_err(|_| Undone::Lost(line!()))
+            };
+            let first = gone(&back(Clean::Knobs, play)?);
+            let still = first && gone(&back(Clean::Knobs, play)?);
+            if first && !still && !manner.warm {
+                return Err(Undone::Manner(Manner {
+                    warm: true,
+                    ..manner
+                }));
+            }
+            if still {
+                if !manner.all {
+                    return Err(Undone::Manner(Manner {
+                        all: true,
+                        ..manner
+                    }));
+                }
+                // Not even with every knob set again: it is left out, and the plugin starts anew.
+                back(Clean::Instance, play)?;
+                if mute(&back(Clean::Knobs, play)?) {
+                    return Err(Undone::Lost(line!()));
+                }
+                continue;
+            }
         }
         if most > HEARD {
             heard.push((most, i));
@@ -278,6 +492,7 @@ pub fn make(
     let mut map = Map {
         plugin: plugin.to_owned(),
         curve: 1.0,
+        pace: manner.pace as u32,
         ..Map::default()
     };
     for (loud, (_, levels)) in map.loud.iter_mut().zip(&anchor) {
@@ -288,18 +503,23 @@ pub fn make(
     let soft = play(Ask {
         velocity: VELOCITY / 2,
         ..ask(Vec::new(), KNOB_KEYS[0])
-    })?;
+    })
+    .map_err(|_| Undone::Lost(line!()))?;
     map.curve = (0.5 * (level(&anchor[0].0) / level(&soft)).log2()).clamp(0.0, 3.0);
     // How loud each band is on the anchor's keys, for what a knob that moves the pitch is compared with.
     let mut scale: Vec<(u8, Levels)> = Vec::new();
     for key in KEYS.step_by(KEY_STEP) {
-        scale.push((key, levels(&play(ask(Vec::new(), key))?)));
-        let (hold, length) = LONG;
+        scale.push((
+            key,
+            level_of(&play(ask(Vec::new(), key)).map_err(|_| Undone::Lost(line!()))?),
+        ));
+        let (hold, length) = manner.long();
         let take = play(Ask {
             hold,
             length,
             ..ask(Vec::new(), key)
-        })?;
+        })
+        .map_err(|_| Undone::Lost(line!()))?;
         map.sources.extend(source(None, key, take, hold));
     }
 
@@ -317,26 +537,28 @@ pub fn make(
         };
         let mut takes: Vec<(f64, [Audio; 2], [Levels; 2])> = Vec::new();
         let mut hear =
-            |takes: &mut Vec<(f64, [Audio; 2], [Levels; 2])>, value: f64| -> Option<bool> {
+            |takes: &mut Vec<(f64, [Audio; 2], [Levels; 2])>, value: f64| -> Result<bool, Undone> {
                 let value = fit(value);
                 if takes.iter().any(|t| (t.0 - value).abs() < 1e-4) {
-                    return Some(false);
+                    return Ok(false);
                 }
-                let mut takes_of = |key: u8| -> Option<(Audio, Levels)> {
+                let mut takes_of = |key: u8| -> Result<(Audio, Levels), Fail> {
                     let first = play(ask(vec![(i, value)], key))?;
-                    let mut all = vec![levels(&first)];
+                    let mut all = vec![level_of(&first)];
                     for _ in 1..chance.takes {
-                        all.push(levels(&play(ask(vec![(i, value)], key))?));
+                        all.push(level_of(&play(ask(vec![(i, value)], key))?));
                     }
-                    Some((first, together(&all)))
+                    Ok((first, together(&all)))
                 };
-                let [low, high] = [takes_of(KNOB_KEYS[0])?, takes_of(KNOB_KEYS[1])?];
+                let [low, high] = KNOB_KEYS.map(&mut takes_of);
+                let low = take!(@lost low, return Ok(false));
+                let high = take!(@lost high, return Ok(false));
                 let at = takes
                     .iter()
                     .position(|t| t.0 > value)
                     .unwrap_or(takes.len());
                 takes.insert(at, (value, [low.0, high.0], [low.1, high.1]));
-                Some(true)
+                Ok(true)
             };
         takes.push((
             stands,
@@ -402,7 +624,8 @@ pub fn make(
                 let value = positions[at].value;
                 let miss: f32 = (0..2)
                     .map(|k| {
-                        let audio = render(&one, &[value], KNOB_KEYS[k], HOLD, LENGTH);
+                        let audio =
+                            render(&one, &[value], KNOB_KEYS[k], manner.hold(), manner.length());
                         (steady - alike(&audio, &takes[at].1[k])).max(0.0)
                     })
                     .sum();
@@ -437,8 +660,9 @@ pub fn make(
     spare.truncate(MOST_SPARE);
     for (_, at, moved) in spare {
         for key in SPARE_KEYS {
-            let audio = play(ask(vec![moved], key))?;
-            map.sources.extend(source(Some(at), key, audio, HOLD));
+            let audio = take!(@lost play(ask(vec![moved], key)), continue);
+            map.sources
+                .extend(source(Some(at), key, audio, manner.hold()));
         }
     }
 
@@ -477,14 +701,14 @@ pub fn make(
                 moved.push((i, value));
             }
         }
-        let real = play(ask(moved.clone(), key))?;
+        let real = take!(@lost play(ask(moved.clone(), key)), continue);
         // A sound the knobs silenced says nothing.
         if level(&real) < 1e-5 * level(&anchor[0].0) {
             continue;
         }
-        let again = play(ask(moved.clone(), key))?;
-        let ours = render(&map, &values, key, HOLD, LENGTH);
-        let still = play(ask(Vec::new(), key))?;
+        let again = take!(@lost play(ask(moved.clone(), key)), continue);
+        let ours = render(&map, &values, key, manner.hold(), manner.length());
+        let still = play(ask(Vec::new(), key)).map_err(|_| Undone::Lost(line!()))?;
         report.map.push(alike(&ours, &real));
         report.itself.push(alike(&again, &real));
         report.untouched.push(alike(&still, &real));
@@ -495,7 +719,7 @@ pub fn make(
         report.notes.push(format!("{key}: {}", names.join(", ")));
     }
     map.likeness = mean(&report.map);
-    Some((map, report))
+    Ok((map, report))
 }
 
 /// A note of `map` with its knobs at `values`.
@@ -541,12 +765,12 @@ fn source(at: Option<(u16, u16)>, key: u8, mut audio: Audio, hold: usize) -> Opt
 }
 
 /// The level of each band at each moment, dB.
-fn levels([left, right]: &Audio) -> Levels {
+fn levels([left, right]: &Audio, pace: usize) -> Levels {
     const FRAME: usize = 4096;
     let bin = |band: usize| edge(band as f64) * FRAME as f64 / f64::from(RATE);
     let mut out = Vec::with_capacity(MOMENTS * BANDS);
     for moment in 0..MOMENTS {
-        let from = (moment * HOP) as isize - FRAME as isize / 2;
+        let from = (moment * HOP * pace) as isize - FRAME as isize / 2;
         let take = |side: &[f32]| -> Vec<f64> {
             (0..FRAME)
                 .map(|i| {
@@ -655,7 +879,7 @@ fn change(base: &Levels, take: &Levels, pitch: f32) -> Vec<i8> {
 /// The pitch of the held sound, in semitones, where it has one: the lag at which it repeats itself.
 fn pitch(audio: &Audio) -> Option<f32> {
     const BY: usize = 2;
-    let from = HOLD / 2;
+    let from = HELD * HOP / 2;
     let x: Vec<f32> = (audio[0][from..from + 16_384].chunks(BY))
         .zip(audio[1][from..].chunks(BY))
         .map(|(l, r)| l.iter().chain(r).sum())
@@ -687,4 +911,109 @@ fn pitch(audio: &Audio) -> Option<f32> {
             0.0
         };
     Some(12.0 * (rate / lag / 440.0).log2() + 69.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A saw with a volume and a filter, and what is wrong with it.
+    #[derive(Default)]
+    struct Synth {
+        /// Swallows the note after a restart.
+        swallows: bool,
+        /// Its third knob mutes it until there is a new instance.
+        mutes: bool,
+        /// Its third knob ends it.
+        ends: bool,
+        /// How long it takes to be loud, seconds.
+        rise: f32,
+        muted: bool,
+    }
+
+    impl Synth {
+        fn play(&mut self, ask: Ask) -> Result<Audio, Fail> {
+            let knob = |i: usize, or: f64| {
+                (ask.moved.iter().find(|m| m.0 == i)).map_or(or, |m| m.1) as f32
+            };
+            if ask.clean == Clean::Instance {
+                self.muted = false;
+            }
+            if ask.moved.iter().any(|m| m.0 == 2) {
+                if self.ends {
+                    return Err(Fail::Skip);
+                }
+                self.muted |= self.mutes;
+            }
+            let silent = self.muted || self.swallows && ask.manner.restart;
+            let (volume, cutoff) = (knob(0, 0.5), knob(1, 0.5));
+            let step = 440.0 * 2f32.powf((f32::from(ask.key) - 69.0) / 12.0) / RATE as f32;
+            let (mut phase, mut low) = (0.0f32, 0.0f32);
+            let side: Vec<f32> = (0..ask.length)
+                .map(|i| {
+                    phase = (phase + step).fract();
+                    low += (0.02 + 0.9 * cutoff * cutoff) * (phase - 0.5 - low);
+                    let rise = (i as f32 / (self.rise * RATE as f32).max(1.0)).min(1.0);
+                    let fall = (1.0 - (i.saturating_sub(ask.hold)) as f32 / 4800.0).max(0.0);
+                    match silent {
+                        true => 0.0,
+                        false => low * volume * rise * fall * f32::from(ask.velocity) / 127.0,
+                    }
+                })
+                .collect();
+            Ok([side.clone(), side])
+        }
+
+        fn map(mut self) -> (Map, Report) {
+            let knob = |name: &str| Listed {
+                name: name.into(),
+                value: 0.5,
+                steps: 0,
+                texts: Vec::new(),
+                skip: false,
+            };
+            let listed = ["Volume", "Cutoff", "Trouble"].map(knob);
+            make("Synth", &listed, &mut |ask| self.play(ask), &mut |_, _| {}).expect("a map")
+        }
+    }
+
+    fn knobs(map: &Map) -> Vec<&str> {
+        map.knobs.iter().map(|k| k.name.as_str()).collect()
+    }
+
+    #[test]
+    fn a_plugin_that_swallows_its_note_after_a_restart_is_not_restarted() {
+        let (map, report) = Synth {
+            swallows: true,
+            ..Synth::default()
+        }
+        .map();
+        assert_eq!(map.knobs.len(), 2);
+        assert!(map.likeness > 0.75, "{:?} {:?}", report.map, report.notes);
+    }
+
+    #[test]
+    fn a_knob_that_mutes_or_ends_the_plugin_is_left_out() {
+        for mutes in [true, false] {
+            let (map, _) = Synth {
+                mutes,
+                ends: !mutes,
+                ..Synth::default()
+            }
+            .map();
+            assert_eq!(knobs(&map).len(), 2, "{:?}", knobs(&map));
+            assert!(!knobs(&map).contains(&"Trouble") && map.likeness > 0.75);
+        }
+    }
+
+    #[test]
+    fn a_slow_sound_is_measured_for_longer_and_says_so_in_its_bytes() {
+        let (map, _) = Synth {
+            rise: 2.5,
+            ..Synth::default()
+        }
+        .map();
+        assert!(map.pace > 1);
+        assert_eq!(Map::read(&map.write()).unwrap().pace, map.pace);
+    }
 }

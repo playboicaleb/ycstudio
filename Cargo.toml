@@ -105,6 +105,8 @@ pollster = "0.4.0"
 # `os-host` and `os-clap` above, which the built-in plugins need everywhere.
 os-vst3 = { path = "vendor/lemon-studio/os-vst3" }
 os-vst2 = { path = "vendor/lemon-studio/os-vst2" }
+# `Mapear perillas`: the plugin plays in a process of its own (`plugins::mapping`).
+honeydew-mapper = { path = "crates/mapper" }
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd", target_os = "macos", target_os = "windows"))'.dependencies]
 getrandom = "0.3.4"

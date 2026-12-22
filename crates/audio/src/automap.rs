@@ -92,6 +92,8 @@ pub struct Map {
     /// The gain of velocity: a note at `v` of 1 plays `v^curve` as loud.
     pub curve: f32,
     pub sources: Vec<Source>,
+    /// How many [`HOP`]s its moments are apart, 1 at least: a slow sound is measured for longer. 0 says 1.
+    pub pace: u32,
 }
 
 pub(crate) fn edge(band: f64) -> f64 {
@@ -213,6 +215,8 @@ impl Map {
             }
             o.bytes(&s.ogg);
         }
+        // After all that a map without it had.
+        o.u32(self.pace as usize);
         o.0
     }
 
@@ -277,6 +281,7 @@ impl Map {
                 sound: Decoded::default(),
             });
         }
+        map.pace = i.u32().map_or(1, |x| x.clamp(1, 8) as u32);
         Some(map)
     }
 }
@@ -292,6 +297,8 @@ pub fn pack(audio: &[Vec<f32>; 2]) -> Arc<[u8]> {
 
 const WINDOW: usize = 2048;
 const LATER: usize = WINDOW / 2;
+/// The frames a held sound gives way to its release in.
+const YIELD: usize = 128;
 const VOICES: usize = 12;
 const PITCH_BEND: usize = 4;
 /// The velocity the plugin was recorded at, of 127.
@@ -495,7 +502,7 @@ impl Mapped {
 
     /// The gain of each band, dB, for `voice` now.
     fn gains(&self, voice: &Voice, gains: &mut [f32; BANDS], sides: &mut f32) {
-        let hz = self.rate / f64::from(RATE) * HOP as f64;
+        let hz = self.rate / f64::from(RATE) * HOP as f64 * f64::from(self.map.pace.max(1));
         // A piece is heard around its middle, half a window after it starts.
         let now = voice.at as f64
             + if voice.out == 0 && voice.at == 0 {
@@ -549,6 +556,33 @@ impl Mapped {
 
     /// The next piece of voice `i`: read, filtered and added to what it plays.
     fn piece(&mut self, i: usize) {
+        let voice = &self.voices[i];
+        let hold = f64::from(self.map.sources[self.sounds[voice.sound].0].hold);
+        if voice.at == 0 || voice.read >= hold || voice.released.is_none_or(|r| r > voice.at) {
+            self.make(i);
+            return;
+        }
+        // Let go: the half window made already is of the held sound. The release is made from its very start, as a
+        // note's is, and the held sound gives way to it at once.
+        let out = voice.out;
+        let place = move |k: usize| (out + k) % WINDOW;
+        let was = [0, 1].map(|side| -> [f32; YIELD] {
+            std::array::from_fn(|k| self.voices[i].ring[side][place(k)])
+        });
+        self.voices[i].out = place(WINDOW - LATER);
+        self.make(i);
+        let voice = &mut self.voices[i];
+        voice.out = out;
+        for (ring, was) in voice.ring.iter_mut().zip(was) {
+            for (k, was) in was.into_iter().enumerate() {
+                let new = &mut ring[place(k)];
+                *new = was + (*new - was) * (k as f32 + 0.5) / YIELD as f32;
+            }
+        }
+        self.make(i);
+    }
+
+    fn make(&mut self, i: usize) {
         let mut voice = std::mem::replace(&mut self.voices[i], QUIET);
         let (of, sound) = &self.sounds[voice.sound];
         let of = *of;

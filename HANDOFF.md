@@ -91,6 +91,19 @@ Update this file after each task (DONE + commit hash). The full task description
     instruments and effects, and a map measured more alike replaces the song's own) and `link_copies` (recordings and
     Knobs presets, kept in the plugin module's custom data so the plugin and its state stay in the song). A plugin that
     moves by itself is measured by several takes (`automap_make::Chance`).
+6o. DONE The base of the mapping, for any plugin (the owner: no adapting plugin by plugin). `crates/mapper` is its own crate:
+    the plugin plays in a process of this program (`--map-plugin`, `child.rs`), over a local socket (`wire.rs`); the
+    app's end (`remote.rs`) starts another when it crashes or hangs, and leaves out the knob that did it. Try a change
+    in under a minute, without the app: `cargo run --release -p honeydew-mapper --bin ycmap -- [--log] [-j 4] <plugin files>`
+    (a display is needed for some: Xvfb). Free test plugins on Ubuntu: `amsynth zynaddsubfx-vst dpf-plugins-vst3`.
+    - `automap_make::Manner`: before measuring, the plugin shows which way it can be measured (without restarts, with
+      every knob set again, with a note before each take, longer notes for slow sounds: `Map::pace`, last in the bytes).
+      A knob put back that is not heard to be back changes the manner, or is left out.
+    - A bug of ours cost the most: `os-vst3`'s `idle` handed knob edits over in an empty block, by the clock, which
+      DISTRHO's plugins throw away. The released note of a map also came 21 ms late (`automap::Mapped::piece`).
+    - Blind, before and after: Nekobi 21% to 90%, ZynAddSubFX 76% to 88%, Kars 58% to 67% (76% alike to itself),
+      amsynth 69% to 72%. Surge XT 72%, Dexed 61%. An effect that is no pitch corrector is refused with its reason.
+    Next: training (practice where the copy is least alike, knobs together, presets, the songs' settings), Pro-Q.
 
 ## Task details
 

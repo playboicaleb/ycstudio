@@ -1100,13 +1100,18 @@ pub fn state(channel_id: i32, instance_id: i32) -> Option<State> {
     })
 }
 
-/// A fresh instance of `plugin` at its defaults, active at `rate`, for the caller alone.
+/// What another process needs to play `plugin` as it stands.
 #[cfg(plugin_host)]
-pub fn fresh(plugin: &PluginRef, rate: u32) -> Result<SharedPlugin, String> {
+pub fn elsewhere(plugin: &PluginRef) -> Result<super::mapping::Open, String> {
     with(|host| {
-        let entry =
+        let Entry { desc, file, .. } =
             (host.find(plugin)).ok_or_else(|| format!("{} no está instalado", plugin.name))?;
-        start_instance(&entry.file, &entry.desc, None, rate)
+        Ok(super::mapping::Open {
+            format: desc.format.as_str().into(),
+            path: file.path.clone(),
+            id: desc.id.clone(),
+            state: own_state(desc, &plugin.state).into_owned(),
+        })
     })
 }
 

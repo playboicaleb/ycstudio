@@ -15,7 +15,7 @@ use honeydew_audio::sample::decode_with_limit;
 use super::HoneydewApp;
 use super::capture::{BUSY, Captured, Recording};
 use crate::plugins::cloud::GENERAL;
-use crate::plugins::mapping::{self, Mapped, Mapping};
+use crate::plugins::mapping::{Mapped, Mapping};
 use crate::project_files::export::{Done, Export, Exporting, Job, NO_AUDIO_RATE, Split};
 use crate::render::{Remainder, RenderError};
 use crate::sample_cache::reader;
@@ -27,7 +27,6 @@ use crate::ui::save_dialog::{ExportFormat, RenderPage};
 const SILENT: &str = "Esta pista no suena. Pon una voz antes de imitar.";
 const NO_VOICE: &str = "No se oye una voz cantando en esta pista. Pon una voz sola, sin beat.";
 const FAILED_MAP: &str = "No se pudo mapear el plugin";
-const NOT_HEARD: &str = "No suena, o su voz no se oye. Ponlo como te gusta y prueba otra vez.";
 const FAILED: &str = "No se pudo imitar el plugin";
 
 /// A fit under way. The song plays on: the renders have plugin instances of their own.
@@ -144,10 +143,9 @@ impl HoneydewApp {
             }
         }
         let copy = (!instrument).then(|| copy_name(source, &module));
-        let mapping = crate::plugins::fresh(plugin, mapping::RATE)
-            .map(|p| Mapping::new(p, &name, instrument, plugin.state.to_vec()));
+        let mapping = crate::plugins::elsewhere(plugin).and_then(|open| Mapping::new(&name, open));
         match mapping {
-            Ok(Some(mapping)) => {
+            Ok(mapping) => {
                 (self.files).flash(format!("Mapeando «{name}» solo. Deja la app abierta."));
                 self.mappings.push(MappingOf {
                     name,
@@ -158,22 +156,20 @@ impl HoneydewApp {
                     shown: 0,
                 });
             }
-            Ok(None) => self.files.message = Some(vec![FAILED_MAP.into()]),
             Err(error) => self.files.message = Some(vec![FAILED_MAP.into(), error]),
         }
     }
 
-    /// Each frame: a slice of every map under way, and one that ended takes its place among the user's plugins.
+    /// Each frame: how far every map under way is, and one that ended takes its place among the user's plugins.
     pub(super) fn mapping_frame(&mut self, ctx: &egui::Context) {
         if self.mappings.is_empty() {
             return;
         }
-        ctx.request_repaint();
-        let slice = std::time::Duration::from_millis(40) / self.mappings.len() as u32;
+        ctx.request_repaint_after(std::time::Duration::from_millis(200));
         let mut ended = None;
         let mut moved = false;
         for (i, of) in self.mappings.iter_mut().enumerate() {
-            if let Some(mapped) = of.mapping.work(slice) {
+            if let Some(mapped) = of.mapping.done() {
                 ended = Some((i, mapped));
                 break;
             }
@@ -192,10 +188,10 @@ impl HoneydewApp {
         let Some((i, mapped)) = ended else { return };
         let of = self.mappings.remove(i);
         match mapped {
-            Some(mapped) => self.mapped(of, mapped),
-            None => {
+            Ok(mapped) => self.mapped(of, mapped),
+            Err(why) => {
                 let title = format!("{FAILED_MAP} «{}»", of.name);
-                self.files.message = Some(vec![title, NOT_HEARD.into()]);
+                self.files.message = Some(vec![title, why]);
             }
         }
     }
@@ -244,8 +240,15 @@ impl HoneydewApp {
                 "{} perillas. Se parece {percent}% en ajustes que no había medido",
                 mapped.knobs
             ),
-            format!("Presets: {}", names.join(", ")),
         ];
+        // What keeps it from 100 is then not all the map's.
+        if mapped.itself < 0.97 {
+            lines.push(format!(
+                "Su máximo es {:.0}%: el plugin nunca suena igual dos veces",
+                100.0 * mapped.itself
+            ));
+        }
+        lines.extend([format!("Presets: {}", names.join(", "))]);
         lines.extend(mapped.notes);
         lines.push(match uploads {
             true => "Se está subiendo a tu cuenta, en Plugins".into(),

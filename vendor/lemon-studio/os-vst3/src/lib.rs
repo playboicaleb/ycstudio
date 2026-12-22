@@ -912,6 +912,9 @@ impl Plugin {
             for (id, v) in q.drain(..) {
                 pin.add(id, 0, v);
             }
+            // Honeydew (vendored change): the next edit waits its own time. With the time of one that a block took long
+            // ago it was flushed at once, in an empty block, which some plugins (DISTRHO's) throw away.
+            self.pending_since = None;
         }
     }
 

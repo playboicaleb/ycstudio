@@ -9,6 +9,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::automap_make::{Fail, take};
 use crate::autotune::{
     AMOUNT, AutotuneState, DEFAULTS, FLEX, FORMANT, HUMANIZE, KEEP_VIBRATO, KEY, MODE, PARAMS,
     RETUNE, SCALE, SCALES, TRACKING, TRANSPOSE, VIBRATO, VOICE,
@@ -22,7 +23,7 @@ pub const MAGIC: &[u8] = b"YCTUNE1\0";
 pub const RATE: u32 = 48_000;
 
 /// A knob as the corrector lists it.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Listed {
     pub name: String,
     /// Where it stands now.
@@ -182,7 +183,7 @@ type Audio = [Vec<f32>; 2];
 /// What came out of the corrector, on time, and what is compared with it.
 type Heard<'a> = (Audio, Target<'a>);
 /// Sends the melody through the corrector with these knobs (index, value) moved.
-type Play<'a> = dyn FnMut(&[(usize, f32)]) -> Option<Audio> + 'a;
+type Play<'a> = dyn FnMut(&[(usize, f32)]) -> Result<Audio, Fail> + 'a;
 
 /// A singer for the corrector to correct: off-key notes, slides, a vibrato that grows, a long note that drifts, breath
 /// between them.
@@ -299,6 +300,26 @@ fn hint(name: &str) -> Option<usize> {
         .map(|k| k.1)
 }
 
+/// Whether a plugin with these knobs corrects a voice's pitch, by what they are called and list: any other effect would
+/// come out as an autotune that does nothing.
+pub fn corrects(listed: &[Listed]) -> bool {
+    let lists = |of: fn(&str) -> Option<usize>, least: usize| {
+        listed.iter().filter(|k| !k.skip && k.steps > 0).any(|k| {
+            let named = k.texts.iter().filter_map(|t| of(t));
+            let named: std::collections::BTreeSet<usize> = named.collect();
+            named.len() >= least && named.len() * 3 >= k.texts.len()
+        })
+    };
+    let called = |words: &[&str]| {
+        (listed.iter().filter(|k| !k.skip)).any(|k| {
+            let name = k.name.to_lowercase();
+            words.iter().any(|w| name.contains(w))
+        })
+    };
+    called(&["retune", "autotune", "auto-tune", "pitch correct"])
+        || lists(key_named, 12) && (lists(scale_named, 2) || called(&["scale", "speed"]))
+}
+
 /// The values one of ours is tried at.
 fn grid(ours: usize) -> &'static [f32] {
     match ours {
@@ -352,7 +373,7 @@ pub fn make(
 ) -> Option<(Map, Report)> {
     let dry = melody();
     let dry = [&dry[..], &dry[..]];
-    let still = play(&[])?;
+    let still = play(&[]).ok()?;
     let late = lag(
         &mono(dry, dry[0].len()),
         &mono([&still[0], &still[1]], dry[0].len()),
@@ -376,7 +397,7 @@ pub fn make(
     progress("Ajuste actual", 0.0);
     let anchor = target(&still);
     // The plugin itself does not repeat a sound to the sample.
-    let again = target(&play(&[])?);
+    let again = target(&play(&[]).ok()?);
     let steady = alike(&anchor, &again);
 
     // Key and Scale as they are written.
@@ -493,15 +514,16 @@ pub fn make(
         let (first, last) = (0, positions.len() - 1);
         let mut takes = Vec::new();
         for at in [first, last] {
-            let wet = target(&play(&[(i, positions[at])])?);
+            let wet = target(&take!(play(&[(i, positions[at])]), break));
             let off = steady - alike(&anchor, &wet);
             takes.push((at, wet, off));
         }
-        if takes.iter().all(|t| t.2 < least) {
+        // One that ends the plugin, or that nobody hears.
+        if takes.len() < 2 || takes.iter().all(|t| t.2 < least) {
             continue;
         }
         for (at, value) in positions.iter().enumerate().take(last).skip(1) {
-            let wet = target(&play(&[(i, *value)])?);
+            let wet = target(&take!(play(&[(i, *value)]), continue));
             let off = steady - alike(&anchor, &wet);
             takes.push((at, wet, off));
         }
@@ -626,7 +648,7 @@ pub fn make(
                 moved.push((i, value));
             }
         }
-        let wet = target(&play(&moved)?);
+        let wet = target(&take!(play(&moved), continue));
         let mut values: Vec<f32> = listed.iter().map(|k| k.value).collect();
         for &(i, value) in &moved {
             values[i] = value;
