@@ -30,7 +30,7 @@ use crate::smf::gm;
 use crate::song::plugin::{PLUGIN_EFFECT, PLUGIN_INSTRUMENT, PluginRef};
 use crate::song::points::{self, Point, PointKey};
 use crate::song::{
-    AutomationTarget, Event as SongEvent, Lane, LaneKind, PPQ, Song, SynthKind, TimeSig,
+    AutomationTarget, Channel, Event as SongEvent, Lane, LaneKind, PPQ, Song, SynthKind, TimeSig,
 };
 
 /// A Sampler channel's sample, for the caller to find.
@@ -54,10 +54,24 @@ pub struct Imported {
     pub song: Song,
     /// The Sampler channels with a sample to find. Each is a DW Sampler with nothing loaded yet.
     pub samples: Vec<SampleRef>,
+    /// The channels that play a stand-in for a plugin.
+    pub replaced: Vec<Replaced>,
     /// The summary's lines: plugins replaced, effects kept or dropped, what an older version skipped.
     pub notices: Vec<String>,
     /// The FL version that saved it (`""` when the file does not say).
     pub version: String,
+}
+
+/// A channel whose plugin does not run here.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Replaced {
+    /// Its index in the song.
+    pub channel: usize,
+    pub plugin: String,
+    /// It before the stand-in, which may turn its notes into drum hits.
+    pub before: Channel,
+    /// A third-party plugin with its state.
+    pub state: Option<PluginRef>,
 }
 
 /// Not an FL Studio project.
@@ -106,13 +120,15 @@ pub fn import(bytes: &[u8], factory: &Factory) -> Result<Imported, String> {
     if major.is_some_and(|m| m >= 9) {
         built.automation();
     }
-    let (channels, samples) = built.instruments(factory, &mut notices);
+    let mut replaced = Vec::new();
+    let (channels, samples) = built.instruments(factory, &mut replaced, &mut notices);
     if major.is_some_and(|m| m >= 9) {
         built.effects(&channels, &mut notices);
     }
     Ok(Imported {
         song,
         samples,
+        replaced,
         notices,
         version,
     })
@@ -937,6 +953,7 @@ impl Build<'_> {
     fn instruments(
         &mut self,
         factory: &Factory,
+        replaced: &mut Vec<Replaced>,
         notices: &mut Vec<String>,
     ) -> (Vec<(usize, usize)>, Vec<SampleRef>) {
         let project = self.project;
@@ -994,8 +1011,15 @@ impl Build<'_> {
                 }
                 _ => {
                     let plugin = ch.plugin_name().unwrap_or_default();
+                    let before = self.song.channels[i].clone();
                     let loaded = gm::stand_in(self.song, i, &[&name, &plugin], factory);
                     notices.push(format!("{name}: {plugin} replaced by {loaded}"));
+                    replaced.push(Replaced {
+                        channel: i,
+                        plugin,
+                        before,
+                        state: ch.wrapped(),
+                    });
                 }
             }
         }
@@ -1036,7 +1060,7 @@ impl Build<'_> {
             for effect in project.effects.iter().filter(|e| e.insert == insert) {
                 // A third-party plugin that is installed here runs itself, from its saved state.
                 let wrapped = effect.wrapper.as_deref().and_then(super::wrapper::decode);
-                if let Some(plugin) = wrapped.filter(crate::plugins::installed) {
+                if let Some(plugin) = (wrapped.as_ref()).filter(|p| crate::plugins::installed(p)) {
                     for &c in &channels {
                         plugin_module(self.song, c, PLUGIN_EFFECT, plugin.clone());
                     }
@@ -1066,6 +1090,17 @@ impl Build<'_> {
                             self.song.channels[c].rack.add(type_id);
                         }
                         notices.push(format!("{where_}: {} as {ours}", effect.name));
+                    }
+                    // Another plugin stays, silent, with its state: it plays where it is installed.
+                    None if wrapped.is_some() => {
+                        for &c in &channels {
+                            let plugin = wrapped.clone().expect("checked");
+                            plugin_module(self.song, c, PLUGIN_EFFECT, plugin);
+                        }
+                        notices.push(format!(
+                            "{where_}: {} kept, but it is not installed here",
+                            effect.name
+                        ));
                     }
                     None => notices.push(format!("{where_}: {} dropped", effect.name)),
                 }

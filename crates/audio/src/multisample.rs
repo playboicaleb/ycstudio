@@ -256,6 +256,56 @@ pub fn instrument(folder: &str, zones: &[Zone], rate: u32) -> (String, Vec<(Stri
     (text, files)
 }
 
+/// The instrument `text` ([`instrument`]) with only the samples `notes` (key, velocity) play, over the whole keyboard
+/// and every velocity, `from` put before each sample's path: what a song needs of it, light enough for a phone.
+pub fn only(text: &str, notes: &[(u8, u8)], from: &str) -> String {
+    let value = |line: &str, name: &str| -> Option<u8> {
+        let rest = line.split_once(&format!(" {name}="))?.1;
+        rest.split(' ').next()?.parse().ok()
+    };
+    let region = |line| {
+        let [low, high, key] = ["lokey", "hikey", "pitch_keycenter"].map(|n| value(line, n));
+        let [soft, loud] = ["lovel", "hivel"].map(|n| value(line, n));
+        Some((line, key?, low?..=high?, soft?..=loud?))
+    };
+    let mut kept: Vec<_> = (text.lines())
+        .filter(|l| l.starts_with("<region>"))
+        .filter_map(region)
+        .collect();
+    if !notes.is_empty() {
+        kept.retain(|(_, _, keys, velocities)| {
+            (notes.iter()).any(|(k, v)| keys.contains(k) && velocities.contains(&(*v).max(1)))
+        });
+    }
+    let mut keys: Vec<u8> = kept.iter().map(|r| r.1).collect();
+    keys.dedup();
+    let halfway = |a: u8, b: u8| ((u16::from(a) + u16::from(b)) / 2) as u8;
+    let mut out = String::from("// YC Studio: what a song plays of a recorded instrument.\n");
+    for (i, (line, key, ..)) in kept.iter().enumerate() {
+        let at = keys.iter().position(|k| k == key).unwrap_or(0);
+        let low = at.checked_sub(1).map_or(0, |b| halfway(keys[b], *key) + 1);
+        let high = keys.get(at + 1).map_or(127, |&next| halfway(*key, next));
+        // The layers of a key are in a row, the softest first.
+        let first = i == 0 || kept[i - 1].1 != *key;
+        let last = kept.get(i + 1).is_none_or(|next| next.1 != *key);
+        let soft = match first {
+            true => 1,
+            false => kept[i - 1].3.end() + 1,
+        };
+        let loud = if last { 127 } else { *kept[i].3.end() };
+        let rest = line
+            .split_once(" amp_veltrack=")
+            .map_or("", |(_, rest)| rest);
+        let rest = rest.replacen(" sample=", &format!(" sample={from}"), 1);
+        let _ = writeln!(
+            out,
+            "<region> lokey={low} hikey={high} pitch_keycenter={key} lovel={soft} hivel={loud} \
+             amp_veltrack={rest}"
+        );
+    }
+    out
+}
+
 /// The bands [`likeness`] hears in, and its frame.
 const BANDS: usize = 32;
 const FRAME: usize = 4096;
@@ -446,5 +496,39 @@ mod tests {
             "{later} {duller} {other}"
         );
         assert!(of(&a, &vec![0.0; 48_000]) < 0.1);
+    }
+
+    #[test]
+    fn a_song_takes_only_the_samples_it_plays_over_the_whole_keyboard() {
+        let line = |key: u8, (soft, loud): (u8, u8)| {
+            let (low, high) = (key - 1, key + 1);
+            format!(
+                "<region> lokey={low} hikey={high} pitch_keycenter={key} lovel={soft} hivel={loud} \
+                 amp_veltrack=80.0 volume=-3.00 ampeg_release=0.100 sample=Lead/{key} {loud}.ogg\n"
+            )
+        };
+        let text: String =
+            (std::iter::once("// a comment\n".to_owned()))
+                .chain([60, 63, 66].iter().flat_map(|&key| {
+                    [(1, 62), (63, 106), (107, 127)].map(|layer| line(key, layer))
+                }))
+                .collect();
+        let kept = only(&text, &[(61, 100), (66, 0), (66, 127)], "../Twin 2/");
+        let regions: Vec<_> = kept.lines().skip(1).collect();
+        let starts = [
+            "<region> lokey=0 hikey=63 pitch_keycenter=60 lovel=1 hivel=127 amp_veltrack=80.0",
+            "<region> lokey=64 hikey=127 pitch_keycenter=66 lovel=1 hivel=62 amp_veltrack=80.0",
+            "<region> lokey=64 hikey=127 pitch_keycenter=66 lovel=63 hivel=127 amp_veltrack=80.0",
+        ];
+        assert_eq!(regions.len(), 3, "{kept}");
+        for (region, start) in regions.iter().zip(starts) {
+            assert!(region.starts_with(start), "{region}");
+        }
+        assert!(regions[0].ends_with("sample=../Twin 2/Lead/60 106.ogg"));
+        assert_eq!(
+            only(&text, &[], "").lines().count(),
+            10,
+            "all without notes"
+        );
     }
 }

@@ -12,6 +12,7 @@ use crate::params::{Role, module_spec};
 use crate::sample_cache::SampleCache;
 use crate::song::plugin::PLUGIN_INSTRUMENT;
 use crate::song::{Channel, ModuleInstance, TimeSig};
+use honeydew_audio::ProcessContext;
 use honeydew_audio::dw_sampler::{DwSampler, DwZone};
 use honeydew_audio::dwp::Cstm;
 use honeydew_audio::gmsynth::{self, GmSynth};
@@ -72,6 +73,7 @@ fn instrument(
             module.file.plugin.as_ref().map(|p| p.uid()).hash(origin);
             let bar = time_sig.bar_beats();
             crate::plugins::instrument(channel, module, sample_rate, bar, super::BLOCK_FRAMES)
+                .or_else(|| recorded(module, sample_rate, samples, origin))
         }
         _ => None,
     }
@@ -139,6 +141,61 @@ fn soundfont_player(
     player
 }
 
+/// The copy recorded from a plugin that is not running here, which its module carries as a SoundFont Player's `SF2D`.
+fn recorded(
+    module: &ModuleInstance,
+    sample_rate: f32,
+    samples: &SampleCache,
+    origin: &mut DefaultHasher,
+) -> Option<Box<dyn Instrument>> {
+    module.file.custom_data.as_ref()?;
+    let player = soundfont_player(module, sample_rate, samples, origin);
+    Some(Box::new(Recorded(player)))
+}
+
+/// A SoundFont Player at its defaults: the module's params are the plugin's knobs, which the recording has in it.
+struct Recorded(SoundFontPlayer);
+
+impl Instrument for Recorded {
+    fn set_parameter(&mut self, _: usize, _: f32) {}
+
+    fn note_on(&mut self, key: u8, velocity: f32, pan: f32) {
+        self.0.note_on(key, velocity, pan);
+    }
+
+    fn note_off(&mut self, key: u8) {
+        self.0.note_off(key);
+    }
+
+    fn all_notes_off(&mut self) {
+        self.0.all_notes_off();
+    }
+
+    fn reset(&mut self) {
+        self.0.reset();
+    }
+
+    fn process(&mut self, left: &mut [f32], right: &mut [f32], context: ProcessContext) {
+        self.0.process(left, right, context);
+    }
+
+    fn set_tempo_bpm(&mut self, bpm: f32) {
+        self.0.set_tempo_bpm(bpm);
+    }
+
+    fn set_controller(&mut self, index: usize, value: f32) {
+        self.0.set_controller(index, value);
+    }
+
+    fn takes_pedal(&self) -> bool {
+        self.0.takes_pedal()
+    }
+
+    fn set_slide(&mut self, pitch: f32, pan: f32, velocity: f32) {
+        self.0.set_slide(pitch, pan, velocity);
+    }
+}
+
 /// `channel`'s instruments in rack order, by instance id, with scratch room for `max_block` frames. `time_sig` is
 /// the song's TDIV (byte 0 is 3x Osc's D; a plugin's transport counts bars of byte 1). Their params
 /// arrive with the engine's initial state. An instrument type without a constructor is left out (silent) and logged
@@ -192,7 +249,6 @@ mod tests {
     use crate::flm::chunk::ContentPath;
     use crate::panels::cstm::GMSYNTH;
     use crate::sample_cache::SampleKey;
-    use honeydew_audio::ProcessContext;
 
     #[test]
     fn gmsynth_takes_the_panels_cstm_keys() {

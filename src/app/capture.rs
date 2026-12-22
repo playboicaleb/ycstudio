@@ -4,7 +4,11 @@
 //! sounds reach. The recording then plays notes it does not hold, and how alike they are to the instrument's own is the
 //! percentage shown and kept in the file.
 
+#[cfg(desktop)]
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
+#[cfg(desktop)]
+use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use eframe::egui;
@@ -14,13 +18,17 @@ use honeydew_audio::sample::{SampleData, decode_with_limit};
 
 use super::HoneydewApp;
 use crate::flm::sf2d::Sf2d;
+#[cfg(desktop)]
+use crate::project_files::CAPTURED;
 use crate::project_files::ProjectFiles;
 use crate::project_files::export::{Done, Export, Exporting, Job, NO_AUDIO_RATE, Split};
 use crate::render::{Remainder, Render, RenderError, RenderRange, RenderSpec};
 use crate::sample_cache::{SampleCache, reader};
+use crate::smf::gm;
 #[cfg(desktop)]
 use crate::song::freeze;
-use crate::song::{ChannelKind, Song, SynthKind, capture};
+use crate::song::plugin::PLUGIN_INSTRUMENT;
+use crate::song::{ChannelKind, ModuleInstance, Song, SynthKind, capture};
 use crate::ui::main_menu::library::FORBIDDEN;
 use crate::ui::save_dialog::{ExportFormat, RenderPage};
 use crate::ui::views::SongEdit;
@@ -50,6 +58,9 @@ pub(super) struct Capture {
     source: String,
     slots: Slots,
     asked: Whose,
+    /// The recorded sound ([`capture::sound`]).
+    #[cfg(desktop)]
+    sound: String,
 }
 
 /// A recording under way. It renders on a worker with instances of its own, so the song plays on.
@@ -143,6 +154,8 @@ impl HoneydewApp {
             name,
             source,
             asked,
+            #[cfg(desktop)]
+            sound: capture::sound(&self.song.channels[channel]),
         };
         match Job::new(&song, &self.audio.samples, export, page, rate) {
             Ok(job) => {
@@ -223,7 +236,7 @@ impl HoneydewApp {
     }
 
     fn captured(&mut self, what: Capture, cut: Cut) {
-        let kept = (self.files).keep_captured(&what.name, &cut.files, |folder| {
+        let kept = (self.files).keep_captured(&what.source, &what.name, &cut.files, |folder| {
             cut.text.replace(FOLDER, folder)
         });
         let Some(path) = kept else { return };
@@ -237,6 +250,7 @@ impl HoneydewApp {
         }
         #[cfg(desktop)]
         {
+            self.note_recorded(&what.sound, &path);
             let samples = (cut.files.into_iter()).map(|(file, b)| (format!("{name}/{file}"), b));
             let text = cut.text.replace(FOLDER, &name).into_bytes();
             let files = std::iter::once((format!("{name}.sfz"), text)).chain(samples);
@@ -295,6 +309,37 @@ impl HoneydewApp {
         self.song_edited(SongEdit::Final, tick);
     }
 
+    /// The channels of an `.flp` that play a stand-in for a plugin the user has recorded play that copy.
+    pub(super) fn use_copies(&mut self, tick: u64) {
+        while let Some(swap) = self.files.take_copy(&self.song) {
+            let Some(data) = player_data(&self.files, &swap.path) else {
+                continue;
+            };
+            let channel = &mut self.song.channels[swap.channel];
+            if channel.kind == ChannelKind::Drums {
+                channel.lanes = swap.before.lanes;
+                channel.drum_kit = None;
+            }
+            let module = gm::instrument(&mut channel.rack, SynthKind::SoundFontPlayer);
+            match swap.state {
+                // The plugin itself, which plays where it is installed, and the copy in it anywhere else.
+                Some(plugin) => {
+                    *module = ModuleInstance::new(PLUGIN_INSTRUMENT, module.instance_id);
+                    module.file.plugin = Some(Box::new(plugin));
+                    channel.kind = swap.before.kind;
+                }
+                None => {
+                    self.files.name_module(module, &swap.path);
+                    channel.kind = ChannelKind::Synth(SynthKind::SoundFontPlayer);
+                }
+            }
+            module.file.custom_data = Some(data);
+            let (name, plugin) = (&channel.name, &swap.plugin);
+            (self.files).flash(format!("{name}: suena con tu copia de {plugin}"));
+            self.song_edited(SongEdit::Final, tick);
+        }
+    }
+
     /// How alike the instrument at `path` plays the check notes to how the original did.
     // ponytail: four notes rendered on the UI thread, some tenths of a second; a worker if it is ever felt.
     fn captured_likeness(&self, path: &Path, what: &Capture, cut: &Cut) -> Option<f32> {
@@ -338,13 +383,18 @@ impl HoneydewApp {
     }
 }
 
-/// Adds a SoundFont Player channel that plays the recorded instrument at `path` to `song`.
-fn add_player(song: &mut Song, files: &ProjectFiles, path: &Path) -> Option<usize> {
+/// What a SoundFont Player that plays the recorded instrument at `path` holds.
+fn player_data(files: &ProjectFiles, path: &Path) -> Option<Vec<u8>> {
     let sf2d = Sf2d {
         path: files.shorthand(path)?,
         patch: 0,
     };
-    let data = sf2d.write(None).ok()?;
+    sf2d.write(None).ok()
+}
+
+/// Adds a SoundFont Player channel that plays the recorded instrument at `path` to `song`.
+fn add_player(song: &mut Song, files: &ProjectFiles, path: &Path) -> Option<usize> {
+    let data = player_data(files, path)?;
     let kind = ChannelKind::Synth(SynthKind::SoundFontPlayer);
     let index = song.insert_channel(song.channels.len(), kind)?;
     let module = song.channels[index].rack.modules.first_mut()?;
@@ -392,9 +442,13 @@ fn cut_render(slots: Slots, wav: &[u8]) -> Option<Cut> {
 /// How often the song's plugins are looked at, s.
 #[cfg(desktop)]
 const LOOK_EVERY: f64 = 20.0;
-/// The sounds already recorded by themselves, a line each, so that the next launch does not record them again.
+/// The sounds already recorded, a line each: the sound, a tab and the copy's SFZ, from [`CAPTURED`]. So the next launch
+/// does not record them again, and a song that plays one carries its copy.
 #[cfg(desktop)]
 const RECORDED: &str = "ya-grabados.txt";
+/// The folder in [`CAPTURED`] of the SFZs songs carry: a copy's samples that the song plays ([`multisample::only`]).
+#[cfg(desktop)]
+const OF_SONGS: &str = "Canciones";
 
 /// `Grabar mientras uso`: a third-party instrument that has notes, and whose knobs were still between two looks, is
 /// recorded once for each sound of it.
@@ -403,43 +457,130 @@ const RECORDED: &str = "ya-grabados.txt";
 pub(super) struct Auto {
     looked: f64,
     /// Each channel's sound at the last look, by its id.
-    seen: std::collections::HashMap<i32, String>,
+    seen: HashMap<i32, String>,
+    /// The sounds this run tried to record: one that fails is not tried again until the next.
+    tried: HashSet<String>,
+    /// What each channel's copy was last cut for, by its id: its sound, its copy's file and its notes.
+    linked: HashMap<i32, Linked>,
 }
 
 #[cfg(desktop)]
+type Linked = (String, String, Option<Vec<(u8, u8)>>);
+
+#[cfg(desktop)]
 impl HoneydewApp {
+    fn recorded_list(&self) -> Option<PathBuf> {
+        Some(self.files.soundfonts_dir()?.join(CAPTURED).join(RECORDED))
+    }
+
+    /// Notes that `sound` is the copy at `path`.
+    fn note_recorded(&mut self, sound: &str, path: &Path) {
+        let Some(list) = self.recorded_list() else {
+            return;
+        };
+        let Some(copy) = (list.parent()).and_then(|dir| path.strip_prefix(dir).ok()) else {
+            return;
+        };
+        let mut text = self.files.read_user_file(&list).unwrap_or_default();
+        text.extend(format!("{sound}\t{}\n", copy.to_string_lossy()).bytes());
+        let _ = self.files.write_user_file(&list, text);
+        // The next one, and this one's place in the song, right away.
+        self.auto_capture.looked = f64::NEG_INFINITY;
+    }
+
     pub(super) fn auto_capture(&mut self, ctx: &egui::Context) {
         let now = ctx.input(|i| i.time);
         let due = now - self.auto_capture.looked >= LOOK_EVERY;
-        if !self.settings.record_plugins || !due || self.recording.is_some() {
+        if !due || self.recording.is_some() {
             return;
         }
         self.auto_capture.looked = now;
-        let Some(dir) = self.files.soundfonts_dir() else {
+        let Some(list) = self.recorded_list() else {
             return;
         };
-        let list = dir.join(crate::project_files::CAPTURED).join(RECORDED);
-        let recorded = self.files.read_user_file(&list).unwrap_or_default();
-        let mut recorded = String::from_utf8_lossy(&recorded).into_owned();
-        let mut seen = std::collections::HashMap::new();
-        let mut next = None;
+        let text = self.files.read_user_file(&list).unwrap_or_default();
+        let text = String::from_utf8_lossy(&text);
+        // The last line of a sound is its newest copy.
+        let recorded: HashMap<&str, &str> =
+            text.lines().filter_map(|l| l.split_once('\t')).collect();
+        let mut seen = HashMap::new();
+        let (mut next, mut copies) = (None, Vec::new());
         for (index, channel) in self.song.channels.iter().enumerate() {
-            let theirs = capture::instrument(channel).is_some_and(freeze::third_party);
-            if !theirs || !freeze::has_content(channel) || !capture::records(&self.song, index) {
+            let theirs = capture::instrument(channel).filter(|m| freeze::third_party(m));
+            let plugin = theirs.and_then(|m| m.file.plugin.as_deref());
+            let runs = plugin.is_some_and(crate::plugins::installed);
+            if !runs || !freeze::has_content(channel) || !capture::records(&self.song, index) {
                 continue;
             }
             let sound = capture::sound(channel);
             let still = self.auto_capture.seen.get(&channel.id) == Some(&sound);
-            // One a look: the others take their turn at the next ones.
-            if still && next.is_none() && !recorded.lines().any(|line| line == sound) {
-                next = Some((index, sound.clone()));
+            let copy = (recorded.get(sound.as_str())).filter(|copy| {
+                let path = list.parent().map(|dir| dir.join(copy));
+                path.is_some_and(|path| self.files.user_file_exists(&path))
+            });
+            match copy {
+                Some(copy) => copies.push((index, sound.clone(), (*copy).to_owned())),
+                // One a look: the others take their turn at the next ones.
+                None if still && next.is_none() && !self.auto_capture.tried.contains(&sound) => {
+                    next = Some((index, sound.clone()));
+                }
+                None => {}
             }
             seen.insert(channel.id, sound);
         }
         self.auto_capture.seen = seen;
-        let Some((index, sound)) = next else { return };
-        recorded += &format!("{sound}\n");
-        let _ = self.files.write_user_file(&list, recorded.into_bytes());
-        self.capture(index, Whose::Itself);
+        for (index, sound, copy) in copies {
+            self.link_copy(index, sound, copy);
+        }
+        if let Some((index, sound)) = next.filter(|_| self.settings.record_plugins) {
+            self.auto_capture.tried.insert(sound);
+            self.capture(index, Whose::Itself);
+        }
+    }
+
+    /// Channel `index`'s plugin carries what the song plays of its recorded `copy`, which plays wherever the plugin is
+    /// not installed.
+    fn link_copy(&mut self, index: usize, sound: String, copy: String) {
+        let channel = &self.song.channels[index];
+        let id = channel.id;
+        let linked = (sound, copy, capture::played(channel));
+        let has = capture::instrument(channel).is_some_and(|m| m.file.custom_data.is_some());
+        if has && self.auto_capture.linked.get(&id) == Some(&linked) {
+            return;
+        }
+        let Some(data) = self.song_copy(&linked.1, linked.2.as_deref().unwrap_or_default()) else {
+            return;
+        };
+        self.auto_capture.linked.insert(id, linked);
+        let modules = &mut self.song.channels[index].rack.modules;
+        if let Some(module) = modules.iter_mut().find(|m| freeze::third_party(m))
+            && module.file.custom_data.as_ref() != Some(&data)
+        {
+            module.file.custom_data = Some(data);
+            // No undo step: nothing the user did.
+            self.files.song_changed();
+            self.history.sync(&self.song);
+        }
+    }
+
+    /// The SFZ of the samples of `copy` that `notes` play, kept in [`OF_SONGS`] by what is in it, as a player's data.
+    fn song_copy(&mut self, copy: &str, notes: &[(u8, u8)]) -> Option<Vec<u8>> {
+        use sha2::{Digest, Sha256};
+        let dir = self.files.soundfonts_dir()?.join(CAPTURED);
+        let text = self.files.read_user_file(&dir.join(copy)).ok()?;
+        let parts: Vec<_> = (Path::new(copy).parent()?.iter())
+            .map(|p| p.to_string_lossy())
+            .collect();
+        let from = (parts.iter()).fold("../".to_owned(), |from, part| format!("{from}{part}/"));
+        let text = multisample::only(&String::from_utf8_lossy(&text), notes, &from);
+        let name = Path::new(copy).file_stem()?.to_string_lossy();
+        let hash = format!("{:x}", Sha256::digest(&text));
+        let path = dir
+            .join(OF_SONGS)
+            .join(format!("{name} {}.sfz", &hash[..8]));
+        if !self.files.user_file_exists(&path) {
+            self.files.write_user_file(&path, text.into_bytes()).ok()?;
+        }
+        player_data(&self.files, &path)
     }
 }

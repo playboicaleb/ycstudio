@@ -968,15 +968,24 @@ impl HoneydewApp {
             if list.plugins.is_empty() && waiting.is_empty() {
                 ui.label("Aquí salen los plugins que grabes. Suenan en el celular sin el plugin.");
             }
-            for p in &list.plugins {
+            // A plugin's presets go under it.
+            let mut plugins: Vec<_> = list.plugins.iter().collect();
+            plugins.sort_by_key(|p| p.source.to_lowercase());
+            let mut last = None;
+            for p in plugins {
+                let source = p.source.to_lowercase();
+                if last.as_ref() != Some(&source) {
+                    ui.strong(format!("🎹  {}", p.source));
+                    last = Some(source);
+                }
                 let owner = match p.owner == self.cloud.account {
                     true => String::new(),
                     false => format!("  ·  @{}", p.owner),
                 };
                 let percent = p.percent.map_or(String::new(), |p| format!("  ·  {p}%"));
                 ui.label(format!(
-                    "🎹  {}    {}{percent}{owner}  ·  Listo en el celular",
-                    p.name, p.source
+                    "        {}{percent}{owner}  ·  Listo en el celular",
+                    p.name
                 ));
             }
         });

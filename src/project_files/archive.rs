@@ -34,6 +34,7 @@ use super::{
 use crate::audio_engine::samples::dw_path;
 use crate::flm::chunk::{ChunkWriter, ContentPath};
 use crate::song::Song;
+use crate::song::plugin::PLUGIN_INSTRUMENT;
 use crate::ui::main_menu::library::RECENTLY_DELETED;
 use crate::ui::main_menu::{SONGS_FOLDER, SongEntry, SongLibrary};
 use crate::zip::{self, Entry, ZipError};
@@ -272,7 +273,7 @@ pub(crate) fn relink(song: &mut Song, map: &dyn Fn(&ContentPath) -> Option<Conte
             let (magic, ids): (&[u8], &[[u8; 4]]) = match module.type_id {
                 DW_SAMPLER => (b"10WD", &[*b"PATh", *b"PATH", *b"ZONE"]),
                 SLICER | THREE_OSC => (b"", &[*b"PATH"]),
-                SOUNDFONT_PLAYER => (b"", &[*b"SF2D"]),
+                SOUNDFONT_PLAYER | PLUGIN_INSTRUMENT => (b"", &[*b"SF2D"]),
                 _ => continue,
             };
             let blob = module.file.custom_data.as_deref().unwrap_or_default();

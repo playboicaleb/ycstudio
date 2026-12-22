@@ -149,8 +149,12 @@
     const { sounds, plugins = [] } = await res.json();
     for (const s of sounds) libraryHash.set(s.path, s.hash);
     // Recorded plugins go in the SoundFont Player's folder, each in one of its own (src/project_files, CLOUD_PLUGINS).
-    for (const p of plugins) for (const f of p.files) libraryHash.set(`\u0001plugins/${p.folder}/${f.path}`, f.hash);
+    // One folder for each plugin, with its presets in it.
+    const dirOf = (p) => `\u0001plugins/${(p.source || "").replace(/[/\\:\u0000-\u001f]/g, "_").replace(/^[.\s]+/, "").trim() || "Otros"}/${p.folder}`;
+    for (const p of plugins) for (const f of p.files) libraryHash.set(`${dirOf(p)}/${f.path}`, f.hash);
     const list = [...libraryHash.keys()];
+    // An .flp whose plugin does not run here plays the copy recorded from it (src/project_files/copies.rs).
+    for (const p of plugins) if (p.source) list.push(`\u0001source/${p.source}${dirOf(p)}/${p.main}`);
     // "Usar en una canción": the editor opens a new song with it on a channel; a reload does not add it again.
     const use = plugins.find((p) => p.id === params.get("plugin"));
     // Our own Autotune is in the editor already.
@@ -160,7 +164,7 @@
     }
     if (use) {
       setStatus(`Bajando ${use.folder}…`);
-      list.push(`\u0001use/\u0001plugins/${use.folder}/${use.main}`);
+      list.push(`\u0001use/${dirOf(use)}/${use.main}`);
       history.replaceState(null, "", songId ? `?song=${encodeURIComponent(songId)}` : location.pathname);
     }
     return list;
