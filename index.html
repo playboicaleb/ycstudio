@@ -51,6 +51,8 @@
   .btn { background: var(--accent); color: #fff; border: 0; border-radius: 10px; padding: 12px 16px; font-weight: 700; width: 100%; margin-top: 8px; }
   .btn.ghost { background: var(--line); color: var(--text); }
   .note { color: var(--dim); font-size: 13px; }
+  .legal { text-align: center; font-size: 13px; color: var(--dim); }
+  .legal a { color: inherit; }
   .err { color: #ff8a8a; font-size: 14px; min-height: 1.2em; }
   .login { max-width: 380px; margin: 0 auto; padding: 60px 22px; }
   .login h1 { font-size: 34px; margin-bottom: 4px; }
@@ -62,6 +64,11 @@
     padding: 10px 16px; border-radius: 10px; font-size: 14px; z-index: 30; }
   .play { width: 34px; height: 34px; border-radius: 50%; background: #2b303a; border: 0; color: var(--text); font-size: 12px; flex: none; }
   .play.on { background: var(--accent); }
+  .ring { width: 42px; height: 42px; border-radius: 50%; flex: none; display: grid; place-items: center;
+    background: conic-gradient(var(--c) calc(var(--p) * 1%), var(--line) 0); }
+  .ring span { width: 34px; height: 34px; border-radius: 50%; background: var(--bg); display: grid; place-items: center; font-size: 11px; font-weight: 700; }
+  .pick { max-height: 46vh; overflow-y: auto; }
+  .tabs { overflow-x: auto; scrollbar-width: none; }
   .cover.kit { font-size: 26px; }
   .section { color: var(--dim); font-size: 12px; letter-spacing: .06em; text-transform: uppercase; padding: 14px 16px 4px; }
   .sheet { max-height: 88vh; overflow-y: auto; }
@@ -290,7 +297,199 @@ const ycLib = (() => {
     return out;
   }
 
-  return { AUDIO, PROJECTS, ext, base, stem, sha256, readZip, writeZip, uploadBlobs, getBlob, each };
+  // ---- "Desde un audio": one recorded note as an instrument ----
+
+  // The pitch of `x` at `rate` in Hz, or null without one: the normalised difference of YIN, whose first deep dip is the
+  // period.
+  function pitchOf(x, rate) {
+    const size = Math.min(4096, x.length >> 1);
+    if (size < 256) return null;
+    const most = Math.min(size, Math.floor(rate / 27));
+    const least = Math.floor(rate / 2500);
+    const d = new Float32Array(most + 1);
+    let sum = 0;
+    for (let lag = 1; lag <= most; lag++) {
+      let diff = 0;
+      for (let i = 0; i < size; i++) diff += (x[i] - x[i + lag]) ** 2;
+      sum += diff;
+      d[lag] = sum ? (diff * lag) / sum : 1;
+    }
+    for (let lag = Math.max(2, least); lag < most; lag++) {
+      if (d[lag] > 0.18) continue;
+      while (lag + 1 < most && d[lag + 1] < d[lag]) lag++;
+      const [a, b, c] = [d[lag - 1], d[lag], d[lag + 1]];
+      const bend = a - 2 * b + c;
+      return rate / (lag + (bend ? (0.5 * (a - c)) / bend : 0));
+    }
+    return null;
+  }
+
+  function wav16(channels, rate) {
+    const [n, count] = [channels[0].length, channels.length];
+    const out = new Uint8Array(44 + n * count * 2);
+    const view = new DataView(out.buffer);
+    const tag = (at, s) => [...s].forEach((c, i) => (out[at + i] = c.charCodeAt(0)));
+    tag(0, "RIFF");
+    view.setUint32(4, out.length - 8, true);
+    tag(8, "WAVEfmt ");
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, count, true);
+    view.setUint32(24, rate, true);
+    view.setUint32(28, rate * count * 2, true);
+    view.setUint16(32, count * 2, true);
+    view.setUint16(34, 16, true);
+    tag(36, "data");
+    view.setUint32(40, n * count * 2, true);
+    for (let i = 0, at = 44; i < n; i++) for (const c of channels) {
+      view.setInt16(at, Math.round(Math.max(-1, Math.min(1, c[i])) * 32767), true);
+      at += 2;
+    }
+    return out;
+  }
+
+  // An instrument named `name` of the note in `channels` (one or two Float32Arrays at `rate`): { files, note }, its SFZ
+  // and its sample. A note that holds is looped, so a longer one goes on. Throws when it hears no note.
+  const NOTES = ["Do", "Do#", "Re", "Re#", "Mi", "Fa", "Fa#", "Sol", "Sol#", "La", "La#", "Si"];
+  function noteInstrument(name, channels, rate) {
+    const peak = channels.reduce((m, c) => c.reduce((n, x) => Math.max(n, Math.abs(x)), m), 0);
+    if (peak < 0.001) throw new Error("Ese audio está en silencio");
+    const loud = (i) => channels.some((c) => Math.abs(c[i]) > peak * 0.02);
+    let from = 0;
+    while (!loud(from)) from++;
+    let to = channels[0].length;
+    while (!loud(to - 1)) to--;
+    from = Math.max(0, from - Math.round(rate * 0.002));
+    to = Math.min(to, from + rate * 12);
+    const cut = channels.map((c) => Float32Array.from(c.subarray(from, to), (x) => (x / peak) * 0.9));
+    const n = cut[0].length;
+    const mono = cut[0].map((x, i) => (cut.length > 1 ? (x + cut[1][i]) / 2 : x));
+    // Heard at several places past the attack; the middle one, so a slide or a breath does not decide.
+    const heard = [];
+    for (let at = 0.08; at < 0.7; at += 0.06) {
+      const hz = pitchOf(mono.subarray(Math.floor(n * at), Math.floor(n * at) + 8192), rate);
+      if (hz) heard.push(hz);
+    }
+    if (heard.length < 2) throw new Error("No se oye una nota clara. Usa un audio con una sola nota, sin batería ni acordes.");
+    const hz = heard.sort((a, b) => a - b)[heard.length >> 1];
+    const midi = 69 + 12 * Math.log2(hz / 440);
+    const key = Math.round(midi);
+    const rms = (a, b) => Math.sqrt(mono.subarray(a, b).reduce((s, x) => s + x * x, 0) / (b - a));
+    let loop = "";
+    const [a, b] = [Math.floor(n * 0.4), Math.floor(n * 0.85)];
+    const [start, end] = [rms(a, a + ((b - a) >> 2)), rms(b - ((b - a) >> 2), b)];
+    if (n > rate * 0.8 && end > start * 0.5 && end < start * 2) {
+      const period = rate / hz;
+      const fade = Math.min(Math.round(rate * 0.12), a);
+      // Where the sound a loop back is most like the end's: whole periods, near the longest.
+      let best = { score: -1, length: 0 };
+      const span = Math.min(2048, fade);
+      for (let k = Math.floor((b - a) / period); k > 0 && k * period > (b - a) / 3; k--) {
+        const length = Math.round(k * period);
+        let [ab, aa, bb] = [0, 0, 0];
+        for (let i = 0; i < span; i++) {
+          const [x, y] = [mono[b - span + i], mono[b - length - span + i]];
+          ab += x * y;
+          aa += x * x;
+          bb += y * y;
+        }
+        const score = ab / Math.sqrt(aa * bb || 1);
+        if (score > best.score) best = { score, length };
+      }
+      if (best.length) {
+        for (const c of cut) for (let i = 0; i < fade; i++) {
+          const t = i / fade;
+          c[b - fade + i] = c[b - fade + i] * (1 - t) + c[b - best.length - fade + i] * t;
+        }
+        loop = ` loop_mode=loop_continuous loop_start=${b - best.length} loop_end=${b - 1}`;
+      }
+    }
+    const sample = `${name}/nota.wav`;
+    const sfz = `<region> sample=${sample} pitch_keycenter=${key} tune=${-Math.round((midi - key) * 100)}${loop} ampeg_release=0.3\n`;
+    return {
+      note: `${NOTES[key % 12]}${Math.floor(key / 12) - 1}`,
+      files: [{ path: `${name}.sfz`, bytes: new TextEncoder().encode(sfz) }, { path: sample, bytes: wav16(cut, rate) }],
+    };
+  }
+
+  // The instruments a picked file holds: a .sf2 itself, or each .sfz and .sf2 of a .zip. `files(name)` gives an
+  // instrument's files, under `name`, as `plugins` keeps them.
+  async function instruments(file) {
+    if (ext(file.name) === "sf2") {
+      const read = async () => new Uint8Array(await file.arrayBuffer());
+      return [{ name: stem(file.name), files: async (name) => [{ path: `${name}.sf2`, bytes: await read() }] }];
+    }
+    if (ext(file.name) === "sfz") throw new Error("El .sfz solo no trae los sonidos. Sube el .zip completo.");
+    if (ext(file.name) !== "zip") throw new Error("Usa un .sf2, o un .zip con el .sfz y sus sonidos. Un VST se instala en la Mac.");
+    const all = await readZip(await file.arrayBuffer());
+    const found = all.filter((f) => ["sfz", "sf2"].includes(ext(f.path)));
+    if (!found.length) throw new Error("Ese .zip no trae ningún .sf2 ni .sfz. Un VST se instala en la Mac.");
+    return found.map((main) => ({
+      name: stem(base(main.path)),
+      files: async (name) => (ext(main.path) === "sf2" ? [{ path: `${name}.sf2`, bytes: await main.read() }] : sfzFiles(name, all, main)),
+    }));
+  }
+
+  // The SFZ `main` of `all` (a ZIP's files) with its samples in one folder `name` beside it: its `#include`s read in,
+  // its sample paths rewritten.
+  async function sfzFiles(name, all, main) {
+    const byPath = new Map(all.map((f) => [f.path.toLowerCase(), f]));
+    const root = main.path.split("/").slice(0, -1);
+    const find = (path) => {
+      const parts = [...root];
+      for (const p of path.replaceAll("\\", "/").split("/")) {
+        if (p === "..") parts.pop();
+        else if (p && p !== ".") parts.push(p);
+      }
+      return byPath.get(parts.join("/").toLowerCase());
+    };
+    const text = async (file, depth = 0) => {
+      const lines = new TextDecoder().decode(await file.read()).replace(/^\ufeff/, "").replace(/\/\*[^]*?\*\//g, " ").split(/\r\n?|\n/);
+      const out = [];
+      for (const line of lines) {
+        const include = /^\s*#include\s*"([^"]+)"/.exec(line);
+        const file = include && depth < 8 && find(include[1]);
+        out.push(file ? await text(file, depth + 1) : include ? "" : line.replace(/\/\/.*$/, ""));
+      }
+      return out.join("\n");
+    };
+    const defines = [];
+    const plain = (value) => defines.reduce((v, [from, to]) => v.replaceAll(from, to), value);
+    const kept = new Map(); // a sample's file → its new path
+    let folder = "";
+    let missing = 0;
+    const lines = (await text(main)).split("\n").map((line) => {
+      const define = /^\s*#define\s+(\$\S+)\s+(\S+)/.exec(line);
+      if (define) {
+        defines.push([define[1], define[2]]);
+        defines.sort((a, b) => b[0].length - a[0].length);
+        return line;
+      }
+      // A path runs to the end of its line, the next opcode or the next header: it may hold spaces.
+      return line.replace(/\b(default_path|sample)=(.*?)(?=\s+[\w$]+=|\s*<|\s*$)/g, (whole, opcode, value) => {
+        const path = plain(value.trim());
+        if (opcode === "default_path") {
+          folder = path;
+          return "";
+        }
+        if (path.startsWith("*")) return whole;
+        const file = find(folder + path);
+        if (!file) {
+          missing++;
+          return whole;
+        }
+        if (!kept.has(file)) kept.set(file, `${name}/${kept.size + 1}.${ext(file.path)}`);
+        return `sample=${kept.get(file)}`;
+      });
+    });
+    if (missing && !kept.size) throw new Error("Ese .sfz no trae sus sonidos en el .zip");
+    if (kept.size > 999) throw new Error("Ese instrumento trae más de 999 sonidos, es muy grande para el celular");
+    const files = [{ path: `${name}.sfz`, bytes: new TextEncoder().encode(lines.join("\n")) }];
+    for (const [file, path] of kept) files.push({ path, bytes: await file.read() });
+    return files;
+  }
+
+  return { instruments, noteInstrument, AUDIO, PROJECTS, ext, base, stem, sha256, readZip, writeZip, uploadBlobs, getBlob, each };
 })();
 </script>
 <section id="login" class="login hidden">
@@ -303,6 +502,7 @@ const ycLib = (() => {
     <button class="btn" id="login-go">Entrar</button>
   </form>
   <button class="switch" id="login-switch">¿No tienes cuenta? Crear una</button>
+  <p class="legal"><a href="privacidad.html">Privacidad</a> · <a href="terminos.html">Términos</a></p>
 </section>
 
 <main id="app" class="hidden">
@@ -313,6 +513,7 @@ const ycLib = (() => {
   <nav class="tabs">
     <button class="tab on" data-tab="mine">Proyectos</button>
     <button class="tab" data-tab="sounds">Sonidos</button>
+    <button class="tab" data-tab="plugins">Plugins</button>
     <button class="tab" data-tab="shared">Compartido</button>
   </nav>
   <div class="toolbar">
@@ -331,6 +532,8 @@ const ycLib = (() => {
 <input type="file" id="file" class="hidden" accept=".flm,.flp,.mid,.midi,.zip" />
 <!-- No accept filter: iPhone greys out audio types it does not know. -->
 <input type="file" id="beat-file" class="hidden" />
+<input type="file" id="install-file" class="hidden" accept=".sf2,.zip,.sfz" />
+<input type="file" id="note-file" class="hidden" accept="audio/*,.wav,.flac,.mp3,.ogg,.m4a,.aif,.aiff" />
 <input type="file" id="sound-files" class="hidden" multiple accept="audio/*,.wav,.flac,.mp3,.ogg,.m4a,.aif,.aiff,.zip" />
 
 <script>
@@ -346,13 +549,14 @@ const ycLib = (() => {
   const state = {
     user: null,
     tab: params.get("tab") || "mine",
-    kind: params.get("kind") || (params.get("tab") === "sounds" ? "sounds" : "songs"),
+    kind: params.get("kind") || ({ sounds: "sounds", plugins: "plugins" }[params.get("tab")] ?? "songs"),
     folder: params.get("folder") || null,
     data: null,
     sort: localStorage.ycSort || "updated",
     signup: false,
   };
   const enc = encodeURIComponent;
+  const kindOf = (tab) => ({ sounds: "sounds", plugins: "plugins" })[tab] ?? "songs";
   // The background Worker (cloud/import-cron) is deployed: an import goes on with the page closed.
   const BACKGROUND_IMPORTS = true;
 
@@ -386,6 +590,8 @@ const ycLib = (() => {
   if (appleTouch) {
     $("file").removeAttribute("accept");
     $("sound-files").removeAttribute("accept");
+    $("note-file").removeAttribute("accept");
+    $("install-file").removeAttribute("accept");
   }
 
   // ---- Preview player: one sound at a time ----
@@ -489,7 +695,7 @@ const ycLib = (() => {
       card.querySelector("i").style.width = `${pct}%`;
       card.querySelector(".row b").textContent = `${pct}%`;
       card.querySelector(".row span").textContent =
-        now.state === "full" ? "La nube está llena. Borra algo y toca Seguir." : `${now.done} de ${now.total} sonidos · ${BACKGROUND_IMPORTS ? "puedes salirte" : "si sales, sigue al volver"}`;
+        now.state === "full" ? "La nube está llena. Conecta tu Google Drive (toca tu usuario) y toca Seguir." : `${now.done} de ${now.total} sonidos · ${BACKGROUND_IMPORTS ? "puedes salirte" : "si sales, sigue al volver"}`;
       button.textContent = now.state === "full" ? "Seguir" : "Detener";
     };
     importing.set(job.id, update);
@@ -553,6 +759,9 @@ const ycLib = (() => {
       if (atSharedRoot) {
         const [songs, sounds] = await Promise.all([api("library?folder=shared"), api("sounds?folder=shared")]);
         state.data = { shared: true, access: "read", path: [], folders: songs.folders, songs: songs.songs, soundFolders: sounds.folders, sounds: sounds.sounds };
+      } else if (state.kind === "plugins") {
+        const d = await api("plugins");
+        state.data = { ...d, access: "own", path: [], folders: [], songs: [], soundFolders: [], sounds: [] };
       } else if (state.kind === "sounds") {
         const d = await api(`sounds${state.folder ? `?folder=${enc(state.folder)}` : ""}`);
         state.data = { ...d, folders: [], songs: [], soundFolders: d.folders };
@@ -594,7 +803,7 @@ const ycLib = (() => {
       b.addEventListener("click", () => openFolder(folder, state.kind));
       crumbs.append(b);
     };
-    crumb({ mine: "Todo", sounds: "Mis sonidos", shared: "Compartido" }[state.tab], null);
+    crumb({ mine: "Todo", sounds: "Mis sonidos", plugins: "Mis plugins", shared: "Compartido" }[state.tab], null);
     for (const f of data.path) {
       crumbs.append(document.createTextNode("›"));
       crumb(f.name, f.id);
@@ -620,14 +829,18 @@ const ycLib = (() => {
     if (data.shared && hasSongs && hasSounds) section("Sonidos");
     for (const f of [...data.soundFolders].sort(by)) list.append(soundFolderRow(f));
     for (const s of [...data.sounds].sort(by)) list.append(soundRow(s));
-    const empty = !hasSongs && !hasSounds;
+    if (state.kind === "plugins") pluginRows(data, by, list, section);
+    const empty = !hasSongs && !hasSounds && !list.children.length;
     $("empty").classList.toggle("hidden", !empty);
     $("empty").textContent =
       state.tab === "shared" && !state.folder
         ? "Nadie te ha compartido nada todavía."
+        : state.kind === "plugins"
+          ? "Aquí salen los plugins que grabes en la Mac. Toca Imitar plugin para pedir uno o hacerlo desde un audio."
         : state.kind === "sounds"
           ? "Sin sonidos. Toca + Nuevo para subir drums, 808s o un .zip con un kit."
           : "Vacío. Toca + Nuevo para crear una canción o una carpeta.";
+    $("new").textContent = state.kind === "plugins" ? "🎛 Imitar plugin" : "+ Nuevo";
     $("new").classList.toggle("hidden", state.tab === "shared" && (!state.folder || data.access === "read"));
   }
 
@@ -692,10 +905,280 @@ const ycLib = (() => {
     return li;
   }
 
+  // ---- Plugins: instruments recorded on the computer or made from a note ----
+  function pluginRows(data, by, list, section) {
+    const asked = data.requests.filter((r) => r.received);
+    if (asked.length) section("Te piden");
+    for (const r of asked) list.append(requestRow(r, `@${r.username} pide ${r.plugin}`, r.note || "Sin nota"));
+    const ring = (percent) => {
+      const el = document.createElement("div");
+      el.className = "ring";
+      el.style.setProperty("--p", percent);
+      el.style.setProperty("--c", percent >= 95 ? "#30d158" : "var(--accent)");
+      el.innerHTML = "<span></span>";
+      el.firstChild.textContent = `${percent}%`;
+      return el;
+    };
+    const mine = data.requests.filter((r) => !r.received);
+    if (data.plugins.length && (asked.length || mine.length)) section("Instrumentos");
+    for (const p of [...data.plugins].sort(by)) {
+      const cover = document.createElement("div");
+      cover.className = "cover kit";
+      cover.style.background = COLORS[(p.color || 0) % COLORS.length];
+      cover.textContent = "🎹";
+      const open = () => pluginSheet(p);
+      list.append(row(cover, p.name, `${lock(p)} ${ownerOf(p)}${p.source}`, open, open, p.percent == null ? null : ring(p.percent)));
+    }
+    if (mine.length) section("Tus pedidos");
+    const says = { open: "Esperando a", done: "Listo, te lo pasó", no: "No pudo:" };
+    for (const r of mine) list.append(requestRow(r, r.plugin, `${says[r.state]} @${r.username}${r.note ? ` · ${r.note}` : ""}`));
+  }
+
+  function requestRow(r, title, sub) {
+    const cover = document.createElement("div");
+    cover.className = "cover folder";
+    cover.textContent = r.state === "done" ? "✅" : "🙏";
+    const open = () =>
+      sheet(title, (box, close) => {
+        const p = document.createElement("p");
+        p.className = "note pad";
+        p.textContent = r.received ? `${r.note ? `“${r.note}”. ` : ""}Ábrelo en la Mac, en Plugins, para grabarlo y pasárselo.` : sub;
+        box.append(p);
+        item(box, r.received ? "Decir que no" : "Quitar pedido", async () => {
+          close();
+          await api(`plugins/requests/${enc(r.id)}`, { method: "DELETE" }).catch((err) => toast(err.message));
+          load();
+        }, true);
+        item(box, "Cerrar", close);
+      });
+    return row(cover, title, sub, open, open);
+  }
+
+  function pluginSheet(p) {
+    const mine = p.owner_id === state.user.id;
+    sheet(p.name, (box, close) => {
+      const note = document.createElement("p");
+      note.className = "note pad";
+      note.textContent = `${p.source}${p.percent == null ? "" : ` · Se parece ${p.percent}% al original`}`;
+      box.append(note);
+      item(box, "🎵  Usar en una canción nueva", async () => {
+        close();
+        try {
+          const { song } = await api("songs", { json: { name: p.name, folder: null } });
+          location.href = `studio.html?song=${enc(song.id)}&plugin=${enc(p.id)}`;
+        } catch (err) {
+          toast(err.message);
+        }
+      });
+      if (mine) {
+        const folder = { id: p.id, name: p.name };
+        item(box, "Compartir", () => { close(); shareSheet("sound_folder", folder); });
+        item(box, "Renombrar", () => {
+          close();
+          ask("Renombrar", p.name, async (name) => {
+            await api(`sound-folders/${enc(p.id)}`, { method: "PATCH", json: { name } });
+            load();
+          });
+        });
+        item(box, "Borrar", () => {
+          close();
+          confirmSheet(`¿Borrar "${p.name}"? Las canciones que ya lo usan no cambian.`, "Borrar plugin", async () => {
+            await api(`sound-folders/${enc(p.id)}`, { method: "DELETE" });
+            load();
+          });
+        }, true);
+      }
+      item(box, "Cancelar", close);
+    });
+  }
+
+  function imitateSheet() {
+    const { pcs, viewers } = state.data;
+    sheet("Imitar plugin", (box, close) => {
+      for (const pc of pcs) item(box, `💻  De la PC de @${pc.username}`, () => { close(); pcSheet(pc); });
+      item(box, "⬇️  Instalar un instrumento", () => { close(); installSheet(); });
+      item(box, "🎤  Desde un audio", () => { close(); $("note-file").click(); });
+      const note = document.createElement("p");
+      note.className = "note pad";
+      note.textContent =
+        "«Desde un audio» toma una sola nota y la vuelve un instrumento. Para grabar un plugin tuyo completo, abre YC Studio en la Mac y entra a Plugins.";
+      box.append(note);
+      item(box, "👥  Quién ve los plugins de mi PC", () => { close(); viewersSheet(viewers); });
+      item(box, "Cancelar", close);
+    });
+  }
+
+  async function pcSheet(pc) {
+    let plugins;
+    try {
+      ({ plugins } = await api(`plugins/pc/${enc(pc.id)}`));
+    } catch (err) {
+      return toast(err.message);
+    }
+    sheet(`Plugins de @${pc.username}`, (box, close) => {
+      const search = document.createElement("input");
+      search.className = "field";
+      search.placeholder = "Buscar";
+      const body = document.createElement("div");
+      body.className = "body";
+      body.append(search);
+      const items = document.createElement("div");
+      items.className = "pick";
+      const show = () => {
+        items.replaceChildren();
+        const q = search.value.trim().toLowerCase();
+        for (const p of plugins.filter((p) => `${p.name} ${p.vendor}`.toLowerCase().includes(q)).slice(0, 200))
+          item(items, p.vendor ? `${p.name} · ${p.vendor}` : p.name, () => { close(); wishSheet(pc, p.name); });
+        if (!items.children.length) items.textContent = "Nada con ese nombre";
+      };
+      search.addEventListener("input", show);
+      show();
+      box.append(body, items);
+      item(box, "Cancelar", close);
+    });
+  }
+
+  function wishSheet(pc, plugin) {
+    sheet(`Pedir ${plugin} a @${pc.username}`, (box, close) => {
+      const body = document.createElement("form");
+      body.className = "body";
+      const input = document.createElement("textarea");
+      input.className = "field";
+      input.rows = 3;
+      input.maxLength = 500;
+      input.placeholder = "¿Qué sonido quieres? Ej: un pad oscuro y ancho, preset Night Drive";
+      const err = document.createElement("div");
+      err.className = "err";
+      const go = document.createElement("button");
+      go.className = "btn";
+      go.textContent = "Enviar pedido";
+      body.append(input, err, go);
+      body.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        try {
+          await api("plugins/requests", { json: { to: pc.id, plugin, note: input.value } });
+          close();
+          toast("Pedido enviado ✓");
+          load();
+        } catch (er) {
+          err.textContent = er.message;
+        }
+      });
+      box.append(body);
+    });
+  }
+
+  function viewersSheet(viewers) {
+    sheet("Quién ve los plugins de tu PC", (box, close) => {
+      const note = document.createElement("p");
+      note.className = "note pad";
+      note.textContent = "Solo ven los nombres, para poder pedirte un sonido. La lista sube cuando abres Plugins en la Mac.";
+      box.append(note);
+      const rows = document.createElement("div");
+      rows.className = "body";
+      for (const v of viewers) {
+        const r = document.createElement("div");
+        r.className = "share-row";
+        r.innerHTML = '<span></span><button type="button">Quitar</button>';
+        r.firstChild.textContent = `@${v.username}`;
+        r.lastChild.addEventListener("click", async () => {
+          close();
+          await api(`plugins/viewers/${enc(v.id)}`, { method: "DELETE" }).catch((err) => toast(err.message));
+          load();
+        });
+        rows.append(r);
+      }
+      box.append(rows);
+      item(box, "Agregar a un amigo", () => {
+        close();
+        ask("Usuario de tu amigo", "", async (name) => {
+          await api("plugins/viewers", { json: { username: name.replace(/^@/, "") } });
+          toast("Ya puede ver tu lista ✓");
+          load();
+        });
+      });
+      item(box, "Cerrar", close);
+    });
+  }
+
+  function installSheet() {
+    sheet("Instalar un instrumento", (box, close) => {
+      const note = document.createElement("p");
+      note.className = "note pad";
+      note.textContent =
+        "Escoge un .sf2, o un .zip con un .sfz y sus sonidos. Los VST no corren en el celular: instálalos en la Mac, en Plugins, y grábalos para tocarlos aquí.";
+      box.append(note);
+      item(box, "📁  Escoger archivo", () => { close(); $("install-file").click(); });
+      item(box, "Cancelar", close);
+    });
+  }
+  $("install-file").addEventListener("change", async () => {
+    const file = $("install-file").files[0];
+    $("install-file").value = "";
+    if (!file) return;
+    try {
+      const found = await ycLib.instruments(file);
+      if (found.length === 1) return install(found[0]);
+      sheet("¿Cuál instalas?", (box, close) => {
+        const items = document.createElement("div");
+        items.className = "pick";
+        for (const one of found) item(items, one.name, () => { close(); install(one); });
+        box.append(items);
+        item(box, "Cancelar", close);
+      });
+    } catch (err) {
+      toast(err.message, 5000);
+    }
+  });
+  function install(found) {
+    ask("Nombre del instrumento", found.name, async (typed) => {
+      const name = instrumentName(typed);
+      const files = await found.files(name);
+      const hashed = [];
+      for (const f of files) hashed.push({ ...f, hash: await ycLib.sha256(f.bytes) });
+      let shown = -10;
+      await ycLib.uploadBlobs(hashed, (done, total) => {
+        const percent = Math.floor((100 * done) / total);
+        if (percent >= shown + 10) toast(`Subiendo ${(shown = percent)}%`, 1200);
+      });
+      await api("plugins", { json: { name, source: "Instalado", files: hashed.map(({ path, hash }) => ({ path, hash })) } });
+      toast(`${name} instalado ✓`);
+      load();
+    });
+  }
+  function instrumentName(typed) {
+    const name = typed.replace(/[\/\\:*?"<>|\u0000-\u001f]/g, " ").replace(/^[.\s]+/, "").trim().slice(0, 80);
+    if (!name) throw new Error("Falta el nombre");
+    return name;
+  }
+
+  $("note-file").addEventListener("change", () => {
+    const file = $("note-file").files[0];
+    $("note-file").value = "";
+    if (!file) return;
+    ask("Nombre del instrumento", ycLib.stem(file.name), async (typed) => {
+      const name = instrumentName(typed);
+      const ctx = new (window.OfflineAudioContext || window.webkitOfflineAudioContext)(2, 1, 44100);
+      let audio;
+      try {
+        audio = await ctx.decodeAudioData(await file.arrayBuffer());
+      } catch {
+        throw new Error("No se pudo leer ese audio");
+      }
+      const channels = Array.from({ length: Math.min(2, audio.numberOfChannels) }, (_, i) => audio.getChannelData(i));
+      const { files, note } = ycLib.noteInstrument(name, channels, audio.sampleRate);
+      const hashed = await Promise.all(files.map(async (f) => ({ ...f, hash: await ycLib.sha256(f.bytes) })));
+      await ycLib.uploadBlobs(hashed);
+      await api("plugins", { json: { name, source: "Desde un audio", files: hashed.map(({ path, hash }) => ({ path, hash })) } });
+      toast(`Listo, la nota era ${note} ✓`, 4000);
+      load();
+    });
+  });
+
   function openFolder(id, kind) {
     state.folder = id;
     state.kind = kind;
-    if (!id && state.tab !== "shared") state.kind = state.tab === "sounds" ? "sounds" : "songs";
+    if (!id && state.tab !== "shared") state.kind = kindOf(state.tab);
     load();
   }
 
@@ -769,6 +1252,7 @@ const ycLib = (() => {
   }
 
   $("new").addEventListener("click", () => {
+    if (state.kind === "plugins") return imitateSheet();
     if (state.kind === "sounds") {
       return sheet("Nuevo", (box, close) => {
         item(box, "⬆️  Subir sonidos (o un .zip con un kit)", () => {
@@ -1502,7 +1986,7 @@ const ycLib = (() => {
       document.querySelectorAll(".tab").forEach((x) => x.classList.toggle("on", x === t));
       state.tab = t.dataset.tab;
       state.folder = null;
-      state.kind = state.tab === "sounds" ? "sounds" : "songs";
+      state.kind = kindOf(state.tab);
       load();
     }),
   );
@@ -1512,6 +1996,7 @@ const ycLib = (() => {
   });
   $("me").addEventListener("click", () =>
     sheet(`@${state.user.username}`, (box, close) => {
+      item(box, "Google Drive", () => { close(); googleSheet(); });
       item(box, "Cerrar sesión", async () => {
         await api("logout", { method: "POST" });
         location.href = "./";
@@ -1521,11 +2006,100 @@ const ycLib = (() => {
   );
   addEventListener("pageshow", (e) => e.persisted && state.user && load());
 
+  // ---- The user's own Drive as the store of their sounds ----
+  const gigas = (n) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.round(n / 1e6)} MB`);
+  async function googleSheet() {
+    let at;
+    try {
+      at = await api("google");
+    } catch (err) {
+      return toast(err.message);
+    }
+    const connected = at.state && at.state !== "lost";
+    sheet("Tu Google Drive", (box, close) => {
+      const body = document.createElement("div");
+      body.className = "body";
+      const p = document.createElement("p");
+      const room = at.room && (at.room.limit ? `Te quedan ${gigas(Math.max(0, at.room.limit - at.room.used))} libres.` : "Tienes espacio sin límite.");
+      p.textContent = !at.available
+        ? "Google Drive todavía no está configurado en YC Studio."
+        : at.state === "lost"
+          ? "Se perdió la conexión con tu Drive. Conéctalo otra vez para seguir escuchando los sonidos que guardaste ahí."
+          : at.state === "full"
+            ? `Tu Drive está lleno: los sonidos nuevos se guardan en la nube de YC Studio. ${room || ""}`
+            : at.state === "off"
+              ? "Los sonidos nuevos se guardan en la nube de YC Studio. Los que ya están en tu Drive siguen ahí."
+              : at.state === "on"
+                ? `Tus sonidos nuevos se guardan en tu Drive. ${room || ""}`
+                : "Guarda tus sonidos en tu propio Drive y usa tu espacio. YC Studio solo ve los archivos que crea ahí, nada más.";
+      body.append(p);
+      box.append(body);
+      if (at.available && !connected) item(box, at.state ? "Volver a conectar" : "Conectar mi Drive", () => (location.href = "api/google/connect"));
+      if (at.state === "on" && at.left.parts) item(box, `Mover mis sonidos al Drive (${gigas(at.left.bytes)})`, () => { close(); moveToDrive(at.left.bytes); });
+      if (connected) {
+        const on = at.state === "on";
+        item(box, on ? "Dejar de guardar en Drive" : "Guardar en Drive otra vez", async () => {
+          close();
+          try {
+            await api("google", { method: "PATCH", json: { on: !on } });
+            toast(on ? "Los sonidos nuevos irán a la nube de YC Studio" : "Los sonidos nuevos irán a tu Drive ✓");
+          } catch (err) {
+            toast(err.message);
+          }
+        });
+      }
+      item(box, "Cerrar", close);
+    });
+  }
+
+  // The server moves them a part at a time while this page asks for it; stopping leaves the rest where it is.
+  function moveToDrive(total) {
+    let stopped = false;
+    sheet("Moviendo tus sonidos al Drive", (box, close) => {
+      box.insertAdjacentHTML("beforeend", '<div class="progress"><div class="bar"><i></i></div><div class="row"><span></span><b></b></div></div>');
+      item(box, "Detener", () => { stopped = true; close(); });
+      let moved = 0;
+      (async () => {
+        for (let misses = 0; !stopped; ) {
+          try {
+            const next = await api("google/move", { method: "POST" });
+            misses = 0;
+            if (next.done) {
+              close();
+              return toast("Tus sonidos están en tu Drive ✓", 5000);
+            }
+            moved += next.moved;
+            const pct = Math.min(100, Math.floor((100 * moved) / (total || 1)));
+            box.querySelector("i").style.width = `${pct}%`;
+            box.querySelector(".row b").textContent = `${pct}%`;
+            box.querySelector(".row span").textContent = `${gigas(moved)} de ${gigas(total)} · no cierres la página`;
+          } catch (err) {
+            if (++misses > 4 || err.message.startsWith("Conecta")) {
+              close();
+              return toast(err.message, 6000);
+            }
+            await new Promise((r) => setTimeout(r, 1500 * 2 ** misses));
+          }
+        }
+      })();
+    });
+  }
+
+  // Back from Google's page.
+  const driveAnswer = new URLSearchParams(location.search).get("drive");
+  if (driveAnswer) history.replaceState(null, "", "./");
+  function driveAnswered() {
+    if (driveAnswer === "ok") googleSheet();
+    else if (driveAnswer === "scope") toast("Faltó marcar el permiso de Drive. Inténtalo otra vez y marca la casilla.", 7000);
+    else if (driveAnswer) toast("No se conectó tu Drive. Inténtalo otra vez.", 6000);
+  }
+
   api("me")
     .then(({ user }) => {
       if (!user) return showLogin();
       state.user = user;
       start();
+      driveAnswered();
     })
     .catch(() => showLogin());
 })();

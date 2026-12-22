@@ -2,6 +2,8 @@
 // a session is an HttpOnly cookie. Everything is private to its owner; `shares` opens one song or one folder (with
 // everything inside it) to one other user, to read or to edit.
 
+import * as google from "../_google.js";
+
 const SESSION_DAYS = 60;
 const CHUNK = 1_000_000; // bytes per song_chunks row, under D1's 2 MB per row
 const MAX_SONG = 64 * 1024 * 1024;
@@ -65,7 +67,15 @@ async function route(request, env, path, user) {
   if (head === "me" && method === "GET") return json({ user: user && { id: user.id, username: user.username } });
   // The background Worker goes on with an import by its token, without a session.
   if (head === "drive-imports" && id && sub === "step" && method === "POST") return driveStep(request, env, user, id);
+  // Google sends the browser back here, which needs a page and not an error's JSON.
+  if (head === "google" && id === "callback" && method === "GET") return googleCallback(request, env, user);
   if (!user) fail(401, "Inicia sesión");
+  if (head === "google") {
+    if (!id && method === "GET") return googleStatus(env, user);
+    if (!id && method === "PATCH") return switchGoogle(request, env, user);
+    if (id === "connect" && method === "GET") return googleConnect(request, env);
+    if (id === "move" && method === "POST") return moveToDrive(env, user);
+  }
   if (head === "drive-imports") {
     if (!id && method === "GET") return driveImports(env, user);
     if (!id && method === "POST") return createDriveImport(request, env, user);
@@ -96,11 +106,11 @@ async function route(request, env, path, user) {
   if (head === "blobs") {
     if (id === "missing" && method === "POST") return missingBlobs(request, env);
     if (id && !sub && method === "GET") return getBlob(env, id);
-    if (id && !sub && method === "PUT") return putBlob(request, env, id);
+    if (id && !sub && method === "PUT") return putBlob(request, env, user, id);
     if (id && sub === "info" && method === "GET") return blobInfo(env, id);
     if (id && sub === "done" && method === "POST") return finishBlob(request, env, id);
     if (id && /^\d+$/.test(sub ?? "") && method === "GET") return getBlobPart(env, id, Number(sub));
-    if (id && /^\d+$/.test(sub ?? "") && method === "PUT") return putBlobPart(request, env, id, Number(sub));
+    if (id && /^\d+$/.test(sub ?? "") && method === "PUT") return putBlobPart(request, env, user, id, Number(sub));
   }
   if (head === "songs" && id && sub === "sounds" && method === "PUT") return putSongSounds(request, env, user, id);
   if (head === "sounds") {
@@ -109,6 +119,16 @@ async function route(request, env, path, user) {
     if (!id && method === "POST") return createSound(request, env, user);
     if (id && method === "PATCH") return updateSound(request, env, user, id);
     if (id && method === "DELETE") return deleteSound(env, user, id);
+  }
+  if (head === "plugins") {
+    if (!id && method === "GET") return pluginLibrary(env, user);
+    if (!id && method === "POST") return createPlugin(request, env, user);
+    if (id === "pc" && !sub && method === "PUT") return putPcPlugins(request, env, user);
+    if (id === "pc" && sub && method === "GET") return pcPlugins(env, user, sub);
+    if (id === "viewers" && !sub && method === "POST") return addPcViewer(request, env, user);
+    if (id === "viewers" && sub && method === "DELETE") return removePcViewer(env, user, sub);
+    if (id === "requests" && !sub && method === "POST") return requestPlugin(request, env, user);
+    if (id === "requests" && sub && method === "DELETE") return endPluginRequest(env, user, sub);
   }
   if (head === "sound-folders") {
     if (!id && method === "POST") return createSoundFolder(request, env, user);
@@ -753,7 +773,8 @@ async function driveStep(request, env, user, id) {
   // All taken by other steps, or waiting to be tried again.
   if (!item) return reply({ wait: true });
   const mine = [id, item.idx];
-  if (claimed.meta?.size_after > STORE_LIMIT) {
+  const drive = await storesInDrive(env, job.owner_id);
+  if (!drive && claimed.meta?.size_after > STORE_LIMIT) {
     await env.DB.batch([
       env.DB.prepare("UPDATE drive_imports SET state = 'full' WHERE id = ?").bind(id),
       env.DB.prepare("UPDATE drive_import_items SET lease = 0 WHERE import_id = ? AND idx = ?").bind(...mine),
@@ -814,17 +835,19 @@ async function driveStep(request, env, user, id) {
   const have = await env.DB.prepare("SELECT ready FROM blobs WHERE hash = ?").bind(hash).first();
   const last = have?.ready || item.part === parts - 1;
   const statements = [];
-  if (!have?.ready)
-    statements.push(
-      env.DB.prepare("INSERT OR IGNORE INTO blobs (hash, size, created, ready) VALUES (?, ?, ?, 0)").bind(hash, size, t),
-      env.DB.prepare("INSERT OR REPLACE INTO blob_chunks (hash, idx, data) VALUES (?, ?, ?)").bind(hash, item.part, bytes),
-    );
+  if (!have?.ready) {
+    // Never into the database past its limit: with the Drive away for a while, the part is tried again.
+    const full = claimed.meta?.size_after > STORE_LIMIT;
+    const stored = await storePart(env, drive, hash, item.part, bytes, !full);
+    if (!stored) return again();
+    statements.push(env.DB.prepare("INSERT OR IGNORE INTO blobs (hash, size, created, ready) VALUES (?, ?, ?, 0)").bind(hash, size, t), stored);
+  }
   if (!last)
     statements.push(env.DB.prepare("UPDATE drive_import_items SET part = ?, tries = 0, lease = 0 WHERE import_id = ? AND idx = ? AND status = 0").bind(item.part + 1, ...mine));
   else {
     if (!have?.ready) {
       // Every part must be of this version: a file changed on Drive half way starts again.
-      const others = await env.DB.prepare("SELECT count(*) n FROM blob_chunks WHERE hash = ? AND idx < ?").bind(hash, parts - 1).first();
+      const others = await env.DB.prepare(`SELECT count(*) n FROM (${PARTS}) WHERE idx < ?2`).bind(hash, parts - 1).first();
       if (others.n !== parts - 1) {
         await env.DB.prepare("UPDATE drive_import_items SET part = 0 WHERE import_id = ? AND idx = ?").bind(...mine).run();
         return again();
@@ -845,11 +868,82 @@ async function driveStep(request, env, user, id) {
   return reply();
 }
 
+// ---- The user's own Drive ----
+
+async function googleStatus(env, user) {
+  if (!google.configured(env)) return json({ available: false });
+  const row = await google.account(env, user.id);
+  const left = await env.DB.prepare(`SELECT count(*) AS parts, coalesce(sum(length(data)), 0) AS bytes FROM blob_chunks WHERE ${MINE}`).bind(user.id).first();
+  const room = row && row.state !== "lost" ? await google.room(env, row) : null;
+  return json({ available: true, state: row?.state ?? null, room, left });
+}
+
+async function googleConnect(request, env) {
+  if (!google.configured(env)) fail(503, "Google Drive todavía no está configurado");
+  return Response.redirect(await google.connectUrl(env, request, sessionToken(request)), 302);
+}
+
+async function googleCallback(request, env, user) {
+  const how = !user || !google.configured(env) ? "no" : await google.connect(env, request, sessionToken(request), user).catch((err) => (console.error(err), "error"));
+  return Response.redirect(`${new URL(request.url).origin}/?drive=${how}`, 302);
+}
+
+// Whether new sounds go to the Drive. The connection stays either way: the sounds already there are read through it.
+async function switchGoogle(request, env, user) {
+  const { on } = await body(request);
+  await env.DB.prepare("UPDATE google_accounts SET state = ? WHERE user_id = ? AND state != 'lost'").bind(on ? "on" : "off", user.id).run();
+  return googleStatus(env, user);
+}
+
+// The parts in the database of finished sounds that the user ?1 owns, in their library or in a song.
+const MINE = `hash IN (SELECT hash FROM blobs WHERE ready = 1) AND hash IN
+  (SELECT hash FROM sounds WHERE owner_id = ?1 UNION SELECT hash FROM song_sounds WHERE song_id IN (SELECT id FROM songs WHERE owner_id = ?1))`;
+
+// Moves one part of the user's sounds from the database to their Drive, which the page asks for until none is left. It
+// goes from the database only once Google holds the same bytes.
+async function moveToDrive(env, user) {
+  const drive = await storesInDrive(env, user.id);
+  if (!drive) fail(409, "Conecta tu Google Drive primero");
+  const part = await env.DB.prepare(`SELECT hash, idx, data FROM blob_chunks WHERE ${MINE} LIMIT 1`).bind(user.id).first();
+  if (!part) return json({ done: true });
+  const stored = await storePart(env, drive, part.hash, part.idx, new Uint8Array(part.data), false);
+  if (!stored) fail(503, "Google Drive no aceptó un sonido. Inténtalo en un momento.");
+  await env.DB.batch([stored, env.DB.prepare("DELETE FROM blob_chunks WHERE hash = ? AND idx = ?").bind(part.hash, part.idx)]);
+  return json({ done: false, moved: part.data.byteLength ?? part.data.length });
+}
+
 // ---- Sound files (blobs) ----
 // Named by their SHA-256: a client that holds a hash is one that was given the file (a song or a sound it may read).
 
 const HASH = /^[0-9a-f]{64}$/;
 const MAX_BLOB = 64 * 1024 * 1024;
+// The parts of the blob ?1, wherever each one is kept.
+const PARTS = "SELECT idx, length(data) AS size FROM blob_chunks WHERE hash = ?1 UNION SELECT idx, size FROM drive_chunks WHERE hash = ?1";
+
+// Where new sounds of the user go: their Drive's account, or null for the database.
+async function storesInDrive(env, userId) {
+  const row = await google.account(env, userId);
+  return row?.state === "on" ? row : null;
+}
+
+// The statement that keeps part `idx` of a blob: in the Drive `drive`, whose file is made here, else (or when Google
+// refuses it) in the database. Null when it may not go to the database (`orDatabase` false).
+async function storePart(env, drive, hash, idx, bytes, orDatabase = true) {
+  const file = drive && (await google.putPart(env, drive, hash, idx, bytes).catch(() => null));
+  if (file) return env.DB.prepare("INSERT OR REPLACE INTO drive_chunks (hash, idx, size, user_id, file_id) VALUES (?, ?, ?, ?, ?)").bind(hash, idx, bytes.length, drive.user_id, file);
+  return orDatabase ? env.DB.prepare("INSERT OR REPLACE INTO blob_chunks (hash, idx, data) VALUES (?, ?, ?)").bind(hash, idx, bytes) : null;
+}
+
+// Part `idx` of a blob, as a response's body.
+async function readPart(env, hash, idx) {
+  const kept = await env.DB.prepare("SELECT data FROM blob_chunks WHERE hash = ? AND idx = ?").bind(hash, idx).first();
+  if (kept) return new Uint8Array(kept.data);
+  const part = await env.DB.prepare("SELECT user_id, file_id FROM drive_chunks WHERE hash = ? AND idx = ?").bind(hash, idx).first();
+  if (!part) fail(404, "No existe");
+  const res = await google.getPart(env, part).catch(() => fail(503, "Google Drive está ocupado. Inténtalo en unos segundos."));
+  if (!res) fail(404, "Este sonido está en un Google Drive que ya no está conectado, o fue borrado de ahí");
+  return res.body;
+}
 
 async function missingBlobs(request, env) {
   const { hashes } = await body(request);
@@ -863,7 +957,7 @@ async function missingBlobs(request, env) {
   return json({ missing: [...new Set(hashes)].filter((h) => !have.has(h)) });
 }
 
-async function putBlob(request, env, hash) {
+async function putBlob(request, env, user, hash) {
   if (!HASH.test(hash)) fail(400, "Datos no válidos");
   const bytes = new Uint8Array(await request.arrayBuffer());
   if (bytes.length > MAX_BLOB) fail(413, "El sonido es demasiado grande");
@@ -872,8 +966,9 @@ async function putBlob(request, env, hash) {
   if (await env.DB.prepare("SELECT 1 FROM blobs WHERE hash = ?").bind(hash).first()) return json({ ok: true });
   // One batch, one transaction: the row and all its chunks, or nothing.
   const statements = [env.DB.prepare("INSERT OR IGNORE INTO blobs (hash, size, created) VALUES (?, ?, ?)").bind(hash, bytes.length, now())];
+  const drive = await storesInDrive(env, user.id);
   for (let i = 0, idx = 0; i < bytes.length || idx === 0; i += CHUNK, idx++) {
-    statements.push(env.DB.prepare("INSERT OR REPLACE INTO blob_chunks (hash, idx, data) VALUES (?, ?, ?)").bind(hash, idx, bytes.subarray(i, i + CHUNK)));
+    statements.push(await storePart(env, drive, hash, idx, bytes.subarray(i, i + CHUNK)));
   }
   await env.DB.batch(statements);
   return json({ ok: true }, 201);
@@ -883,7 +978,7 @@ async function putBlob(request, env, hash) {
 // little CPU time per request, and hashing or copying a whole 15 MB file in one request runs out of it.
 // Each part is checked against its own SHA-256. The whole file's hash is the client's word, as with
 // any content-addressed store that is not re-read: a small, trusted group shares this one.
-async function putBlobPart(request, env, hash, idx) {
+async function putBlobPart(request, env, user, hash, idx) {
   if (!HASH.test(hash) || idx > MAX_BLOB / CHUNK) fail(400, "Datos no válidos");
   const bytes = new Uint8Array(await request.arrayBuffer());
   if (!bytes.length || bytes.length > CHUNK) fail(400, "Datos no válidos");
@@ -893,7 +988,7 @@ async function putBlobPart(request, env, hash, idx) {
   if (blob?.ready) return json({ ok: true });
   await env.DB.batch([
     env.DB.prepare("INSERT OR IGNORE INTO blobs (hash, size, created, ready) VALUES (?, 0, ?, 0)").bind(hash, now()),
-    env.DB.prepare("INSERT OR REPLACE INTO blob_chunks (hash, idx, data) VALUES (?, ?, ?)").bind(hash, idx, bytes),
+    await storePart(env, await storesInDrive(env, user.id), hash, idx, bytes),
   ]);
   return json({ ok: true }, 201);
 }
@@ -902,7 +997,7 @@ async function finishBlob(request, env, hash) {
   if (!HASH.test(hash)) fail(400, "Datos no válidos");
   const { size, parts } = await body(request);
   if (!Number.isInteger(size) || !Number.isInteger(parts) || size < 1 || size > MAX_BLOB || parts !== Math.ceil(size / CHUNK)) fail(400, "Datos no válidos");
-  const got = await env.DB.prepare("SELECT count(*) n, sum(length(data)) bytes, max(idx) top FROM blob_chunks WHERE hash = ?").bind(hash).first();
+  const got = await env.DB.prepare(`SELECT count(*) n, sum(size) bytes, max(idx) top FROM (${PARTS})`).bind(hash).first();
   if (got.n !== parts || got.bytes !== size || got.top !== parts - 1) fail(400, "Faltan partes del archivo");
   await env.DB.prepare("UPDATE blobs SET size = ?, ready = 1 WHERE hash = ?").bind(size, hash).run();
   return json({ ok: true });
@@ -924,21 +1019,22 @@ const IMMUTABLE = { "content-type": "application/octet-stream", "cache-control":
 
 async function getBlobPart(env, hash, idx) {
   await readyBlob(env, hash);
-  const part = await env.DB.prepare("SELECT data FROM blob_chunks WHERE hash = ? AND idx = ?").bind(hash, idx).first();
-  if (!part) fail(404, "No existe");
-  return new Response(new Uint8Array(part.data), { headers: IMMUTABLE });
+  return new Response(await readPart(env, hash, idx), { headers: IMMUTABLE });
 }
 
 // The whole file, read one part at a time as the client takes it (for downloads).
 async function getBlob(env, hash) {
   const { size } = await readyBlob(env, hash);
   const parts = Math.max(1, Math.ceil(size / CHUNK));
+  // The first before the answer starts, so that what is not there is an error and not half a file.
+  const first = await readPart(env, hash, 0);
+  if (parts === 1) return new Response(first, { headers: IMMUTABLE });
   let idx = 0;
   const stream = new ReadableStream({
     async pull(controller) {
-      const part = await env.DB.prepare("SELECT data FROM blob_chunks WHERE hash = ? AND idx = ?").bind(hash, idx).first();
-      if (part) controller.enqueue(new Uint8Array(part.data));
-      if (++idx >= parts || !part) controller.close();
+      const part = idx ? await readPart(env, hash, idx) : first;
+      controller.enqueue(new Uint8Array(await new Response(part).arrayBuffer()));
+      if (++idx >= parts) controller.close();
     },
   });
   return new Response(stream, { headers: { ...IMMUTABLE, "content-length": String(size) } });
@@ -978,6 +1074,8 @@ async function writableSoundFolder(env, user, folderId) {
 const SOUND_COLUMNS =
   "sounds.id, sounds.owner_id, sounds.folder_id, sounds.name, sounds.hash, sounds.size, sounds.created, sounds.updated, users.username AS owner";
 
+const NO_PLUGIN = "sound_folders.id NOT IN (SELECT folder_id FROM plugins)";
+
 async function soundLibrary(request, env, user) {
   const folderId = new URL(request.url).searchParams.get("folder") || null;
   if (folderId === "shared") {
@@ -985,7 +1083,7 @@ async function soundLibrary(request, env, user) {
       `SELECT sound_folders.id, sound_folders.name, sound_folders.color, sound_folders.updated, sound_folders.owner_id, users.username AS owner,
          shares.can_edit, 1 AS shared, (SELECT COUNT(*) FROM sounds WHERE sounds.folder_id = sound_folders.id OR sounds.folder_id IN (SELECT kid.id FROM sound_folders AS kid WHERE kid.parent_id = sound_folders.id)) AS sounds
        FROM shares JOIN sound_folders ON sound_folders.id = shares.item_id JOIN users ON users.id = sound_folders.owner_id
-       WHERE shares.item_type = 'sound_folder' AND shares.user_id = ?`,
+       WHERE shares.item_type = 'sound_folder' AND shares.user_id = ? AND ${NO_PLUGIN}`,
     ).bind(user.id).all();
     const sounds = await env.DB.prepare(
       `SELECT ${SOUND_COLUMNS}, shares.can_edit, 1 AS shared FROM shares JOIN sounds ON sounds.id = shares.item_id
@@ -1012,7 +1110,7 @@ async function soundLibrary(request, env, user) {
     `SELECT sound_folders.id, sound_folders.name, sound_folders.color, sound_folders.updated, sound_folders.owner_id, users.username AS owner,
        (SELECT COUNT(*) FROM sounds WHERE sounds.folder_id = sound_folders.id OR sounds.folder_id IN (SELECT kid.id FROM sound_folders AS kid WHERE kid.parent_id = sound_folders.id)) AS sounds,
        (SELECT COUNT(*) FROM shares WHERE item_type = 'sound_folder' AND item_id = sound_folders.id) AS shared
-     FROM sound_folders JOIN users ON users.id = sound_folders.owner_id WHERE ${where}`,
+     FROM sound_folders JOIN users ON users.id = sound_folders.owner_id WHERE ${where} AND ${NO_PLUGIN}`,
   ).bind(folderId || user.id).all();
   const sounds = await env.DB.prepare(
     `SELECT ${SOUND_COLUMNS}, (SELECT COUNT(*) FROM shares WHERE item_type = 'sound' AND item_id = sounds.id) AS shared
@@ -1026,12 +1124,12 @@ async function soundLibrary(request, env, user) {
 async function allSounds(env, user) {
   const folders = new Map();
   const add = (rows, prefix) => rows.forEach((f) => folders.set(f.id, { ...f, prefix }));
-  const own = await env.DB.prepare("SELECT id, parent_id, name, owner_id FROM sound_folders WHERE owner_id = ?").bind(user.id).all();
+  const own = await env.DB.prepare(`SELECT id, parent_id, name, owner_id FROM sound_folders WHERE owner_id = ? AND ${NO_PLUGIN}`).bind(user.id).all();
   add(own.results, null);
   const sharedRoots = await env.DB.prepare(
     `SELECT sound_folders.id, sound_folders.name, users.username AS owner FROM shares
      JOIN sound_folders ON sound_folders.id = shares.item_id JOIN users ON users.id = sound_folders.owner_id
-     WHERE shares.item_type = 'sound_folder' AND shares.user_id = ?`,
+     WHERE shares.item_type = 'sound_folder' AND shares.user_id = ? AND ${NO_PLUGIN}`,
   ).bind(user.id).all();
   // Shared folders and everything below them.
   let frontier = sharedRoots.results.map((f) => ({ id: f.id, parent_id: null, name: `${f.name} (@${f.owner})`, root: true }));
@@ -1039,7 +1137,7 @@ async function allSounds(env, user) {
   for (let depth = 0; frontier.length && depth <= MAX_DEPTH && folders.size < 5000; depth++) {
     const next = [];
     for (const f of frontier) {
-      const kids = await env.DB.prepare("SELECT id, parent_id, name FROM sound_folders WHERE parent_id = ?").bind(f.id).all();
+      const kids = await env.DB.prepare(`SELECT id, parent_id, name FROM sound_folders WHERE parent_id = ? AND ${NO_PLUGIN}`).bind(f.id).all();
       next.push(...kids.results.filter((k) => !folders.has(k.id)));
     }
     add(next, null);
@@ -1069,7 +1167,154 @@ async function allSounds(env, user) {
   ).bind(user.id).all();
   const list = rows.map((s) => ({ path: [pathOf(s.folder_id), s.name].filter(Boolean).join("/"), hash: s.hash, size: s.size }));
   list.push(...sharedSounds.results.map((s) => ({ path: `Compartido/${s.name}`, hash: s.hash, size: s.size })));
-  return json({ sounds: list });
+  return json({ sounds: list, plugins: await pluginFiles(env, user) });
+}
+
+// ---- Plugins: instruments recorded key by key ----
+
+const PLUGIN_FILES = 1000;
+// The file that is the plugin: an SFZ, a SoundFont someone installed, or our Autotune's preset fitted to another one.
+const MAIN = /^[^/]+\.(sfz|sf2|flmpst)$/i;
+
+// The user's own, then what is shared with them.
+async function pluginRows(env, user) {
+  const rows = await env.DB.prepare(
+    `SELECT sound_folders.id, sound_folders.name, sound_folders.color, sound_folders.updated, sound_folders.owner_id, users.username AS owner,
+       plugins.source, plugins.percent, plugins.created,
+       (SELECT COUNT(*) FROM shares WHERE item_type = 'sound_folder' AND item_id = sound_folders.id) AS shared
+     FROM plugins JOIN sound_folders ON sound_folders.id = plugins.folder_id JOIN users ON users.id = sound_folders.owner_id
+     WHERE sound_folders.owner_id = ?1
+       OR sound_folders.id IN (SELECT item_id FROM shares WHERE item_type = 'sound_folder' AND user_id = ?1)
+     ORDER BY sound_folders.owner_id != ?1, plugins.created`,
+  ).bind(user.id).all();
+  // Each one's own folder name for the editor: two with one name are told apart.
+  const taken = new Set();
+  for (const p of rows.results) {
+    const base = p.owner_id === user.id ? p.name : `${p.name} (@${p.owner})`;
+    let folder = base;
+    for (let n = 2; taken.has(folder.toLowerCase()); n++) folder = `${base} (${n})`;
+    taken.add(folder.toLowerCase());
+    p.folder = folder;
+  }
+  return rows.results;
+}
+
+async function pluginLibrary(env, user) {
+  const [plugins, viewers, pcs, requests] = await Promise.all([
+    pluginRows(env, user),
+    env.DB.prepare("SELECT users.id, users.username FROM pc_viewers JOIN users ON users.id = user_id WHERE owner_id = ?").bind(user.id).all(),
+    env.DB.prepare("SELECT users.id, users.username FROM pc_viewers JOIN users ON users.id = owner_id JOIN pc_plugins ON pc_plugins.user_id = owner_id WHERE pc_viewers.user_id = ?").bind(user.id).all(),
+    env.DB.prepare(
+      `SELECT plugin_requests.id, plugin, note, state, plugin_requests.created, to_id = ?1 AS received, users.username
+       FROM plugin_requests JOIN users ON users.id = CASE WHEN to_id = ?1 THEN from_id ELSE to_id END
+       WHERE (to_id = ?1 AND state = 'open') OR from_id = ?1 ORDER BY plugin_requests.created DESC LIMIT 100`,
+    ).bind(user.id).all(),
+  ]);
+  return json({ plugins, viewers: viewers.results, pcs: pcs.results, requests: requests.results });
+}
+
+// Every plugin's files for the editor: { folder, main, files: [{ path, hash }] }, `main` its SFZ or SoundFont.
+async function pluginFiles(env, user) {
+  const plugins = await pluginRows(env, user);
+  const files = new Map(plugins.map((p) => [p.id, []]));
+  const ids = [...files.keys()];
+  for (let i = 0; i < ids.length; i += 90) {
+    const part = ids.slice(i, i + 90);
+    const rows = await env.DB.prepare(`SELECT folder_id, name, hash FROM sounds WHERE folder_id IN (${part.map(() => "?").join(",")})`).bind(...part).all();
+    for (const f of rows.results) files.get(f.folder_id).push({ path: f.name.replaceAll(":", "/"), hash: f.hash });
+  }
+  return plugins.map((p) => ({ id: p.id, folder: p.folder, main: files.get(p.id).find((f) => MAIN.test(f.path))?.path, files: files.get(p.id) })).filter((p) => p.main);
+}
+
+// Keeps an instrument whose files are uploaded: `files` are { path, hash }, the SFZ (or SoundFont) at the top and its samples beside
+// it or in a folder. Made for a request of a friend's, it is shared with them and the request is done.
+async function createPlugin(request, env, user) {
+  const { name, source, percent, files, request: asked } = await body(request);
+  const part = /^[^/\\:\u0000-\u001f\u007f]{1,100}$/;
+  if (!Array.isArray(files) || !files.length || files.length > PLUGIN_FILES) fail(400, "Datos no válidos");
+  for (const f of files) {
+    const parts = String(f?.path ?? "").split("/");
+    if (!HASH.test(f?.hash ?? "") || parts.length > 2 || !parts.every((p) => part.test(p) && !p.startsWith("."))) fail(400, "Datos no válidos");
+  }
+  if (files.filter((f) => MAIN.test(f.path)).length !== 1) fail(400, "Datos no válidos");
+  if (percent != null && !(Number.isInteger(percent) && percent >= 0 && percent <= 100)) fail(400, "Datos no válidos");
+  const { missing } = await (await missingBlobs(new Request("http://x", { method: "POST", body: JSON.stringify({ hashes: files.map((f) => f.hash) }) }), env)).json();
+  if (missing.length) fail(409, "Faltan sonidos por subir");
+  const wish = asked ? await env.DB.prepare("SELECT * FROM plugin_requests WHERE id = ? AND to_id = ? AND state = 'open'").bind(asked, user.id).first() : null;
+  if (asked && !wish) fail(404, "Ese pedido ya no está");
+  const id = newId();
+  const t = now();
+  const statements = [
+    env.DB.prepare("INSERT INTO sound_folders (id, owner_id, parent_id, name, color, created, updated) VALUES (?, ?, NULL, ?, ?, ?, ?)").bind(
+      id, user.id, cleanName(name), crypto.getRandomValues(new Uint8Array(1))[0] % 8, t, t,
+    ),
+    env.DB.prepare("INSERT INTO plugins (folder_id, source, percent, created) VALUES (?, ?, ?, ?)").bind(id, cleanName(source), percent ?? null, t),
+    // A sound's name holds no "/": a sample's folder goes in it with ":" (pluginFiles).
+    env.DB.prepare(
+      `INSERT INTO sounds (id, owner_id, folder_id, name, hash, size, created, updated)
+       SELECT value ->> 'id', ?1, ?2, value ->> 'name', blobs.hash, blobs.size, ?3, ?3 FROM json_each(?4) JOIN blobs ON blobs.hash = value ->> 'hash'`,
+    ).bind(user.id, id, t, JSON.stringify(files.map((f) => ({ id: newId(), name: f.path.replaceAll("/", ":"), hash: f.hash })))),
+  ];
+  if (wish)
+    statements.push(
+      env.DB.prepare("INSERT INTO shares (id, item_type, item_id, user_id, can_edit, created) VALUES (?, 'sound_folder', ?, ?, 0, ?)").bind(newId(), id, wish.from_id, t),
+      env.DB.prepare("UPDATE plugin_requests SET state = 'done' WHERE id = ?").bind(wish.id),
+    );
+  await env.DB.batch(statements);
+  return json({ plugin: { id } }, 201);
+}
+
+async function putPcPlugins(request, env, user) {
+  const { plugins } = await body(request);
+  if (!Array.isArray(plugins) || plugins.length > 5000) fail(400, "Datos no válidos");
+  const list = plugins.map((p) => ({ name: String(p?.name ?? "").slice(0, 100), vendor: String(p?.vendor ?? "").slice(0, 100) })).filter((p) => p.name);
+  await env.DB.prepare("INSERT INTO pc_plugins (user_id, list, updated) VALUES (?1, ?2, ?3) ON CONFLICT (user_id) DO UPDATE SET list = ?2, updated = ?3")
+    .bind(user.id, JSON.stringify(list), now())
+    .run();
+  return json({ ok: true });
+}
+
+async function pcPlugins(env, user, ownerId) {
+  const row = await env.DB.prepare(
+    "SELECT list FROM pc_plugins WHERE user_id = ?1 AND (user_id = ?2 OR EXISTS (SELECT 1 FROM pc_viewers WHERE owner_id = ?1 AND user_id = ?2))",
+  ).bind(ownerId, user.id).first();
+  if (!row) fail(404, "No existe");
+  return json({ plugins: JSON.parse(row.list) });
+}
+
+async function addPcViewer(request, env, user) {
+  const { username } = await body(request);
+  const other = await env.DB.prepare("SELECT id FROM users WHERE username = ?").bind(String(username ?? "").trim()).first();
+  if (!other) fail(404, "Ese usuario no existe");
+  if (other.id === user.id) fail(400, "Ese eres tú");
+  await env.DB.prepare("INSERT OR IGNORE INTO pc_viewers (owner_id, user_id) VALUES (?, ?)").bind(user.id, other.id).run();
+  return json({ ok: true }, 201);
+}
+
+async function removePcViewer(env, user, id) {
+  await env.DB.prepare("DELETE FROM pc_viewers WHERE owner_id = ? AND user_id = ?").bind(user.id, id).run();
+  return json({ ok: true });
+}
+
+async function requestPlugin(request, env, user) {
+  const { to, plugin, note } = await body(request);
+  const allowed = await env.DB.prepare("SELECT 1 FROM pc_viewers WHERE owner_id = ? AND user_id = ?").bind(String(to ?? ""), user.id).first();
+  if (!allowed) fail(403, "Esa persona no te compartió su lista de plugins");
+  const open = await env.DB.prepare("SELECT count(*) n FROM plugin_requests WHERE from_id = ? AND state = 'open'").bind(user.id).first();
+  if (open.n >= 50) fail(429, "Tienes muchos pedidos sin responder");
+  await env.DB.prepare("INSERT INTO plugin_requests (id, from_id, to_id, plugin, note, created) VALUES (?, ?, ?, ?, ?, ?)")
+    .bind(newId(), user.id, to, cleanName(plugin), String(note ?? "").trim().slice(0, 500), now())
+    .run();
+  return json({ ok: true }, 201);
+}
+
+// The one who asked takes a request away; the one asked says no to it.
+async function endPluginRequest(env, user, id) {
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM plugin_requests WHERE id = ? AND from_id = ?").bind(id, user.id),
+    env.DB.prepare("UPDATE plugin_requests SET state = 'no' WHERE id = ? AND to_id = ? AND state = 'open'").bind(id, user.id),
+  ]);
+  return json({ ok: true });
 }
 
 async function createSoundFolder(request, env, user) {

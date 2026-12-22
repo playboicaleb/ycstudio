@@ -198,7 +198,199 @@ const ycLib = (() => {
     return out;
   }
 
-  return { AUDIO, PROJECTS, ext, base, stem, sha256, readZip, writeZip, uploadBlobs, getBlob, each };
+  // ---- "Desde un audio": one recorded note as an instrument ----
+
+  // The pitch of `x` at `rate` in Hz, or null without one: the normalised difference of YIN, whose first deep dip is the
+  // period.
+  function pitchOf(x, rate) {
+    const size = Math.min(4096, x.length >> 1);
+    if (size < 256) return null;
+    const most = Math.min(size, Math.floor(rate / 27));
+    const least = Math.floor(rate / 2500);
+    const d = new Float32Array(most + 1);
+    let sum = 0;
+    for (let lag = 1; lag <= most; lag++) {
+      let diff = 0;
+      for (let i = 0; i < size; i++) diff += (x[i] - x[i + lag]) ** 2;
+      sum += diff;
+      d[lag] = sum ? (diff * lag) / sum : 1;
+    }
+    for (let lag = Math.max(2, least); lag < most; lag++) {
+      if (d[lag] > 0.18) continue;
+      while (lag + 1 < most && d[lag + 1] < d[lag]) lag++;
+      const [a, b, c] = [d[lag - 1], d[lag], d[lag + 1]];
+      const bend = a - 2 * b + c;
+      return rate / (lag + (bend ? (0.5 * (a - c)) / bend : 0));
+    }
+    return null;
+  }
+
+  function wav16(channels, rate) {
+    const [n, count] = [channels[0].length, channels.length];
+    const out = new Uint8Array(44 + n * count * 2);
+    const view = new DataView(out.buffer);
+    const tag = (at, s) => [...s].forEach((c, i) => (out[at + i] = c.charCodeAt(0)));
+    tag(0, "RIFF");
+    view.setUint32(4, out.length - 8, true);
+    tag(8, "WAVEfmt ");
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, count, true);
+    view.setUint32(24, rate, true);
+    view.setUint32(28, rate * count * 2, true);
+    view.setUint16(32, count * 2, true);
+    view.setUint16(34, 16, true);
+    tag(36, "data");
+    view.setUint32(40, n * count * 2, true);
+    for (let i = 0, at = 44; i < n; i++) for (const c of channels) {
+      view.setInt16(at, Math.round(Math.max(-1, Math.min(1, c[i])) * 32767), true);
+      at += 2;
+    }
+    return out;
+  }
+
+  // An instrument named `name` of the note in `channels` (one or two Float32Arrays at `rate`): { files, note }, its SFZ
+  // and its sample. A note that holds is looped, so a longer one goes on. Throws when it hears no note.
+  const NOTES = ["Do", "Do#", "Re", "Re#", "Mi", "Fa", "Fa#", "Sol", "Sol#", "La", "La#", "Si"];
+  function noteInstrument(name, channels, rate) {
+    const peak = channels.reduce((m, c) => c.reduce((n, x) => Math.max(n, Math.abs(x)), m), 0);
+    if (peak < 0.001) throw new Error("Ese audio está en silencio");
+    const loud = (i) => channels.some((c) => Math.abs(c[i]) > peak * 0.02);
+    let from = 0;
+    while (!loud(from)) from++;
+    let to = channels[0].length;
+    while (!loud(to - 1)) to--;
+    from = Math.max(0, from - Math.round(rate * 0.002));
+    to = Math.min(to, from + rate * 12);
+    const cut = channels.map((c) => Float32Array.from(c.subarray(from, to), (x) => (x / peak) * 0.9));
+    const n = cut[0].length;
+    const mono = cut[0].map((x, i) => (cut.length > 1 ? (x + cut[1][i]) / 2 : x));
+    // Heard at several places past the attack; the middle one, so a slide or a breath does not decide.
+    const heard = [];
+    for (let at = 0.08; at < 0.7; at += 0.06) {
+      const hz = pitchOf(mono.subarray(Math.floor(n * at), Math.floor(n * at) + 8192), rate);
+      if (hz) heard.push(hz);
+    }
+    if (heard.length < 2) throw new Error("No se oye una nota clara. Usa un audio con una sola nota, sin batería ni acordes.");
+    const hz = heard.sort((a, b) => a - b)[heard.length >> 1];
+    const midi = 69 + 12 * Math.log2(hz / 440);
+    const key = Math.round(midi);
+    const rms = (a, b) => Math.sqrt(mono.subarray(a, b).reduce((s, x) => s + x * x, 0) / (b - a));
+    let loop = "";
+    const [a, b] = [Math.floor(n * 0.4), Math.floor(n * 0.85)];
+    const [start, end] = [rms(a, a + ((b - a) >> 2)), rms(b - ((b - a) >> 2), b)];
+    if (n > rate * 0.8 && end > start * 0.5 && end < start * 2) {
+      const period = rate / hz;
+      const fade = Math.min(Math.round(rate * 0.12), a);
+      // Where the sound a loop back is most like the end's: whole periods, near the longest.
+      let best = { score: -1, length: 0 };
+      const span = Math.min(2048, fade);
+      for (let k = Math.floor((b - a) / period); k > 0 && k * period > (b - a) / 3; k--) {
+        const length = Math.round(k * period);
+        let [ab, aa, bb] = [0, 0, 0];
+        for (let i = 0; i < span; i++) {
+          const [x, y] = [mono[b - span + i], mono[b - length - span + i]];
+          ab += x * y;
+          aa += x * x;
+          bb += y * y;
+        }
+        const score = ab / Math.sqrt(aa * bb || 1);
+        if (score > best.score) best = { score, length };
+      }
+      if (best.length) {
+        for (const c of cut) for (let i = 0; i < fade; i++) {
+          const t = i / fade;
+          c[b - fade + i] = c[b - fade + i] * (1 - t) + c[b - best.length - fade + i] * t;
+        }
+        loop = ` loop_mode=loop_continuous loop_start=${b - best.length} loop_end=${b - 1}`;
+      }
+    }
+    const sample = `${name}/nota.wav`;
+    const sfz = `<region> sample=${sample} pitch_keycenter=${key} tune=${-Math.round((midi - key) * 100)}${loop} ampeg_release=0.3\n`;
+    return {
+      note: `${NOTES[key % 12]}${Math.floor(key / 12) - 1}`,
+      files: [{ path: `${name}.sfz`, bytes: new TextEncoder().encode(sfz) }, { path: sample, bytes: wav16(cut, rate) }],
+    };
+  }
+
+  // The instruments a picked file holds: a .sf2 itself, or each .sfz and .sf2 of a .zip. `files(name)` gives an
+  // instrument's files, under `name`, as `plugins` keeps them.
+  async function instruments(file) {
+    if (ext(file.name) === "sf2") {
+      const read = async () => new Uint8Array(await file.arrayBuffer());
+      return [{ name: stem(file.name), files: async (name) => [{ path: `${name}.sf2`, bytes: await read() }] }];
+    }
+    if (ext(file.name) === "sfz") throw new Error("El .sfz solo no trae los sonidos. Sube el .zip completo.");
+    if (ext(file.name) !== "zip") throw new Error("Usa un .sf2, o un .zip con el .sfz y sus sonidos. Un VST se instala en la Mac.");
+    const all = await readZip(await file.arrayBuffer());
+    const found = all.filter((f) => ["sfz", "sf2"].includes(ext(f.path)));
+    if (!found.length) throw new Error("Ese .zip no trae ningún .sf2 ni .sfz. Un VST se instala en la Mac.");
+    return found.map((main) => ({
+      name: stem(base(main.path)),
+      files: async (name) => (ext(main.path) === "sf2" ? [{ path: `${name}.sf2`, bytes: await main.read() }] : sfzFiles(name, all, main)),
+    }));
+  }
+
+  // The SFZ `main` of `all` (a ZIP's files) with its samples in one folder `name` beside it: its `#include`s read in,
+  // its sample paths rewritten.
+  async function sfzFiles(name, all, main) {
+    const byPath = new Map(all.map((f) => [f.path.toLowerCase(), f]));
+    const root = main.path.split("/").slice(0, -1);
+    const find = (path) => {
+      const parts = [...root];
+      for (const p of path.replaceAll("\\", "/").split("/")) {
+        if (p === "..") parts.pop();
+        else if (p && p !== ".") parts.push(p);
+      }
+      return byPath.get(parts.join("/").toLowerCase());
+    };
+    const text = async (file, depth = 0) => {
+      const lines = new TextDecoder().decode(await file.read()).replace(/^\ufeff/, "").replace(/\/\*[^]*?\*\//g, " ").split(/\r\n?|\n/);
+      const out = [];
+      for (const line of lines) {
+        const include = /^\s*#include\s*"([^"]+)"/.exec(line);
+        const file = include && depth < 8 && find(include[1]);
+        out.push(file ? await text(file, depth + 1) : include ? "" : line.replace(/\/\/.*$/, ""));
+      }
+      return out.join("\n");
+    };
+    const defines = [];
+    const plain = (value) => defines.reduce((v, [from, to]) => v.replaceAll(from, to), value);
+    const kept = new Map(); // a sample's file → its new path
+    let folder = "";
+    let missing = 0;
+    const lines = (await text(main)).split("\n").map((line) => {
+      const define = /^\s*#define\s+(\$\S+)\s+(\S+)/.exec(line);
+      if (define) {
+        defines.push([define[1], define[2]]);
+        defines.sort((a, b) => b[0].length - a[0].length);
+        return line;
+      }
+      // A path runs to the end of its line, the next opcode or the next header: it may hold spaces.
+      return line.replace(/\b(default_path|sample)=(.*?)(?=\s+[\w$]+=|\s*<|\s*$)/g, (whole, opcode, value) => {
+        const path = plain(value.trim());
+        if (opcode === "default_path") {
+          folder = path;
+          return "";
+        }
+        if (path.startsWith("*")) return whole;
+        const file = find(folder + path);
+        if (!file) {
+          missing++;
+          return whole;
+        }
+        if (!kept.has(file)) kept.set(file, `${name}/${kept.size + 1}.${ext(file.path)}`);
+        return `sample=${kept.get(file)}`;
+      });
+    });
+    if (missing && !kept.size) throw new Error("Ese .sfz no trae sus sonidos en el .zip");
+    if (kept.size > 999) throw new Error("Ese instrumento trae más de 999 sonidos, es muy grande para el celular");
+    const files = [{ path: `${name}.sfz`, bytes: new TextEncoder().encode(lines.join("\n")) }];
+    for (const [file, path] of kept) files.push({ path, bytes: await file.read() });
+    return files;
+  }
+
+  return { instruments, noteInstrument, AUDIO, PROJECTS, ext, base, stem, sha256, readZip, writeZip, uploadBlobs, getBlob, each };
 })();
 // The editor under the cloud library: `studio.html?song=<id>` opens that song from the cloud, and every save and
 // autosave goes back to it (`globalThis.ycstudioCloud`, which the app calls; see src/project_files/web.rs). A song the
@@ -348,9 +540,19 @@ const ycLib = (() => {
   const libraryHash = new Map(); // path → SHA-256
   async function library() {
     const res = await api("sounds/all");
-    const { sounds } = await res.json();
+    const { sounds, plugins = [] } = await res.json();
     for (const s of sounds) libraryHash.set(s.path, s.hash);
-    return [...libraryHash.keys()];
+    // Recorded plugins go in the SoundFont Player's folder, each in one of its own (src/project_files, CLOUD_PLUGINS).
+    for (const p of plugins) for (const f of p.files) libraryHash.set(`\u0001plugins/${p.folder}/${f.path}`, f.hash);
+    const list = [...libraryHash.keys()];
+    // "Usar en una canción": the editor opens a new song with it on a channel; a reload does not add it again.
+    const use = plugins.find((p) => p.id === params.get("plugin"));
+    if (use) {
+      setStatus(`Bajando ${use.folder}…`);
+      list.push(`\u0001use/\u0001plugins/${use.folder}/${use.main}`);
+      history.replaceState(null, "", songId ? `?song=${encodeURIComponent(songId)}` : location.pathname);
+    }
+    return list;
   }
   async function fetchSound(path) {
     const hash = libraryHash.get(path);
@@ -610,8 +812,8 @@ const ycLib = (() => {
     <!-- wasm-opt off here: tools/web-dist.sh runs `wasm-opt -O3` itself after Trunk, as OpenPlayground's build does. -->
     
 <script type="module">
-import init, * as bindings from './honeydew-3f198f4daba11091.js';
-const wasm = await init({ module_or_path: './honeydew-3f198f4daba11091_bg.wasm' });
+import init, * as bindings from './honeydew-d228cf0c27a51a39.js';
+const wasm = await init({ module_or_path: './honeydew-d228cf0c27a51a39_bg.wasm' });
 
 
 window.wasmBindings = bindings;
@@ -690,7 +892,7 @@ dispatchEvent(new CustomEvent("TrunkApplicationStarted", {detail: {wasm}}));
         display: none;
       }
     </style>
-  <link rel="modulepreload" href="./honeydew-3f198f4daba11091.js" crossorigin="anonymous"><link rel="preload" href="./honeydew-3f198f4daba11091_bg.wasm.gz" as="fetch" crossorigin="anonymous"></head>
+  <link rel="modulepreload" href="./honeydew-d228cf0c27a51a39.js" crossorigin="anonymous"><link rel="preload" href="./honeydew-d228cf0c27a51a39_bg.wasm.gz" as="fetch" crossorigin="anonymous"></head>
   <body>
     <canvas id="the_canvas_id"></canvas>
     <p id="unsupported">Honeydew needs a newer browser: Chrome 96, Firefox 113 or Safari 16.4, or later.</p>
