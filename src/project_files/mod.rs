@@ -76,6 +76,7 @@ pub(crate) mod fst;
 pub use fst::{FST_EXT, FstImport, import_fst};
 mod copies;
 pub(crate) use copies::{Swap, is_preset as is_knob_path};
+mod cloud_missing;
 mod flp;
 pub use flp::{LOCATE, LOCATE_TAG};
 mod archive;
@@ -509,6 +510,14 @@ pub struct ProjectFiles {
     recent_due: Option<f64>,
     /// The samples the last FLP open could not find, for `Locate samples…`.
     missing: Vec<flp::Missing>,
+    /// The account's sounds, on the desktop ([`cloud_missing`]).
+    cloud_list: Vec<String>,
+    /// The [`Self::library_changes`] the missing samples were last looked for at.
+    sought: u64,
+    /// How many of them came from the cloud since the last flash of it.
+    from_cloud: usize,
+    /// The window of the missing samples is asked for.
+    pub(crate) lost_open: bool,
     /// The FLP summary with `Locate samples…` waits for its answer ([`LOCATE_TAG`]).
     locate_asked: bool,
     /// The render (its file, or its stems' folder) whose message waits for `Open My Tracks` / `OK`
@@ -639,6 +648,10 @@ impl ProjectFiles {
             recent_touched: false,
             recent_due: None,
             missing: Vec::new(),
+            cloud_list: Vec::new(),
+            sought: u64::MAX,
+            from_cloud: 0,
+            lost_open: false,
             locate_asked: false,
             rendered: None,
             open_tracks: None,

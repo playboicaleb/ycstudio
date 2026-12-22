@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 
 #[cfg(not(any(target_arch = "wasm32", mobile)))]
 use super::FileEvent;
+use super::cloud_missing::Search;
 use super::{LOAD_FAILED, ProjectFiles, UNZIPPED_FOLDER, created_now, stand_ins, stem};
 #[cfg(not(target_arch = "wasm32"))]
 use super::{RECORDINGS_FOLDER, SAMPLES_FOLDER};
@@ -46,10 +47,21 @@ pub(super) struct Missing {
     /// The channel it belongs to, by id.
     channel: i32,
     /// Its file name, which `Locate samples…` looks for.
-    name: String,
+    pub(super) name: String,
     root: u8,
     /// Where the project's samples are kept.
     dir: PathBuf,
+    /// Its line in the summary.
+    line: String,
+    pub(super) search: Search,
+}
+
+impl Missing {
+    /// The project's name: its samples' folder.
+    pub(super) fn project(&self) -> &str {
+        let name = self.dir.file_name().and_then(|n| n.to_str());
+        name.unwrap_or_default()
+    }
 }
 
 impl ProjectFiles {
@@ -103,10 +115,18 @@ impl ProjectFiles {
         self.path = None;
         self.saved();
         self.autosave(song.clone());
+        // Those the cloud library has come by themselves ([`super::cloud_missing`]).
+        self.from_cloud = 0;
+        self.seek_in_cloud();
+        let coming = |line: &String| {
+            (self.missing.iter()).any(|m| m.line == *line && m.search != Search::Open)
+        };
+        missing.retain(|line| !coming(line));
         // The missing samples first: they are what `Locate samples…` is for.
         missing.extend(notices);
         self.message = stand_ins(missing);
-        self.locate_asked = self.message.is_some() && !self.missing.is_empty();
+        self.locate_asked =
+            self.message.is_some() && self.missing.iter().any(|m| m.search == Search::Open);
         Some(song)
     }
 
@@ -192,18 +212,21 @@ impl ProjectFiles {
                 )
             }
         };
+        let line = format!(
+            "{name}: missing sample {}, {loaded}",
+            short_path(&sample.path)
+        );
         if let Some(dir) = dir {
             self.missing.push(Missing {
                 channel: id,
                 name: file_name(&sample.path).to_owned(),
                 root: sample.root,
                 dir,
+                line: line.clone(),
+                search: Search::Open,
             });
         }
-        format!(
-            "{name}: missing sample {}, {loaded}",
-            short_path(&sample.path)
-        )
+        line
     }
 
     /// The bytes of the sample `stored` names, for the project at `project` (from the archive `entries`), searched as
@@ -280,26 +303,52 @@ impl ProjectFiles {
         self.missing.iter().map(|m| m.name.clone()).collect()
     }
 
-    /// `Locate samples…` answered: on `yes` a folder to look in is asked for.
+    /// `Locate samples…` answered: on `yes` a folder to look in is asked for, or with a cloud library the window that
+    /// looks in it too ([`super::cloud_missing`]).
     pub(super) fn locate_answered(&mut self, yes: bool) {
         self.locate_asked = false;
         if yes && !self.missing.is_empty() {
-            self.provider.locate(self.missing_names());
+            match self.cloud_sounds_listed().is_empty() {
+                true => self.locate_here(),
+                false => self.lost_open = true,
+            }
         }
+    }
+
+    /// Asks for a folder of this device to look for the missing samples in.
+    pub(crate) fn locate_here(&mut self) {
+        self.provider.locate(self.missing_names());
     }
 
     /// The files `Locate samples…` found, by name: each missing sample among them is kept and loads into its channel
     /// in `song` (one the user deleted takes nothing); the app then rebuilds ([`Self::take_relinked`]). A flash counts
     /// them.
     pub(super) fn located(&mut self, song: &mut Song, files: Vec<(String, Vec<u8>)>) {
+        let all = std::mem::take(&mut self.missing);
+        let loaded = self.relink(song, all, |name| {
+            let file = files.iter().find(|(n, _)| n.eq_ignore_ascii_case(name));
+            file.map(|(_, data)| data.clone())
+        });
+        let left = self.missing.len();
+        self.flash = Some(match left {
+            0 => format!("Located {loaded} sample(s)"),
+            _ => format!("Located {loaded} sample(s), {left} still missing"),
+        });
+    }
+
+    /// Loads each of `missing` whose sound `data` gives, by its name, into its channel of `song`; the others stay
+    /// missing, but those whose channel is gone. How many loaded.
+    pub(super) fn relink(
+        &mut self,
+        song: &mut Song,
+        missing: Vec<Missing>,
+        data: impl Fn(&str) -> Option<Vec<u8>>,
+    ) -> usize {
         let mut loaded = 0;
-        for missing in std::mem::take(&mut self.missing) {
-            let file = files
-                .iter()
-                .find(|(n, _)| n.eq_ignore_ascii_case(&missing.name));
+        for missing in missing {
             let index = song.channels.iter().position(|c| c.id == missing.channel);
-            let kept =
-                file.and_then(|(_, data)| self.keep_sample(&missing.dir, &missing.name, data));
+            let kept = data(&missing.name)
+                .and_then(|data| self.keep_sample(&missing.dir, &missing.name, &data));
             match (index, kept) {
                 (Some(i), Some((shorthand, path))) => {
                     load_sample(song, i, &shorthand, &path, missing.root, self);
@@ -309,12 +358,8 @@ impl ProjectFiles {
                 (None, _) => {}
             }
         }
-        let left = self.missing.len();
-        self.flash = Some(match left {
-            0 => format!("Located {loaded} sample(s)"),
-            _ => format!("Located {loaded} sample(s), {left} still missing"),
-        });
         self.relinked |= loaded > 0;
+        loaded
     }
 
     /// Samples were located into the song since the last call: the app makes the edit and rebuilds its audio.

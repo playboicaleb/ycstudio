@@ -73,8 +73,11 @@ Update this file after each task (DONE + commit hash). The full task description
      corrector; not tried yet with Auto-Tune Pro.
    - The map is the plugin module's own state (`YCAMAP1` / `YCTUNE1`), so the copy is the same plugin where the real
      one is missing. The song's presets are kept under their channel's names, plus "General".
-   Left: the copy's preset list (play a key, save, delete, "General" fixed), missing .flp files found in the cloud and
-   "Locate" from the cloud, a real try on the owner's Mac (Auto-Tune Pro, Hybrid 3).
+   - Its card lists its presets (`src/ui/rack/plugin_card.rs`, `src/app/map_presets.rs`): hear, load, save, delete;
+     "General" is fixed. The API's `DELETE plugins` and saving a preset over itself need the site published.
+   - An .flp's missing samples come from the cloud library by name, and a window asks when it is not sure
+     (`src/project_files/cloud_missing.rs`, `src/app/lost_samples.rs`).
+   Left: a real try on the owner's Mac (Auto-Tune Pro, Hybrid 3), and raising synths toward 90%.
 
 ## Task details
 

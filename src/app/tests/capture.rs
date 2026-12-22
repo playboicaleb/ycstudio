@@ -443,3 +443,59 @@ fn a_mapped_plugin_keeps_its_presets() {
     assert_eq!(names(), ["General", "Mi lead"]);
     let _ = std::fs::remove_dir_all(user);
 }
+
+/// An `.flp`'s samples that are only in the cloud library come by themselves; one that could be two waits for a choice.
+#[test]
+fn an_flp_finds_its_samples_in_the_cloud() {
+    use crate::flp::tests::{ev, flp, note, utf16};
+    use crate::flp::{Value, id};
+    let mut events = vec![
+        ev(id::VERSION, Value::var(b"24.2.2.4597\0".to_vec())),
+        ev(id::PAT_NEW, Value::U16(1)),
+        ev(id::PAT_NOTES, Value::var(note(0, 0, 96, 60, 100))),
+    ];
+    for (i, name) in ["Bass", "Pluck"].into_iter().enumerate() {
+        events.extend([
+            ev(id::CH_NEW, Value::U16(i as u16)),
+            ev(id::CH_TYPE, Value::U8(0)),
+            ev(id::DISPLAY_NAME, utf16(name)),
+            ev(id::SAMPLE_PATH, utf16(&format!("D:\\Kits\\{name}.wav"))),
+        ]);
+    }
+    let mem = MemFiles::with_file("poles.flp", &flp(96, events));
+    let wav = crate::sample_cache::tests::wav(&[0, 9000, -9000, 0]);
+    for path in ["Kit/bass.WAV", "Uno/Pluck.wav", "Dos/Pluck.wav"] {
+        (mem.0.borrow_mut().cloud).insert(path.into(), wav.clone());
+    }
+    let mut rig = Rig::new();
+    rig.app.files = ProjectFiles::with_provider(Box::new(mem.clone()));
+    rig.app.song = Song::default();
+    mem.list_cloud();
+    rig.frame(vec![]);
+    rig.app.files.open();
+    rig.frame(vec![]);
+    rig.frame(vec![]);
+    let lost = rig.app.files.lost();
+    let of = |name: &str| lost.iter().find(|l| l.name == name).unwrap().clone();
+    assert!(of("Bass.wav").coming && !of("Pluck.wav").coming);
+    assert_eq!(of("Pluck.wav").like[..2], ["Dos/Pluck.wav", "Uno/Pluck.wav"]);
+    rig.app.files.choose_lost("Pluck.wav", Some("Uno/Pluck.wav"));
+    rig.frame(vec![]);
+    let mut asked = mem.0.borrow().fetches.clone();
+    asked.sort();
+    assert_eq!(asked, ["Kit/bass.WAV", "Uno/Pluck.wav"]);
+    mem.deliver();
+    for _ in 0..3 {
+        rig.frame(vec![]);
+    }
+    assert!(rig.app.files.lost().is_empty());
+    for channel in &rig.app.song.channels[1..] {
+        let data = channel.rack.modules.first().map(|m| m.type_id);
+        assert_eq!(
+            data,
+            Some(SynthKind::DwSampler.type_id()),
+            "{}",
+            channel.name
+        );
+    }
+}

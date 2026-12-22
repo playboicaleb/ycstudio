@@ -187,6 +187,16 @@ impl Api {
         .json()?)
     }
 
+    /// Every sound the user can use, by path in the library, and its hash.
+    pub fn all_sounds(&self) -> Result<Vec<(String, String)>> {
+        #[derive(Deserialize)]
+        struct All {
+            sounds: Vec<Sound>,
+        }
+        let all: All = send(self.0.get(format!("{BASE}/sounds/all")))?.json()?;
+        Ok(all.sounds.into_iter().map(|s| (s.path, s.hash)).collect())
+    }
+
     /// A sound's audio, checked against its hash.
     pub fn sound(&self, hash: &str) -> Result<Vec<u8>> {
         self.download_blob(hash)

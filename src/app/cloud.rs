@@ -441,6 +441,44 @@ impl Cloud {
         self.api.is_some()
     }
 
+    /// The account's answer to `job`, off this thread; `None` when nobody is signed in.
+    fn ask<T: Send + 'static>(
+        &self,
+        ctx: &egui::Context,
+        job: impl FnOnce(Api) -> T + Send + 'static,
+    ) -> Option<Receiver<T>> {
+        let api = self.api.clone()?;
+        let (sent, answer) = channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = sent.send(job(api));
+            ctx.request_repaint();
+        });
+        Some(answer)
+    }
+
+    /// Every sound the user can use: its path in the library, and its hash.
+    pub(super) fn all_sounds(
+        &self,
+        ctx: &egui::Context,
+    ) -> Option<Receiver<Vec<(String, String)>>> {
+        self.ask(ctx, |api| {
+            api.all_sounds().unwrap_or_else(|err| {
+                eprintln!("cloud: the sounds: {err}");
+                Vec::new()
+            })
+        })
+    }
+
+    /// The sound of `hash`; `None` in it when it could not be had.
+    pub(super) fn sound_data(
+        &self,
+        ctx: &egui::Context,
+        hash: String,
+    ) -> Option<Receiver<Option<Vec<u8>>>> {
+        self.ask(ctx, move |api| api.sound(&hash).ok())
+    }
+
     /// Takes the preset `name` of the mapped `plugin` out of the account, in the background.
     pub(super) fn delete_captured(&mut self, plugin: &str, name: &str) {
         let Some(api) = self.api.clone() else { return };

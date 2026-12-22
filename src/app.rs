@@ -70,6 +70,7 @@ mod capture;
 mod freeze;
 #[cfg(desktop)]
 mod imitate;
+mod lost_samples;
 mod map_presets;
 // The desktop's sound library: its install and the notice at start.
 #[cfg(all(not(target_arch = "wasm32"), not(mobile)))]
@@ -318,6 +319,8 @@ pub struct HoneydewApp {
     mappings: Vec<imitate::MappingOf>,
     /// When the song's plugins last looked for their maps ([`crate::plugins::maps::link`]).
     maps_looked: f64,
+    /// The window of the samples an `.flp` misses.
+    lost: lost_samples::Window,
     /// The mapped plugins' presets on disk are listed.
     presets_listed: bool,
     /// What of the song's plugins was recorded by itself.
@@ -364,6 +367,7 @@ impl Default for HoneydewApp {
             #[cfg(desktop)]
             mappings: Vec::new(),
             maps_looked: f64::NEG_INFINITY,
+            lost: Default::default(),
             presets_listed: false,
             #[cfg(desktop)]
             auto_capture: Default::default(),
@@ -2975,6 +2979,7 @@ impl HoneydewApp {
         self.use_cloud_plugin(tick);
         self.use_copies(tick);
         self.map_presets(tick);
+        self.lost_samples(ctx);
         self.link_maps(ctx, tick);
         self.use_picked(tick);
         self.quit(ctx);
