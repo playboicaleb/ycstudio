@@ -2110,6 +2110,7 @@ dependencies = [
  "os-engine",
  "rusty_mp3",
  "serde",
+ "serde_json",
  "signalsmith-stretch",
  "skato_core",
  "skato_engine",

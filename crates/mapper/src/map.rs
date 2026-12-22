@@ -8,6 +8,7 @@ use honeydew_audio::automap_make::{
     self, Ask, Audio, Clean, Fail, Listed, Manner, Preset, Report, Stage,
 };
 use honeydew_audio::autotune_map;
+use honeydew_audio::eqmap::{self, Feed};
 
 use crate::remote::{About, Remote};
 
@@ -51,12 +52,6 @@ pub fn map(
     tell: &dyn Fn(&str, f32),
 ) -> Result<Mapped, String> {
     let listed = &about.listed;
-    if !about.instrument && !autotune_map::corrects(listed) {
-        return Err(format!(
-            "{}. Por ahora solo sé mapear instrumentos y correctores de voz, así que no hice una copia que sonaría mal.",
-            sort(&about.features)
-        ));
-    }
     let mapped = match about.instrument {
         true => {
             let mut keys = lesson.keys.iter().cloned();
@@ -73,7 +68,19 @@ pub fn map(
                 tell,
             )
         }
-        false => corrector(name, listed, &mut |ask| remote.take(ask), tell),
+        false if autotune_map::corrects(listed) => {
+            corrector(name, listed, &mut |ask| remote.take(ask), tell)
+        }
+        false => {
+            let made = equalizer(name, listed, &mut |ask| remote.take(ask), tell);
+            Some(made.map_err(|why| match why.is_empty() {
+                true => "El plugin se cierra al mover sus perillas".to_owned(),
+                false => format!(
+                    "{}. {why}. Por ahora solo sé mapear instrumentos, correctores de voz y ecualizadores, así que no hice una copia que sonaría mal.",
+                    sort(&about.features)
+                ),
+            })?)
+        }
     };
     let mut mapped =
         mapped.ok_or("No suena, o su voz no se oye. Ponlo como te gusta y prueba otra vez.")?;
@@ -102,6 +109,10 @@ fn sort(features: &[String]) -> &'static str {
     .find(|(word, _)| of(word))
     .map_or("Es un efecto de otro tipo", |(_, what)| what)
 }
+
+/// How long an equalizer's knobs take to arrive, at most, and how long it is heard, in frames.
+const SETTLE: usize = 4096;
+const CLICK: usize = 16_384;
 
 type Play<'a> = dyn FnMut(Ask) -> Result<Audio, Fail> + 'a;
 
@@ -165,6 +176,49 @@ fn instrument(
     })
 }
 
+fn equalizer(
+    name: &str,
+    listed: &[Listed],
+    play: &mut Play,
+    tell: &dyn Fn(&str, f32),
+) -> Result<Mapped, String> {
+    let mut through = |moved: &[(usize, f32)], feed| {
+        play(Ask {
+            state: 0,
+            feed,
+            clean: Clean::Knobs,
+            manner: Manner::default(),
+            moved: moved.iter().map(|&(i, v)| (i, f64::from(v))).collect(),
+            key: 0,
+            velocity: 0,
+            hold: SETTLE,
+            length: CLICK,
+        })
+    };
+    let (map, report) = eqmap::make(name, listed, &mut through, &mut |what, done| {
+        tell(what, done)
+    })?;
+    let log = (report.notes.iter().zip(&report.map).zip(&report.untouched)).map(
+        |((note, ours), still)| format!("{ours:.2} (itself 1.00, untouched {still:.2}) {note}"),
+    );
+    Ok(Mapped {
+        likeness: map.likeness,
+        itself: 1.0,
+        untouched: automap_make::mean(&report.untouched),
+        knobs: map.knobs.len(),
+        notes: std::iter::once(match map.bands.len() {
+            1 => "Ecualizador con 1 banda".to_owned(),
+            n => format!("Ecualizador con {n} bandas"),
+        })
+        .chain((!map.missing.is_empty()).then(|| format!("Sin {}", map.missing.join(", "))))
+        .collect(),
+        log: log.collect(),
+        presets: Vec::new(),
+        trained: false,
+        data: map.write().ok_or_else(String::new)?,
+    })
+}
+
 fn corrector(
     name: &str,
     listed: &[Listed],
@@ -174,6 +228,7 @@ fn corrector(
     let mut through = |moved: &[(usize, f32)]| {
         play(Ask {
             state: 0,
+            feed: Feed::Voice,
             clean: Clean::Knobs,
             manner: Manner::default(),
             moved: moved.iter().map(|&(i, v)| (i, f64::from(v))).collect(),

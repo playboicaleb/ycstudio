@@ -16,6 +16,7 @@ use crate::automap::{
 };
 use crate::autotune_fit::apart;
 pub use crate::autotune_map::Listed;
+use crate::eqmap::Feed;
 use crate::instrument::Instrument;
 use crate::multisample::{find_loop, likeness};
 use crate::slicer::fft;
@@ -74,6 +75,7 @@ impl Manner {
     fn ask(self, moved: Vec<(usize, f64)>, key: u8) -> Ask {
         Ask {
             state: 0,
+            feed: Feed::Voice,
             clean: Clean::Knobs,
             manner: self,
             moved,
@@ -105,6 +107,8 @@ pub struct Ask {
     pub moved: Vec<(usize, f64)>,
     pub key: u8,
     pub velocity: u8,
+    /// What an effect is fed instead of a note.
+    pub feed: Feed,
     /// Frames held, and in all.
     pub hold: usize,
     pub length: usize,
@@ -1062,7 +1066,7 @@ fn level(audio: &Audio) -> f32 {
 }
 
 /// Numbers from 0 to 1, the same ones each time.
-fn dice(mut seed: u32) -> impl FnMut() -> f64 {
+pub(crate) fn dice(mut seed: u32) -> impl FnMut() -> f64 {
     move || {
         seed ^= seed << 13;
         seed ^= seed >> 17;

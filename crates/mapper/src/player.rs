@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 
 use honeydew_audio::automap_make::{Ask, Audio, Clean, Listed};
 use honeydew_audio::autotune_map;
+use honeydew_audio::eqmap::Feed;
 use os_host::{Plugin, SharedPlugin};
 
 use crate::RATE;
@@ -49,6 +50,7 @@ impl Player {
             .filter_map(|i| p.param_info(i))
             .collect();
         let mut listed = Vec::with_capacity(infos.len());
+        let mut turned = false;
         for info in &infos {
             let mut knob = Listed {
                 name: info.name.clone(),
@@ -66,13 +68,31 @@ impl Player {
                     n @ 1..=128 => n,
                     _ => 100,
                 };
-                let show = |i: u32| p.param_text(info.id, f64::from(i) / f64::from(steps));
-                knob.texts = (0..=steps)
-                    .map(|i| clean(&show(i).unwrap_or_default()))
-                    .collect();
+                let at = |i: u32| f64::from(i) / f64::from(steps);
+                let show =
+                    |p: &dyn Plugin, i| clean(&p.param_text(info.id, at(i)).unwrap_or_default());
+                knob.texts = (0..=steps).map(|i| show(&*p, i)).collect();
+                // A VST2 plugin only says what it stands at.
+                if knob.texts.iter().filter(|t| !t.is_empty()).count() < 2 {
+                    let was = p.param_value(info.id).unwrap_or(info.default);
+                    for i in 0..=steps {
+                        p.set_param(info.id, at(i));
+                        // It may stop at the nearest place it knows.
+                        let at = p.param_value(info.id).unwrap_or(at(i));
+                        knob.texts[i as usize] =
+                            clean(&p.param_text(info.id, at).unwrap_or_default());
+                    }
+                    p.set_param(info.id, was);
+                    turned = true;
+                }
                 knob.list();
             }
             listed.push(knob);
+        }
+        // Some knobs move others along.
+        if turned {
+            p.load_state(&state);
+            settle(&mut *p, instrument);
         }
         drop(p);
         let player = Self {
@@ -147,12 +167,24 @@ impl Player {
         silence(&mut *p, ask, instrument);
 
         let (mut left, mut right) = ([0.0f32; BLOCK], [0.0f32; BLOCK]);
-        let length = self.voice.as_ref().map_or(ask.length, Vec::len);
+        let click;
+        let voice = match (&self.voice, ask.feed) {
+            (Some(_), Feed::Click(level)) => {
+                // Until its knobs, which slide there, have arrived.
+                blocks(&mut *p, false, ask.hold / BLOCK, false);
+                let mut one = vec![0.0; ask.length.max(BLOCK)];
+                one[0] = level;
+                click = Some(one);
+                &click
+            }
+            (voice, _) => voice,
+        };
+        let length = voice.as_ref().map_or(ask.length, Vec::len);
         let mut out: Audio = [Vec::with_capacity(length), Vec::with_capacity(length)];
         for at in (0..length).step_by(BLOCK) {
             left.fill(0.0);
             right.fill(0.0);
-            match &self.voice {
+            match voice {
                 Some(voice) => {
                     let n = (length - at).min(BLOCK);
                     left[..n].copy_from_slice(&voice[at..at + n]);
