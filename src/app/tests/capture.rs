@@ -449,6 +449,63 @@ fn a_mapped_plugin_keeps_its_presets() {
     let _ = std::fs::remove_dir_all(user);
 }
 
+/// A song's instrument plugin takes the user's map of it by itself, and a better one once it is mapped again; never a
+/// worse one.
+#[test]
+fn a_songs_plugin_takes_its_map_and_a_better_one() {
+    use crate::plugins::{cloud, maps};
+    use crate::song::plugin::{PLUGIN_INSTRUMENT, PluginRef};
+    let mapped = |likeness: f32| {
+        let map = honeydew_audio::automap::Map {
+            plugin: "Link Test".into(),
+            likeness,
+            ..Default::default()
+        };
+        let mut module = crate::song::ModuleInstance::new(PLUGIN_INSTRUMENT, 0);
+        module.params = vec![0.0, 0.25];
+        module.file.preset_name = "General".into();
+        module.file.custom_data = Some(map.write());
+        module.file.plugin = Some(Box::new(PluginRef {
+            name: "Link Test".into(),
+            params: [Default::default()].into(),
+            ..PluginRef::default()
+        }));
+        module
+    };
+    let list = |likeness| {
+        let module = mapped(likeness);
+        let data = module.file.custom_data.clone();
+        let path = "\u{1}plugins/Link Test/General/General.flmpst";
+        let kind = cloud::Kind::Preset(std::sync::Arc::new(module));
+        cloud::register(path, "Link Test: General", true, kind);
+        data
+    };
+    let mut song = Song::default();
+    let kind = ChannelKind::Synth(SynthKind::SoundFontPlayer);
+    let index = song.insert_channel(1, kind).unwrap();
+    let rack = &mut song.channels[index].rack;
+    rack.modules.clear();
+    let id = rack.add(PLUGIN_INSTRUMENT);
+    let mut plain = mapped(0.0);
+    plain.file.custom_data = None;
+    plain.params[1] = 0.6;
+    rack.get_mut(id).unwrap().load_preset(plain);
+    assert!(!maps::link(&mut song), "not mapped yet");
+    let of = |song: &Song| {
+        let module = song.channels[index].rack.get(id).unwrap();
+        (module.file.custom_data.clone(), module.params[1])
+    };
+    let first = list(0.3);
+    assert!(maps::link(&mut song) && !maps::link(&mut song));
+    assert_eq!(of(&song), (first, 0.6), "its knobs stay");
+    let better = list(0.8);
+    assert!(maps::link(&mut song));
+    assert_eq!(of(&song), (better.clone(), 0.6));
+    list(0.5);
+    assert!(!maps::link(&mut song));
+    assert_eq!(of(&song).0, better);
+}
+
 /// An `.flp`'s samples that are only in the cloud library come by themselves; one that could be two waits for a choice.
 #[test]
 fn an_flp_finds_its_samples_in_the_cloud() {

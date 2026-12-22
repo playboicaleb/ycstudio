@@ -86,6 +86,10 @@ Update this file after each task (DONE + commit hash). The full task description
     taller keyboard. Knobs (module 1010) presets are listed on their card as a mapped plugin's (`cloud::plugin_of`).
     `metrics::narrow_dpi` fits the transport bar on narrow phones. To see a phone's true layout in Playwright use
     `deviceScaleFactor: 1` (any other sizes the canvas wrong in headless Chromium).
+6n. A song saved with the original plugin plays the user's copy where the plugin does not run: `maps::link` (maps of
+    instruments and effects, and a map measured more alike replaces the song's own) and `link_copies` (recordings and
+    Knobs presets, kept in the plugin module's custom data so the plugin and its state stay in the song). A plugin that
+    moves by itself is measured by several takes (`automap_make::Chance`).
 
 ## Task details
 

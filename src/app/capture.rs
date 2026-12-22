@@ -414,12 +414,57 @@ impl HoneydewApp {
             return;
         }
         self.maps_looked = now;
-        if crate::plugins::maps::link(&mut self.song) {
+        let mapped = crate::plugins::maps::link(&mut self.song);
+        if self.link_copies() || mapped {
+            crate::plugins::copied(&self.song);
             // No undo step: nothing the user did.
             self.files.song_changed();
             self.history.sync(&self.song);
             self.rebuild_as(tick, crate::audio_link::Handover::Quiet);
         }
+    }
+
+    /// The song's instrument plugins that do not run here and have no map play the user's recorded copy or Knobs of
+    /// them. The plugin and its state stay in the song. Whether any got one.
+    fn link_copies(&mut self) -> bool {
+        use crate::plugins::State;
+        let mut linked = false;
+        for channel in &mut self.song.channels {
+            for module in &mut channel.rack.modules {
+                if module.type_id != PLUGIN_INSTRUMENT || module.file.custom_data.is_some() {
+                    continue;
+                }
+                let state = crate::plugins::state(channel.id, module.instance_id);
+                let runs = matches!(state, Some(State::Live(_)));
+                // One that may still start is waited for.
+                if runs || (cfg!(desktop) && !matches!(state, Some(State::Missing(_)))) {
+                    continue;
+                }
+                let Some(plugin) = module.file.plugin.as_deref().map(|p| p.name.clone()) else {
+                    continue;
+                };
+                let names = [module.file.preset_name.as_str(), channel.name.as_str()];
+                let Some(path) = self.files.copy_of(&plugin, names) else {
+                    continue;
+                };
+                let data = match crate::project_files::is_knob_path(&path) {
+                    false => player_data(&self.files, &path),
+                    true => (self.files.read_user_file(&path).ok()).and_then(|bytes| {
+                        // Any other preset is a map, which `maps::link` gives.
+                        let preset = crate::flm::read_preset(&bytes, None).ok()?;
+                        let knobs = crate::audio_engine::generators::KNOBS;
+                        (preset.type_id == MAPPED).then(|| [knobs, &bytes].concat())
+                    }),
+                };
+                if data.is_some() {
+                    module.file.custom_data = data;
+                    let name = &channel.name;
+                    (self.files).flash(format!("{name}: suena con tu copia de {plugin}"));
+                    linked = true;
+                }
+            }
+        }
+        linked
     }
 
     /// The recorded copies added from the plugin lists ([`crate::plugins::cloud`]) get their sound once it is here.

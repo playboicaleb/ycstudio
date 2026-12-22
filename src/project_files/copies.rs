@@ -54,6 +54,15 @@ impl ProjectFiles {
             .collect();
     }
 
+    /// The copy of the instrument `plugin` for a module or a channel with one of the `names`, else any preset of it: a
+    /// song saved with the plugin has no stand-in. `None` until it is all here.
+    pub(crate) fn copy_of(&mut self, plugin: &str, names: [&str; 2]) -> Option<PathBuf> {
+        let named = (names.iter()).find_map(|name| best(&self.recorded, plugin, name));
+        let any = || (self.recorded.iter()).find(|r| same_plugin(&r.source, plugin));
+        let path = (named.or_else(|| any().map(|r| r.path.as_path())))?.to_owned();
+        (!self.fetch(&path)).then_some(path)
+    }
+
     /// The next channel of `song` whose plugin has a recorded copy, once all of the copy is here. Each is given once;
     /// nothing is until the cloud library is listed.
     pub(crate) fn take_copy(&mut self, song: &Song) -> Option<Swap> {

@@ -319,6 +319,8 @@ pub struct HoneydewApp {
     mappings: Vec<imitate::MappingOf>,
     /// When the song's plugins last looked for their maps ([`crate::plugins::maps::link`]).
     maps_looked: f64,
+    /// When a plugin was first missing, while its notice waits for the cloud library's copies.
+    noticed_at: Option<f64>,
     /// The window of the samples an `.flp` misses.
     lost: lost_samples::Window,
     /// The mapped plugins' presets on disk are listed.
@@ -367,6 +369,7 @@ impl Default for HoneydewApp {
             #[cfg(desktop)]
             mappings: Vec::new(),
             maps_looked: f64::NEG_INFINITY,
+            noticed_at: None,
             lost: Default::default(),
             presets_listed: false,
             #[cfg(desktop)]

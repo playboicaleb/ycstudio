@@ -640,7 +640,9 @@ impl Host {
                     "{name} ({format}) is not installed: it plays nothing, and its settings are kept."
                 )
             } else {
-                format!("{name} ({format}) runs in the desktop app only; its settings are kept.")
+                format!(
+                    "{name} ({format}) solo corre en la app de Mac, y todavía no tienes su copia: aquí no suena. Sus ajustes se guardan."
+                )
             }
         };
         let entry = self.find(plugin_ref).ok_or_else(missing)?;
@@ -857,6 +859,31 @@ fn close_editor_of(hosted: &mut Hosted) {
         }
     });
     drop(window);
+}
+
+/// Whether [`take_notices`] has any.
+pub fn noticed() -> bool {
+    with(|host| !host.notices.is_empty())
+}
+
+/// The plugins of `song` that play a copy now lack nothing: their notices go, and their cards say so.
+pub fn copied(song: &Song) {
+    with(|host| {
+        for channel in &song.channels {
+            for module in &channel.rack.modules {
+                let (Some(plugin), true) = (
+                    module.file.plugin.as_deref(),
+                    module.file.custom_data.is_some(),
+                ) else {
+                    continue;
+                };
+                if let Some(why) = host.failed.get_mut(&(channel.id, module.instance_id)) {
+                    host.notices.remove(why);
+                    *why = format!("{}: suena con tu copia.", plugin.name);
+                }
+            }
+        }
+    });
 }
 
 /// The missing or failed plugins met since the last call, one line each.

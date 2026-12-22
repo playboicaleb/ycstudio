@@ -170,6 +170,13 @@ impl<'a> In<'a> {
     }
 }
 
+/// How alike the map in `bytes` was measured, without reading the rest of it.
+pub fn likeness(bytes: &[u8]) -> Option<f32> {
+    let mut i = In(bytes.strip_prefix(MAGIC)?);
+    i.bytes()?;
+    i.f32()
+}
+
 impl Map {
     pub fn write(&self) -> Vec<u8> {
         let mut o = Out(MAGIC.to_vec());

@@ -182,14 +182,27 @@ fn recorded(
         data.hash(origin);
         return Some(Box::new(automap::Mapped::new(sample_rate, read_map(data)?)));
     }
+    if let Some(preset) = data.strip_prefix(KNOBS) {
+        data.hash(origin);
+        let preset = crate::flm::read_preset(preset, None).ok()?;
+        let json = preset.file.custom_data.as_deref()?.strip_prefix(MAGIC)?;
+        let mut knobs = Mapped::new(sample_rate, serde_json::from_slice(json).ok());
+        for (i, &value) in preset.params.iter().enumerate() {
+            knobs.set_parameter(i, value);
+        }
+        return Some(Box::new(Recorded(knobs)));
+    }
     let player = soundfont_player(module, sample_rate, samples, origin);
     Some(Box::new(Recorded(player)))
 }
 
-/// A SoundFont Player at its defaults: the module's params are the plugin's knobs, which the recording has in it.
-struct Recorded(SoundFontPlayer);
+/// In a plugin module, before the Knobs preset (`.flmpst`) that plays where the plugin does not run.
+pub(crate) const KNOBS: &[u8] = b"YCKNOB1\0";
 
-impl Instrument for Recorded {
+/// A copy at its own settings: the module's params are the plugin's knobs, which the recording has in it.
+struct Recorded<T>(T);
+
+impl<T: Instrument> Instrument for Recorded<T> {
     fn set_parameter(&mut self, _: usize, _: f32) {}
 
     fn note_on(&mut self, key: u8, velocity: f32, pan: f32) {

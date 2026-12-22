@@ -125,42 +125,59 @@ pub fn knobs(module: &ModuleInstance) -> Option<Rc<Vec<Knob>>> {
     })
 }
 
-/// The effect plugins of `song` whose map the user has get it, so that the song plays with them anywhere. Whether any
-/// did.
+/// How alike to the plugin `module`'s map was measured, if it has one.
+fn likeness(module: &ModuleInstance) -> Option<f32> {
+    let data = data(module)?;
+    match module.type_id {
+        PLUGIN_INSTRUMENT => automap::likeness(data),
+        _ => corrector(module).map(|m| m.likeness),
+    }
+}
+
+/// The plugins of `song` whose map the user has get it, so that the song plays with them anywhere, and those with a map
+/// get a better one once the user has it. Whether any did.
 pub fn link(song: &mut Song) -> bool {
-    let without = |m: &ModuleInstance| m.type_id == PLUGIN_EFFECT && data(m).is_none();
-    if !(song.channels.iter()).any(|c| c.rack.modules.iter().any(without)) {
+    let plugin = |m: &ModuleInstance| matches!(m.type_id, PLUGIN_INSTRUMENT | PLUGIN_EFFECT);
+    if !(song.channels.iter()).any(|c| c.rack.modules.iter().any(plugin)) {
         return false;
     }
-    let maps = super::cloud::presets(|m| m.type_id == PLUGIN_EFFECT && data(m).is_some());
+    let maps = super::cloud::presets(has);
     let mut linked = false;
     let modules = (song.channels.iter_mut()).flat_map(|c| {
         let name = c.name.trim().to_owned();
         (c.rack.modules.iter_mut()).map(move |m| (name.clone(), m))
     });
     for (channel_name, module) in modules {
-        if module.type_id != PLUGIN_EFFECT || data(module).is_some() {
+        if !plugin(module) {
             continue;
         }
+        let old = has(module).then(|| likeness(module).unwrap_or(0.0));
+        let (type_id, preset) = (module.type_id, module.file.preset_name.clone());
         let Some(plugin) = module.file.plugin.as_deref_mut() else {
             continue;
         };
         let same = |m: &&std::sync::Arc<ModuleInstance>| {
-            m.file
-                .plugin
-                .as_ref()
-                .is_some_and(|p| p.name.eq_ignore_ascii_case(&plugin.name))
+            let named =
+                |p: &crate::song::plugin::PluginRef| p.name.eq_ignore_ascii_case(&plugin.name);
+            m.type_id == type_id && m.file.plugin.as_deref().is_some_and(named)
         };
-        // The preset called as its channel, as the mapping named the song's own; else the general one.
+        // The preset called as its own or as its channel, as the mapping named the song's; else the general one.
         let named = |name: &str| {
             let mut of = maps.iter().filter(same);
             of.find(|m| m.file.preset_name.eq_ignore_ascii_case(name))
         };
-        let found = (named(&channel_name).or_else(|| named(super::cloud::GENERAL)))
+        let found = (named(&preset).or_else(|| named(&channel_name)))
+            .or_else(|| named(super::cloud::GENERAL))
             .or_else(|| maps.iter().find(same));
         let Some(map) = found else {
             continue;
         };
+        if map.file.custom_data == module.file.custom_data {
+            continue;
+        }
+        if old.is_some_and(|old| likeness(map).unwrap_or(0.0) <= old + 1e-4) {
+            continue;
+        }
         // An .flp says nothing of the knobs of a plugin that is not here: they start where they were mapped.
         if plugin.params.is_empty()
             && let Some(theirs) = &map.file.plugin
