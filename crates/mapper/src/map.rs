@@ -130,6 +130,7 @@ fn instrument(
     let mut said = |stage, done| match stage {
         Stage::Listening => tell("buscando qué perillas suenan", 0.3 * done),
         Stage::Measuring => tell("grabando cada perilla", 0.3 + 0.2 * done),
+        Stage::Beside => tell("grabando los osciladores que están apagados", 0.5),
         Stage::Presets => tell("grabando los presets de tu canción", 0.5 + 0.1 * done),
         Stage::Practicing => tell("practicando donde se parece menos", 0.6 + 0.3 * done),
         Stage::Checking => tell("comprobando el parecido", 0.9 + 0.1 * done),
@@ -157,12 +158,20 @@ fn instrument(
             None => "preset: not learned".into(),
         });
     }
+    for layer in &map.layers {
+        let names: Vec<&str> = layer.knobs.iter().map(|k| k.name.as_str()).collect();
+        log.push(format!(
+            "layer, {:.0}%: {}",
+            100.0 * layer.likeness,
+            names.join(", ")
+        ));
+    }
     Some(Mapped {
         data: map.write(),
         likeness: map.likeness,
         itself: automap_make::mean(&report.itself),
         untouched: automap_make::mean(&report.untouched),
-        knobs: map.knobs.len(),
+        knobs: map.all_knobs().len(),
         notes: vec![match report.heard {
             (0, _) => {
                 "No tiene perillas que se puedan mover desde aquí: la copia toca solo este sonido"

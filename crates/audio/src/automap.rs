@@ -115,6 +115,9 @@ pub struct Map {
     pub others: Vec<(u32, f32)>,
     /// What playing a recording a semitone off costs, as [`Mapped::choose`] counts; 0 says [`SHIFT`].
     pub shift: f32,
+    /// The sounds the plugin has beside this one, silent where it was found (an oscillator at no volume): each a map of
+    /// its own, from where that one plays alone. They are heard together.
+    pub layers: Vec<Self>,
 }
 
 /// [`Map::shift`] of a sound that is moved well.
@@ -231,6 +234,27 @@ pub fn likeness(bytes: &[u8]) -> Option<f32> {
 }
 
 impl Map {
+    /// The knobs of this sound and of its layers, each once.
+    pub fn all_knobs(&self) -> Vec<&Knob> {
+        let mut all: Vec<&Knob> = Vec::new();
+        for knob in std::iter::once(self)
+            .chain(&self.layers)
+            .flat_map(|m| &m.knobs)
+        {
+            if all.iter().all(|k| k.param != knob.param) {
+                all.push(knob);
+            }
+        }
+        all
+    }
+
+    /// The plugin's param at `place`, in the order of [`Self::anchor`].
+    pub fn param(&self, place: usize) -> Option<usize> {
+        let knob = self.knobs.get(place).map(|k| k.param);
+        let other = || self.others.get(place - self.knobs.len()).map(|o| o.0);
+        knob.or_else(other).map(|p| p as usize)
+    }
+
     /// Where the plugin's param `param` is among its knobs and the others.
     pub fn place(&self, param: usize) -> Option<usize> {
         let knobs = self.knobs.iter().map(|k| k.param);
@@ -305,6 +329,10 @@ impl Map {
             source(&mut o, [s.point.unwrap_or_default().into(), 0], s);
         }
         o.f32(self.shift);
+        o.u32(self.layers.len());
+        for layer in &self.layers {
+            o.bytes(&layer.write());
+        }
         o.0
     }
 
@@ -401,6 +429,14 @@ impl Map {
             map.sources.push(one);
         }
         map.shift = i.f32().unwrap_or_default();
+        for _ in 0..i.count(4).unwrap_or_default() {
+            let layer = Self::read(i.bytes()?)?;
+            // One deep.
+            if !layer.layers.is_empty() {
+                return None;
+            }
+            map.layers.push(layer);
+        }
         Some(map)
     }
 }
@@ -487,6 +523,8 @@ struct Setting {
 
 /// As many recordings are decoded before a map plays; more wait until a note needs them.
 const READY: usize = 160;
+/// The same of each layer.
+const LAYER_READY: usize = 40;
 
 pub struct Mapped {
     rate: f64,
@@ -504,6 +542,7 @@ pub struct Mapped {
     work: [Vec<f64>; 2],
     bend: f32,
     slide: [f32; 3],
+    layers: Vec<Self>,
 }
 
 /// How many semitones knobs at `values` move the sound from the anchor's pitch.
@@ -549,9 +588,16 @@ impl Source {
 impl Mapped {
     /// `map` at `sample_rate`; param `1 + i` is the plugin's knob `i`.
     pub fn new(sample_rate: f32, map: Map) -> Self {
+        Self::ready(sample_rate, map, READY)
+    }
+
+    fn ready(sample_rate: f32, mut map: Map, ready: usize) -> Self {
+        let layers = (std::mem::take(&mut map.layers).into_iter())
+            .map(|layer| Self::ready(sample_rate, layer, LAYER_READY))
+            .collect();
         let rate = f64::from(sample_rate);
         let sounds = (map.sources.iter().enumerate())
-            .map(|(i, s)| if i < READY { s.decoded() } else { None })
+            .map(|(i, s)| if i < ready { s.decoded() } else { None })
             .collect();
         let anchor = map.anchor();
         let mut settings = vec![Setting::new(&map, anchor.clone(), 0.0)];
@@ -605,9 +651,10 @@ impl Mapped {
                 out: 0,
             })
             .collect();
-        Self {
+        let mut new = Self {
+            layers,
             rate,
-            values: anchor,
+            values: anchor.clone(),
             map,
             sounds,
             stands,
@@ -618,7 +665,22 @@ impl Mapped {
             work: [vec![0.0; WINDOW], vec![0.0; WINDOW]],
             bend: 0.0,
             slide: [0.0; 3],
-        }
+        };
+        // A layer stands where this sound was found, not where it was measured.
+        new.stand(&anchor);
+        new
+    }
+
+    /// Whether nothing would be heard as the knobs stand.
+    fn silent(&self, key: u8) -> bool {
+        let blend = between_keys(f32::from(key));
+        let now = Setting::new(&self.map, self.values.clone(), 0.0);
+        let loud = |band: usize| self.loud(blend, band);
+        let loudest = (0..BANDS).map(loud).fold(f32::MIN, f32::max);
+        (0..BANDS).all(|band| {
+            let held = now.held[0][band] + (now.held[1][band] - now.held[0][band]) * blend;
+            loud(band) + held < loudest - 55.0
+        })
     }
 
     /// The recording that needs the least made of it to play `key` as the knobs stand.
@@ -692,6 +754,14 @@ impl Mapped {
     pub(crate) fn stand(&mut self, values: &[f32]) {
         for (now, &value) in self.values.iter_mut().zip(values) {
             *now = value;
+        }
+        for layer in &mut self.layers {
+            for (place, &value) in values.iter().enumerate() {
+                let own = self.map.param(place).and_then(|p| layer.map.place(p));
+                if let Some(own) = own {
+                    layer.values[own] = value;
+                }
+            }
         }
     }
 
@@ -955,11 +1025,22 @@ impl Instrument for Mapped {
         if let Some(i) = self.map.place(index.wrapping_sub(1)) {
             self.values[i] = value;
         }
+        for layer in &mut self.layers {
+            layer.set_parameter(index, value);
+        }
     }
 
     fn note_on(&mut self, key: u8, velocity: f32, pan: f32) {
         self.note_off(key);
-        let Some(sound) = self.choose(key) else {
+        let sound = self.choose(key);
+        // A recording of a preset has all of it.
+        let whole = sound.is_some_and(|s| self.settings[self.stands[s]].own > 0.0);
+        for layer in &mut self.layers {
+            if !whole && !layer.silent(key) {
+                layer.note_on(key, velocity, pan);
+            }
+        }
+        let Some(sound) = sound else {
             return;
         };
         let slot = (self.voices.iter().position(|v| !v.on))
@@ -986,19 +1067,27 @@ impl Instrument for Mapped {
                 v.released = Some(v.at);
             }
         }
+        for layer in &mut self.layers {
+            layer.note_off(key);
+        }
     }
 
     fn all_notes_off(&mut self) {
         for v in &mut self.voices {
             v.released.get_or_insert(v.at);
         }
+        self.layers.iter_mut().for_each(Self::all_notes_off);
     }
 
     fn reset(&mut self) {
         self.voices.iter_mut().for_each(|v| v.on = false);
+        self.layers.iter_mut().for_each(Self::reset);
     }
 
-    fn process(&mut self, left: &mut [f32], right: &mut [f32], _context: ProcessContext) {
+    fn process(&mut self, left: &mut [f32], right: &mut [f32], context: ProcessContext) {
+        for layer in &mut self.layers {
+            layer.process(left, right, context);
+        }
         for i in 0..VOICES {
             let mut done = 0;
             while done < left.len() && self.voices[i].on {
@@ -1032,9 +1121,15 @@ impl Instrument for Mapped {
         if index == PITCH_BEND {
             self.bend = 4.0 * value - 2.0;
         }
+        for layer in &mut self.layers {
+            layer.set_controller(index, value);
+        }
     }
 
     fn set_slide(&mut self, pitch: f32, pan: f32, velocity: f32) {
         self.slide = [pitch, pan * 2.0, velocity * 127.0 / f32::from(VELOCITY)];
+        for layer in &mut self.layers {
+            layer.set_slide(pitch, pan, velocity);
+        }
     }
 }

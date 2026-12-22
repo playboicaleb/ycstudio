@@ -162,10 +162,10 @@ pub fn knobs(module: &ModuleInstance) -> Option<Rc<Vec<Knob>>> {
             return Some(knobs.clone());
         }
         let mut knobs: Vec<Knob> = match module.type_id {
-            PLUGIN_INSTRUMENT => (automap::Map::read(data)?.knobs.into_iter())
+            PLUGIN_INSTRUMENT => (automap::Map::read(data)?.all_knobs().into_iter())
                 .map(|k| Knob {
                     param: 1 + k.param as usize,
-                    texts: k.texts,
+                    texts: k.texts.clone(),
                 })
                 .collect(),
             _ if data.starts_with(eqmap::MAGIC) => (eqmap::Map::head(data)?.0.knobs.into_iter())
