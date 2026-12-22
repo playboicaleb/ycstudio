@@ -416,6 +416,24 @@ fn preset_name(plugin: &str, vendor: &str, settings: &[(&str, String)]) -> Strin
     name
 }
 
+fn search(before: &[u8], after: &[u8], done: &AtomicU32) -> Option<Fit> {
+    let read = |wav| decode_with_limit(wav, usize::MAX).ok();
+    let (before, after) = (read(before)?, read(after)?);
+    let sides = |x: &honeydew_audio::sample::SampleData| {
+        [
+            x.left.clone(),
+            x.right.clone().unwrap_or_else(|| x.left.clone()),
+        ]
+    };
+    let (dry, wet) = (sides(&before), sides(&after));
+    fit(
+        [&dry[0], &dry[1]],
+        [&wet[0], &wet[1]],
+        before.sample_rate,
+        &mut |p| done.store((1000.0 * p) as u32, Ordering::Relaxed),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::preset_name;
@@ -433,22 +451,4 @@ mod tests {
         );
         assert_eq!(preset_name("Tuner", "", &[]), "Copia de mi Tuner");
     }
-}
-
-fn search(before: &[u8], after: &[u8], done: &AtomicU32) -> Option<Fit> {
-    let read = |wav| decode_with_limit(wav, usize::MAX).ok();
-    let (before, after) = (read(before)?, read(after)?);
-    let sides = |x: &honeydew_audio::sample::SampleData| {
-        [
-            x.left.clone(),
-            x.right.clone().unwrap_or_else(|| x.left.clone()),
-        ]
-    };
-    let (dry, wet) = (sides(&before), sides(&after));
-    fit(
-        [&dry[0], &dry[1]],
-        [&wet[0], &wet[1]],
-        before.sample_rate,
-        &mut |p| done.store((1000.0 * p) as u32, Ordering::Relaxed),
-    )
 }
