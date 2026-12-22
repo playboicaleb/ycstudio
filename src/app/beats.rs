@@ -382,7 +382,13 @@ pub(super) fn export(
             channels.push(json!({ "name": ch.name, "notes": notes }));
         }
     }
-    let state = json!({ "bpm": song.tempo_bpm, "bar": bar, "channels": channels });
+    // Whether drums play from there on, which a beat put there would add to or replace.
+    let drums = (song.channels.iter())
+        .flat_map(|c| &c.lanes)
+        .filter(|l| l.kind == LaneKind::Drums)
+        .flat_map(|l| &l.clips)
+        .any(|c| !c.events.is_empty() && end_tick(c) > f64::from(from));
+    let state = json!({ "bpm": song.tempo_bpm, "bar": bar, "drums": drums, "channels": channels });
     (state, samples)
 }
 

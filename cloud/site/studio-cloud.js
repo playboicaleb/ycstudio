@@ -258,6 +258,10 @@
     },
     library,
     fetchSound,
+    // The channel rack's `Beats` button: what the song plays there, and its samples (src/app/beats.rs).
+    beats({ state, files }) {
+      ycBeats.studio({ state, files: [...files].map((f) => ({ path: f.path, bytes: f.bytes.slice() })), drop: dropFile });
+    },
     // A mapped plugin's preset saved on its card, and one deleted there.
     async keepPlugin({ source, name, percent, file, bytes }) {
       try {
@@ -417,6 +421,16 @@
           const data = await ycLib.getBlob(beat);
           await editorReady();
           dropFile(new File([data], beatName.replace(/[\/\\]/g, "_"), { type: "application/octet-stream" }));
+          setStatus("Beat listo ✓");
+          return;
+        }
+        // A beat the library's Beats sent here.
+        const sent = readOnly ? null : await ycBeats.handed(songId);
+        if (sent) {
+          setStatus("Bajando el beat…");
+          await editorReady();
+          dropFile(sent.file);
+          sent.done();
           setStatus("Beat listo ✓");
           return;
         }

@@ -23,22 +23,27 @@ imports=$(cd "$site" && find snippets -name '*.js' | sort | while read -r f; do
 done)
 map="<script type=\"importmap\">{\"imports\":{${imports%,}}}</script>"
 # The editor: the cloud hook inline, right after the charset, (deploy/_headers caches every .js for good) before the build's own scripts.
-awk -v lib=cloud/site/yc-lib.js -v hook=cloud/site/studio-cloud.js -v map="$map" '
+awk -v lib=cloud/site/yc-lib.js -v beats=cloud/site/beats.js -v hook=cloud/site/studio-cloud.js -v map="$map" '
     { sub(/<title>Honeydew<\/title>/, "<title>YC Studio</title>") }
     /<meta charset/ && !done {
         print; print "    " map; print "    <script>"
         while ((getline line < lib) > 0) print line
+        while ((getline line < beats) > 0) print line
         while ((getline line < hook) > 0) print line
         print "    </script>"; done = 1; next
     }
     { print }' "$dist/index.html" >"$site/studio.html"
 grep -q 'ycstudioCloud' "$site/studio.html"
 gzip -9 -k -n -f "$site/studio.html"
-# The library page, with the shared code inline where it says <!-- yc-lib -->.
-awk -v lib=cloud/site/yc-lib.js '
+# The library page, with the shared code inline where it says <!-- yc-lib --> and <!-- yc-beats -->.
+awk -v lib=cloud/site/yc-lib.js -v beats=cloud/site/beats.js '
+    /<!-- yc-beats -->/ { print "<script>"; while ((getline line < beats) > 0) print line; print "</script>"; next }
     /<!-- yc-lib -->/ { print "<script>"; while ((getline line < lib) > 0) print line; print "</script>"; next }
     { print }' cloud/site/index.html >"$site/index.html"
 grep -q 'const ycLib' "$site/index.html"
+grep -q 'ycBeats = ' "$site/index.html"
+rm -rf "$site/drums"
+cp -r cloud/site/drums "$site/drums"
 cp cloud/site/privacidad.html cloud/site/terminos.html "$site/"
 cp -r cloud/functions "$site/functions"
 touch "$site/.nojekyll"
