@@ -169,7 +169,7 @@ impl Player {
         let (mut left, mut right) = ([0.0f32; BLOCK], [0.0f32; BLOCK]);
         let click;
         let voice = match (&self.voice, ask.feed) {
-            (Some(_), Feed::Click(level)) => {
+            (Some(_), Feed::Click(level) | Feed::Left(level)) => {
                 // Until its knobs, which slide there, have arrived.
                 blocks(&mut *p, false, ask.hold / BLOCK, false);
                 let mut one = vec![0.0; ask.length.max(BLOCK)];
@@ -188,7 +188,9 @@ impl Player {
                 Some(voice) => {
                     let n = (length - at).min(BLOCK);
                     left[..n].copy_from_slice(&voice[at..at + n]);
-                    right[..n].copy_from_slice(&voice[at..at + n]);
+                    if !matches!(ask.feed, Feed::Left(_)) {
+                        right[..n].copy_from_slice(&voice[at..at + n]);
+                    }
                     p.process_fx(RATE, &mut left, &mut right);
                 }
                 None => {

@@ -415,6 +415,8 @@ pub enum Feed {
     Voice,
     /// One sample this loud, in a second or so of nothing.
     Click(f32),
+    /// The same on the left alone.
+    Left(f32),
 }
 
 /// How alike the check settings were; and why there is no map.
@@ -521,6 +523,9 @@ struct Bench<'a, 'b> {
     curves: Vec<i16>,
     /// Where the knobs that jump stand at each step; empty for one that turns freely.
     steps: Vec<Vec<f32>>,
+    melody: Vec<f32>,
+    /// What comes in on the left comes out on both sides, untouched.
+    mono: bool,
     /// The curve without the band being measured, where it can be switched off: what its own are told apart from.
     without: Curve,
 }
@@ -611,6 +616,10 @@ impl Bench<'_, '_> {
             let state: Moved = switch.into_iter().collect();
             let mut alone = vec![state.clone()];
             for &knob in knobs.iter().filter(|&&k| switch.is_none_or(|s| s.0 != k)) {
+                // A switch by itself may be a mute, after which nothing else says a thing: each has its own go.
+                if switch.is_none() && self.steps[knob].len() == 2 {
+                    continue;
+                }
                 let turns = self.turns(knob);
                 alone.extend(turns.into_iter().map(|v| Self::with(&state, knob, v)));
             }
@@ -620,7 +629,8 @@ impl Bench<'_, '_> {
                 let end = moved
                     .iter()
                     .any(|&(k, v)| self.steps[k].is_empty() && (v == 0.0 || v == 1.0));
-                let off = off * if end { 0.2 } else { 1.0 };
+                let only = switch.is_some() && moved.len() == 1;
+                let off = off * if end || only { 0.2 } else { 1.0 };
                 if off > best.0 {
                     best = (off, moved);
                 }
@@ -806,30 +816,93 @@ impl Bench<'_, '_> {
         Some(slides.collect())
     }
 
-    /// The knobs of `a` that also change what `b`, another band, does: a solo.
-    fn across(&mut self, a: &[usize], b: &[usize]) -> Option<Vec<usize>> {
-        let Some(awake) = self.wake(b)? else {
-            return Some(Vec::new());
+    /// How alike a voice comes out of the plugin with `moved` and of the curve it has then, as a click says: less where
+    /// it does more than equalize (a compressor, one side alone). `None` where it leaves too little to say.
+    fn equalizes(&mut self, moved: &Moved) -> Result<Option<f32>, Fail> {
+        let click = (self.play)(moved, Feed::Click(0.5))?;
+        let left = (self.play)(moved, Feed::Left(0.5))?;
+        let voice = (self.play)(moved, Feed::Voice)?;
+        let energy = |x: &[f32]| x.iter().map(|x| x * x).sum::<f32>();
+        if energy(&voice[0]) + energy(&voice[1]) < 2e-3 * energy(&self.melody) {
+            return Ok(None);
+        }
+        // Each side the same, and nothing of one in the other.
+        let sides = [0, 1].map(|i| respond(&[click[i].clone(), click[i].clone()], 0.5));
+        if apart(&sides[0], &sides[1]) > 1.0
+            || (!self.mono && energy(&left[1]) > 1e-3 * energy(&left[0]))
+        {
+            return Ok(Some(0.0));
+        }
+        let map = Map {
+            base: respond(&click, 0.5),
+            ..Map::default()
         };
-        let base = self.base.clone();
+        let mut ours = [self.melody.clone(), self.melody.clone()];
+        let [l, r] = &mut ours;
+        Equalized::new(map, &[], RATE as f32).process(l, r, CONTEXT);
+        let alike = likeness([&ours[0], &ours[1]], [&voice[0], &voice[1]], RATE);
+        Ok(Some(alike))
+    }
+
+    /// The knobs of `knobs` that do something else than equalize from `awake`, or change what `other`, another band's
+    /// state, does (a solo).
+    fn foreign(
+        &mut self,
+        knobs: &[usize],
+        awake: &Moved,
+        other: Option<&Moved>,
+    ) -> Option<Vec<usize>> {
+        // One that ends the plugin is not to be touched either.
+        let score = |own: &mut Self, moved: &Moved| match own.equalizes(moved) {
+            Ok(score) => Some(score),
+            Err(Fail::Skip) => Some(Some(0.0)),
+            Err(Fail::Stop) => None,
+        };
+        let least = score(self, awake)?.map_or(0.92, |s| (s - 0.06).min(0.92));
+        let curve = |own: &mut Self, moved: &Moved| match own.hear(moved) {
+            Ok(curve) => Some(curve),
+            Err(Fail::Skip) => Some(own.base.clone()),
+            Err(Fail::Stop) => None,
+        };
+        let from = curve(self, awake)?;
+        let both: Option<Moved> = other.map(|o| awake.iter().chain(o).copied().collect());
+        let with_both = match &both {
+            Some(both) => Some(curve(self, both)?),
+            None => None,
+        };
         let mut out = Vec::new();
-        for &knob in a {
-            if self.steps[knob].len() != 2 {
-                continue;
+        for &knob in knobs {
+            let mut values = self.turns(knob);
+            if values.len() > 4 {
+                let last = values.len() - 1;
+                values = [0, last, last / 3, 2 * last / 3]
+                    .map(|i| values[i])
+                    .to_vec();
             }
-            let flip = (knob, 1.0 - self.stands[knob].round());
-            let [other, own, both] = [awake.clone(), vec![flip], Self::with(&awake, knob, flip.1)]
-                .map(|moved| self.hear(&moved));
-            if [&other, &own, &both]
-                .iter()
-                .any(|c| matches!(c, Err(Fail::Stop)))
-            {
-                return None;
-            }
-            if let (Ok(other), Ok(own), Ok(both)) = (other, own, both) {
-                let sum = (0..POINTS).map(|p| other[p] + own[p] - base[p]).collect();
-                if apart(&both, &sum) > 2.0 * HEARD {
+            for value in values {
+                let moved = Self::with(awake, knob, value);
+                let now = curve(self, &moved)?;
+                let mut other_too = false;
+                // Only a switch, or a list, is one of those.
+                if let (Some(both), Some(was)) = (&both, &with_both)
+                    && !self.steps[knob].is_empty()
+                {
+                    let then = curve(self, &Self::with(both, knob, value))?;
+                    // What it changes with the other band is what it changes without, where anything is left to hear.
+                    let kept = |p: &usize| [&now, &then, was, &from].iter().all(|c| c[*p] > -50.0);
+                    let (mut lost, mut count) = ([0.0, 0.0], 0);
+                    for p in (0..POINTS).filter(kept) {
+                        lost[0] += ((then[p] - was[p]) - (now[p] - from[p])).abs();
+                        lost[1] += (was[p] - from[p]).abs();
+                        count += 1;
+                    }
+                    // Most of what the other does is gone, not a rest of how the two were measured.
+                    let [lost, all] = lost.map(|x| x / count.max(1) as f32);
+                    other_too = count > POINTS / 8 && lost > HEARD && lost > 0.6 * all;
+                }
+                if other_too || score(self, &moved)?.is_some_and(|s| s < least) {
                     out.push(knob);
+                    break;
                 }
             }
         }
@@ -1006,6 +1079,9 @@ pub fn make(
             "Cambia el sonido según lo fuerte que entra (compresor, distorsión o parecido)".into(),
         );
     }
+    let left = play(&[], Feed::Left(level)).map_err(gone)?;
+    let one = |s: &Vec<f32>| s.iter().map(|x| x * x).sum::<f32>();
+    let mono = one(&left[1]) > 1e-3 * one(&left[0]);
     let mut bench = Bench {
         play,
         listed,
@@ -1013,6 +1089,8 @@ pub fn make(
         base: base.clone(),
         curves: Vec::new(),
         without: base.clone(),
+        melody: crate::autotune_map::melody(),
+        mono,
         steps: (listed.iter())
             .map(|k| match k.steps {
                 0 => Vec::new(),
@@ -1039,17 +1117,62 @@ pub fn make(
     let count = bands.len();
     let of = |band: &Vec<(String, usize)>| band.iter().map(|k| k.1).collect::<Vec<_>>();
     let mut solos = std::collections::BTreeSet::new();
-    if let [a, b, ..] = &bands.values().take(2).map(of).collect::<Vec<_>>()[..] {
-        let across = bench.across(a, b).ok_or_else(String::new)?;
-        solos.extend(
-            across
-                .iter()
-                .filter_map(|&k| Some(numbered(&listed[k].name)?.0)),
-        );
+    // What does more than equalize is told by the first bands, and is the same knob in all.
+    progress("apartando lo que no es ecualizar", 0.02);
+    let firsts: Vec<Vec<usize>> = bands.values().take(2).map(of).collect();
+    let mut awake = Vec::new();
+    if let Some(first) = firsts.first() {
+        let mut first = first.clone();
+        // One that wakes the band by doing something else is one of them: it is woken again, without it.
+        for _ in 0..6 {
+            awake = (bench.wake(&first))
+                .ok_or_else(String::new)?
+                .unwrap_or_default();
+            let alike = match bench.equalizes(&awake) {
+                Ok(alike) => alike.unwrap_or(1.0),
+                Err(Fail::Skip) => 0.0,
+                Err(Fail::Stop) => return Err(String::new()),
+            };
+            let foreign: Vec<usize> = match awake.last().filter(|_| alike < 0.85) {
+                Some(&(last, _)) => vec![last],
+                None => {
+                    let other = match firsts.get(1) {
+                        Some(other) => {
+                            let other: Vec<usize> = (other.iter().copied())
+                                .filter(|&k| {
+                                    numbered(&listed[k].name).is_none_or(|n| !solos.contains(&n.0))
+                                })
+                                .collect();
+                            bench.wake(&other).ok_or_else(String::new)?
+                        }
+                        None => None,
+                    };
+                    let foreign = bench.foreign(&first, &awake, other.as_ref());
+                    let foreign = foreign.ok_or_else(String::new)?;
+                    // What was heard with it on is nothing to judge the others by.
+                    let own: Vec<usize> = (awake.iter().map(|m| m.0))
+                        .filter(|k| listed[*k].steps == 1 && foreign.contains(k))
+                        .collect();
+                    match own.is_empty() {
+                        true => foreign,
+                        false => own,
+                    }
+                }
+            };
+            let again = foreign.iter().any(|k| awake.iter().any(|m| m.0 == *k));
+            first.retain(|k| !foreign.contains(k));
+            solos.extend((foreign.iter()).filter_map(|&k| Some(numbered(&listed[k].name)?.0)));
+            if !again {
+                break;
+            }
+        }
         for band in bands.values_mut() {
             band.retain(|k| !solos.contains(&k.0));
         }
     }
+    alone.truncate(64);
+    let strange = (bench.foreign(&alone, &awake, None)).ok_or_else(String::new)?;
+    alone.retain(|k| !strange.contains(k));
     // By the names in it: a band with the same knobs as one before is tried as that one.
     let mut known: Vec<(Vec<String>, usize)> = Vec::new();
     for (at, (number, mut knobs)) in bands.into_iter().enumerate() {
@@ -1090,7 +1213,6 @@ pub fn make(
         return Err("No encontré cómo se encienden sus bandas".into());
     }
     progress("midiendo las demás perillas", 0.8);
-    alone.truncate(64);
     for knobs in bench.groups(&alone).ok_or_else(String::new)? {
         let band = bench.band(knobs).ok_or_else(String::new)?;
         if !band.tables.is_empty() {
@@ -1101,8 +1223,20 @@ pub fn make(
     if map.bands.is_empty() {
         return Err("Ninguna de sus perillas cambia el tono del sonido".into());
     }
-    map.knobs = (map.bands.iter().flat_map(|b| &b.knobs))
-        .map(|&i| Knob {
+    let measured = |band: &Band| -> Vec<usize> {
+        let laws = band.like.map_or(band, |b| &map.bands[b]);
+        let axes = laws.tables.iter().flat_map(|t| &t.axes).map(|a| a.knob);
+        let mut all: Vec<usize> = (axes.chain(laws.shapes))
+            .chain(band.switches.iter().map(|s| s.0))
+            .collect();
+        all.sort_unstable();
+        all.dedup();
+        all
+    };
+    let measured: Vec<Vec<usize>> = map.bands.iter().map(measured).collect();
+    map.knobs = (map.bands.iter().zip(&measured))
+        .flat_map(|(band, at)| at.iter().map(|&i| band.knobs[i]))
+        .map(|i| Knob {
             param: i,
             name: listed[i].name.clone(),
             texts: listed[i].texts.clone(),
@@ -1117,34 +1251,64 @@ pub fn make(
     };
     let still = voice(&mut bench, &[])?.ok_or_else(String::new)?;
     let mapped: Vec<usize> = map.knobs.iter().map(|k| k.param).collect();
-    let mut others = Vec::new();
+    let kind = |i: usize| numbered(&listed[i].name).map_or_else(|| listed[i].name.clone(), |n| n.0);
+    let mut others: Vec<usize> = strange.clone();
     for (i, knob) in listed.iter().enumerate() {
-        if knob.skip || mapped.contains(&i) {
+        if knob.skip || mapped.contains(&i) || others.contains(&i) || solos.contains(&kind(i)) {
             continue;
         }
-        for value in [0.0, 1.0] {
-            if let Some(turned) = voice(&mut bench, &[(i, value)])?
-                && likeness([&turned[0], &turned[1]], [&still[0], &still[1]], RATE) < 0.97
-            {
-                others.push(knob.name.clone());
-                break;
+        // Where its band is heard, too: a knob of the first ones says it for the rest.
+        let from = match firsts.first().is_some_and(|f| f.contains(&i)) {
+            true => vec![Moved::new(), awake.clone()],
+            false => vec![Moved::new()],
+        };
+        'found: for from in from {
+            let still = match from.is_empty() {
+                true => still.clone(),
+                false => voice(&mut bench, &from)?.unwrap_or_else(|| still.clone()),
+            };
+            for value in [0.0, 1.0] {
+                if let Some(turned) = voice(&mut bench, &Bench::with(&from, i, value))?
+                    && likeness([&turned[0], &turned[1]], [&still[0], &still[1]], RATE) < 0.97
+                {
+                    others.push(i);
+                    break 'found;
+                }
             }
         }
     }
-    // By name: sixteen bands with one such knob each have one.
-    let kinds = |names: &mut dyn Iterator<Item = &String>| {
-        let of = |n: &String| numbered(n).map_or_else(|| n.clone(), |n| n.0);
-        names.map(of).collect::<std::collections::BTreeSet<_>>()
+    // One that shapes the sound is an equalizer whatever else it does, which is said; a volume alone is not.
+    let shapes = map.curves.chunks(POINTS).any(|c| {
+        let (low, high) = (c.iter()).fold((i16::MAX, i16::MIN), |m, &x| (m.0.min(x), m.1.max(x)));
+        f32::from(high.saturating_sub(low)) * STEP > 3.0
+    });
+    let kinds = |of: &[usize]| {
+        of.iter()
+            .map(|&i| kind(i))
+            .collect::<std::collections::BTreeSet<_>>()
     };
-    let (own, other) = (
-        kinds(&mut map.knobs.iter().map(|k| &k.name)),
-        kinds(&mut others.iter()),
-    );
-    if (other.len() - other.intersection(&solos).count()) * 2 > own.len() {
-        others.truncate(3);
-        return Err(format!("Hace más que ecualizar ({})", others.join(", ")));
+    if !shapes && kinds(&others).len() * 2 > kinds(&mapped).len() {
+        let names: Vec<&str> = others
+            .iter()
+            .take(3)
+            .map(|&i| listed[i].name.as_str())
+            .collect();
+        return Err(format!("Hace más que ecualizar ({})", names.join(", ")));
     }
-    map.missing = others;
+    // By what they are called without their band's number, each once.
+    let mut missing: Vec<String> = solos.into_iter().collect();
+    missing.extend(kinds(&others));
+    for name in &mut missing {
+        *name = name
+            .replace('#', "")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        *name = name.trim_matches(|c: char| !c.is_alphanumeric()).to_owned();
+    }
+    missing.sort();
+    missing.dedup();
+    map.missing = missing;
 
     // A voice through both, with knobs where they were not measured.
     let mut report = Report::default();
@@ -1158,8 +1322,10 @@ pub fn make(
         let mut values = map.stands.clone();
         let mut moved = Moved::new();
         for _ in 0..1 + check % 4 {
-            let band = &map.bands[(random() * map.bands.len() as f64) as usize];
-            for (at, &knob) in band.knobs.iter().enumerate() {
+            let which = (random() * map.bands.len() as f64) as usize;
+            let band = &map.bands[which];
+            for &at in &measured[which] {
+                let knob = band.knobs[at];
                 let switch = band.switches.iter().find(|s| s.0 == at);
                 let value = match switch {
                     Some(&(_, up)) => f32::from(u8::from(up)),
@@ -1270,72 +1436,133 @@ mod tests {
         }
     }
 
-    /// Two bells, each with its switch, off, and its gain at 0 dB; and a drive, where it has one.
-    fn play(moved: &[(usize, f32)], feed: Feed, drive: bool) -> Audio {
-        let mut values = [0.0, 0.4, 0.5, 0.5, 0.0, 0.7, 0.5, 0.5, 0.0];
+    /// What is wrong with it, beside its bands.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Also {
+        Nothing,
+        Drive,
+        /// Each band has a solo, a compressor and a side of its own; and there is a drive, off.
+        Everything,
+    }
+
+    const OWN: usize = 8;
+
+    /// Two bells, each used and enabled or not, with its gain at 0 dB.
+    fn play(moved: &[(usize, f32)], feed: Feed, also: Also) -> Audio {
+        let mut values: Vec<f32> = listed(also).iter().map(|k| k.value).collect();
         for &(i, v) in moved {
             values[i] = v;
         }
-        let mut x = match feed {
-            Feed::Voice => crate::autotune_map::melody(),
-            Feed::Click(level) => {
-                let mut x = vec![0.0; 16_384];
-                x[0] = level;
-                x
-            }
+        let click = |level| {
+            let mut x = vec![0.0; 16_384];
+            x[0] = level;
+            x
         };
-        for band in values[..8].chunks(4).filter(|b| b[0] >= 0.5) {
+        let mut sides = match feed {
+            Feed::Voice => [crate::autotune_map::melody(), crate::autotune_map::melody()],
+            Feed::Click(level) => [click(level), click(level)],
+            Feed::Left(level) => [click(level), click(0.0)],
+        };
+        let bands: Vec<&[f32]> = values[..2 * OWN].chunks(OWN).collect();
+        let on = |b: &&[f32]| b[0] >= 0.5 && b[1] >= 0.5;
+        let solo = bands.iter().any(|b| on(b) && b[5] >= 0.5);
+        for band in bands
+            .iter()
+            .copied()
+            .filter(on)
+            .filter(|b| !solo || b[5] >= 0.5)
+        {
             let v = |i: usize| f64::from(band[i]);
-            bell(
-                &mut x,
-                40.0 * 300f64.powf(v(1)),
-                36.0 * v(2) - 18.0,
-                0.4 * 10f64.powf(v(3)),
-            );
+            let level = sides[0].iter().map(|x| x * x).sum::<f32>() / sides[0].len() as f32;
+            // Its gain follows the level, and only on the left where it is told so.
+            let squeeze = 200.0 * v(6) * f64::from(level.sqrt().min(0.1));
+            let db = 36.0 * v(3) - 18.0 - squeeze;
+            let only = if v(7) > 0.5 { 1 } else { 2 };
+            for x in &mut sides[..only] {
+                bell(x, 40.0 * 300f64.powf(v(2)), db, 0.4 * 10f64.powf(v(4)));
+            }
         }
-        if drive {
-            x.iter_mut().for_each(|x| *x = (3.0 * *x).tanh());
+        let drive = if also == Also::Drive {
+            3.0
+        } else {
+            4.0 * values[2 * OWN]
+        };
+        if drive > 0.0 {
+            (sides.iter_mut().flatten()).for_each(|x| *x = (drive * *x).tanh() / drive);
         }
-        [x.clone(), x]
+        sides
     }
 
-    fn listed() -> Vec<Listed> {
+    fn listed(also: Also) -> Vec<Listed> {
         let band = |n: usize, hz: f32| {
             [
-                ("On", 0.0, 1),
+                ("Used", 0.0, 1),
+                ("Enabled", 1.0, 1),
                 ("Freq", hz, 0),
                 ("Gain", 0.5, 0),
                 ("Q", 0.5, 0),
+                ("Solo", 0.0, 1),
+                ("Dynamics", 0.0, 0),
+                ("Left", 0.0, 1),
             ]
-            .map(|(name, value, steps)| knob(&format!("{name} {n}"), value, steps))
+            .map(|(name, value, steps)| {
+                let mut knob = knob(&format!("Band {n} {name}"), value, steps);
+                knob.skip =
+                    also != Also::Everything && ["Solo", "Dynamics", "Left"].contains(&name);
+                knob
+            })
         };
-        [band(1, 0.4), band(2, 0.7)].concat()
+        let mut all = [band(1, 0.4), band(2, 0.7)].concat();
+        all.push(Listed {
+            skip: also != Also::Everything,
+            ..knob("Character", 0.0, 0)
+        });
+        all
     }
 
-    /// Bands that are switched off, at 0 dB, are found, each knob is mapped, and the second is known for the first.
-    #[test]
-    fn an_equalizer_is_mapped_with_its_bands_off() {
-        let mut through = |moved: &[(usize, f32)], feed| Ok(play(moved, feed, false));
-        let (map, report) = make("Eq", &listed(), &mut through, &mut |_, _| {}).unwrap();
+    /// Bands that are not used, at 0 dB, are found, each knob is mapped, and the second is known for the first.
+    fn mapped(also: Also) {
+        let mut through = |moved: &[(usize, f32)], feed| Ok(play(moved, feed, also));
+        let (map, report) = make("Eq", &listed(also), &mut through, &mut |_, _| {}).unwrap();
         assert_eq!(map.bands.len(), 2);
-        assert_eq!(map.knobs.len(), 8);
-        assert_eq!(map.bands[0].switches.len(), 1);
+        let names: Vec<&str> = map.knobs.iter().map(|k| k.name.as_str()).collect();
+        assert_eq!(names.len(), 10, "{names:?}");
+        assert_eq!(map.bands[0].switches.len(), 2);
         assert_eq!(map.bands[1].like, Some(0));
         assert!(map.likeness > 0.95, "{} {report:?}", map.likeness);
+        match also {
+            Also::Everything => {
+                let missing = ["Band Dynamics", "Band Left", "Band Solo", "Character"];
+                assert_eq!(map.missing, missing);
+            }
+            _ => assert!(map.missing.is_empty(), "{:?}", map.missing),
+        }
 
         let read = Map::read(&map.write().unwrap()).unwrap();
         assert_eq!(read, map);
         assert!(Map::read(&map.write().unwrap()[..40]).is_none());
-        // Off, a band's knobs do nothing.
-        let mut values = map.stands.clone();
-        values[2] = 1.0;
-        assert_eq!(map.curve(&values), map.base);
+        // Not used, or not enabled, a band's knobs do nothing.
+        for (used, enabled) in [(0.0, 1.0), (1.0, 0.0), (0.0, 0.0)] {
+            let mut values = map.stands.clone();
+            (values[0], values[1], values[3]) = (used, enabled, 1.0);
+            assert!(apart(&map.curve(&values), &map.base) < 0.05);
+        }
+    }
+
+    #[test]
+    fn an_equalizer_is_mapped_with_its_bands_off() {
+        mapped(Also::Nothing);
+    }
+
+    #[test]
+    fn what_is_more_than_equalizing_is_left_out() {
+        mapped(Also::Everything);
     }
 
     #[test]
     fn a_distortion_is_no_equalizer() {
-        let mut through = |moved: &[(usize, f32)], feed| Ok(play(moved, feed, true));
-        let why = make("Drive", &listed(), &mut through, &mut |_, _| {}).unwrap_err();
+        let mut through = |moved: &[(usize, f32)], feed| Ok(play(moved, feed, Also::Drive));
+        let why = make("Drive", &listed(Also::Drive), &mut through, &mut |_, _| {}).unwrap_err();
         assert!(why.contains("fuerte"), "{why}");
     }
 
