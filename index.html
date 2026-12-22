@@ -69,6 +69,16 @@
   .ring span { width: 34px; height: 34px; border-radius: 50%; background: var(--bg); display: grid; place-items: center; font-size: 11px; font-weight: 700; }
   .pick { max-height: 46vh; overflow-y: auto; }
   .tabs { overflow-x: auto; scrollbar-width: none; }
+  .tab { white-space: nowrap; flex: none; }
+  @media (max-width: 430px) { .tabs { gap: 0; justify-content: space-between; } .tab { font-size: min(15px, 3.8vw); } }
+  .who { display: flex; align-items: center; gap: 12px; }
+  .bell { position: relative; background: none; border: 0; padding: 7px; color: var(--dim); line-height: 0; }
+  .bell.on { color: var(--text); }
+  #asked { position: absolute; top: 0; right: -3px; background: var(--accent); color: #fff; font-size: 11px; font-weight: 700; line-height: 17px; min-width: 17px; text-align: center; border-radius: 999px; padding: 0 4px; }
+  .answer { border: 0; border-radius: 999px; padding: 8px 13px; font-size: 14px; font-weight: 700; background: var(--line); flex: none; }
+  .answer.yes { background: var(--accent); color: #fff; }
+  li.row.asked { flex-wrap: wrap; } li.row.asked .sub { white-space: normal; }
+  .answers { display: flex; gap: 8px; width: 100%; padding-left: 68px; }
   .cover.kit { font-size: 26px; }
   .section { color: var(--dim); font-size: 12px; letter-spacing: .06em; text-transform: uppercase; padding: 14px 16px 4px; }
   .sheet { max-height: 88vh; overflow-y: auto; }
@@ -492,6 +502,2009 @@ const ycLib = (() => {
   return { instruments, noteInstrument, AUDIO, PROJECTS, ext, base, stem, sha256, readZip, writeZip, uploadBlobs, getBlob, each };
 })();
 </script>
+<script>
+// "Beats": pages of ready-made drums and melodies, by genre and tempo. The library shows them in its Beats tab
+// (`ycBeats.mount`) and the editor in a sheet over the song (`ycBeats.studio`), so both pages load this file inline
+// (tools/cloud-site.sh). Who may see or change a page is decided by the API (functions/api, "Beats"); this only offers
+// what it will accept.
+//
+// A beat is { name, genre, type, bpm, swing, bars, open, order, label } with either `rows`, drums of one sound each
+// ({ name, builtin, sound, level, tone, tip, steps }), or `notes` ([step, steps long, key, velocity]) and the `sound`
+// that plays them. A step is 0, or its strength 1 to 3 plus 3 for each hit of a roll past the first.
+globalThis.ycBeats = (() => {
+  // ---- The beats that come with the page ----
+  const GENRES = ["Trap", "Reggaetón", "Drill", "Jersey", "R&B", "Afrobeats", "Boom bap", "House"];
+  const DRUMS = ["Kick", "Snare", "Clap", "Closed Hat", "Open Hat", "Tom", "Perc", "Crash"];
+  const NAMES = { Kick: "808 Kick", "Closed Hat": "Hi-hat", "Open Hat": "Open hat" };
+  const COLORS = { Kick: "#ff4a5c", Snare: "#ff8a4c", Clap: "#ffcf4a", "Closed Hat": "#defb48", "Open Hat": "#9eec48", Tom: "#55e05a", Perc: "#3ddc84", Crash: "#3ee6c4" };
+  const NOTE_COLOR = "#3ee6c4";
+  const LEVEL = 0.8531; // the editor's default pad level
+  const ROOT = { id: "beats", name: "Beats", kind: "steps", genres: GENRES };
+  const VOLUME = [0, 0.45, 0.72, 1];
+
+  // Rows in the order of DRUMS, two bars each: x full, o medium, - soft, 2 3 4 a roll of that many, . nothing.
+  const STEP = { x: 3, o: 2, "-": 1, 2: 5, 3: 8, 4: 11 };
+  function drums(name, genre, type, bpm, swing, lines, label = "") {
+    const rows = DRUMS.map((builtin, i) => {
+      const line = (lines[i] || "").replace(/ /g, "");
+      return { name: NAMES[builtin] ?? builtin, builtin, sound: null, level: LEVEL, tone: 0, tip: null, steps: Array.from({ length: 32 }, (_, s) => STEP[line[s]] ?? 0) };
+    });
+    return { name, genre, type, bpm, swing, bars: 2, open: false, order: 0, label, rows };
+  }
+  const EIGHTHS = "x-o-x-o-x-o-x-o-";
+  const BASE = {
+    "base-trap": drums("Trap general", "Trap", "general", 140, 0, ["x..x....x.x..... x.....x...x..x..", "........x....... ........x.......", "........o....... ........o.......", "x.o.x.o.x.o.x.3. x.o.x.o.x.xx2.4.", "......x......... ..............x."]),
+    "base-taykeith": drums("Tay Keith", "Trap", "estilo", 120, 0, ["x..x..x...x...x. x..x..x...x..x..", "....x.......x... ....x.......x...", "....o.......o... ....o.......o.o.", "x.xxx.xxx.xxx.2x x.xxx.xxx.xx2x3.", "..............x. ................"]),
+    "base-pierre-1": { ...drums("Pi'erre Bourne", "Trap", "estilo", 130, 0.15, ["x.....x...x..... x..x..x...x...x.", "........x....... ........x.......", "", "x.x.x.x.x.x.x.x. x.x.x.x.x.x.xxx.", "..x.......x..... ..x.......x....."]), order: 1 },
+    "base-pierre-2": { ...drums("Pi'erre Bourne", "Trap", "estilo", 130, 0.15, ["x.....x...x..... x..x..x...x...x.", "........x....... ........x.......", "", "x.x.x.x.x.x.x.x. x.x.x.x.x.x.xxx.", "..x...x...x...x. ..x...x...x...x."]), order: 2 },
+    "base-pierre-3": { ...drums("Pi'erre Bourne", "Trap", "estilo", 130, 0.15, ["x..x..x...x..x.. x..x..x...x..xx.", "........x....... ........x.......", "", "x.x.x.x.x.x.x.x. x.x.x.x.x.x.xxx.", "..x.......x..... ..x.......x....."]), order: 3 },
+    "base-reggaeton": drums("Reggaetón general", "Reggaetón", "general", 95, 0, ["x...x...x...x... x...x...x...x...", "...x..x....x..x. ...x..x....x..x.", "", "x.o.x.o.x.o.x.o. x.o.x.o.x.o.x.o.", "", "", "................ ..............oo"]),
+    "base-drill": drums("Drill general", "Drill", "general", 142, 0, ["x......x..x..... x..x......x..x..", "........x....... ............x...", "........o....... ............o...", "x..x..x..x..x.x. x..x..x..x..x.3.", "..............x. ................", "", "...o......o..... ...o......o....."]),
+    "base-jersey": drums("Jersey general", "Jersey", "general", 138, 0, ["x...x...x..x..x. x...x...x..x..x.", "", "....x.......x... ....x.......x...", "..x...x...x...x. ..x...x...x...x.", "", "", "..........o..o.. ..........o..o.."]),
+    "base-rnb": drums("R&B general", "R&B", "general", 85, 0.3, ["x.....x...x..... x..x..x...x.....", "....x.......x... ....x.......x...", "............o... ............o...", "x-o-x-o-x-o-x-o- x-o-x-o-x-o-x-2-", "..............x. ................"]),
+    "base-afro": drums("Afrobeats general", "Afrobeats", "general", 104, 0.15, ["x.....x...x..... x.....x...x...x.", "...x..x......x.. ...x..x......x..", "", EIGHTHS + EIGHTHS, "", "", "x..x..x...x.x... x..x..x...x.x..."]),
+    "base-boombap": drums("Boom bap general", "Boom bap", "general", 90, 0.4, ["x......x..x..... x..x...x..x.....", "....x.......x... ....x.......x..-", "", "x.x.x.x.x.x.x.x. x.x.x.x.x.x.x.x.", "..............x. ................"]),
+    "base-house": drums("House general", "House", "general", 124, 0, ["x...x...x...x... x...x...x...x...", "", "....x.......x... ....x.......x...", "x.-.x.-.x.-.x.-. x.-.x.-.x.-.x.-.", "..x...x...x...x. ..x...x...x...x."]),
+  };
+
+  // ---- Little helpers ----
+  const enc = encodeURIComponent;
+  const clone = (v) => JSON.parse(JSON.stringify(v));
+  const el = (tag, cls = "", text = null, onclick = null) => {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== null) e.textContent = text;
+    if (tag === "button") e.type = "button";
+    if (onclick) e.addEventListener("click", onclick);
+    return e;
+  };
+  const newId = () => [...crypto.getRandomValues(new Uint8Array(10))].map((b) => b.toString(16).padStart(2, "0")).join("");
+  const melody = (b) => Array.isArray(b.notes);
+  const color = (row, i = 0) => COLORS[row.builtin] ?? Object.values(COLORS)[i % 8];
+  const same = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
+  const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+  const strength = (v) => (v ? ((v - 1) % 3) + 1 : 0);
+  const rolls = (v) => (v ? Math.floor((v - 1) / 3) + 1 : 0);
+  // The built-in drum nearest to a sound's name.
+  function guess(name) {
+    const n = name.toLowerCase();
+    const is = (r) => r.test(n);
+    if (is(/open|\boh\b/)) return "Open Hat";
+    if (is(/hat|\bhh\b|\bch\b/)) return "Closed Hat";
+    if (is(/clap|palma/)) return "Clap";
+    if (is(/snare|caja|rim|\bsd\b/)) return "Snare";
+    if (is(/808|kick|bass|bombo|\bbd\b/)) return "Kick";
+    if (is(/tom/)) return "Tom";
+    if (is(/crash|cym|ride|plato/)) return "Crash";
+    return "Perc";
+  }
+  const builtinOf = (row) => {
+    const last = (row.builtin || "").split("/").pop();
+    return DRUMS.includes(last) ? last : guess(`${last} ${row.name}`);
+  };
+
+  async function api(path, method = "GET", json) {
+    const res = await fetch(`api/${path}`, {
+      method,
+      credentials: "same-origin",
+      ...(json === undefined ? {} : { headers: { "content-type": "application/json" }, body: JSON.stringify(json) }),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) throw new Error(data?.error || `Error ${res.status}`);
+    return data;
+  }
+
+  // Everything this file shows is inside `.bt`, over the editor too, whose keyboard must not hear what is typed here.
+  function shell(cls) {
+    style();
+    const root = el("div", `bt ${cls}`);
+    for (const type of ["keydown", "keyup", "keypress", "input", "paste", "copy", "cut", "pointerdown", "touchstart", "mousedown", "wheel"]) root.addEventListener(type, (e) => e.stopPropagation());
+    return root;
+  }
+  function toast(text, ms = 2800) {
+    const t = shell("bt-toast");
+    t.textContent = text;
+    document.body.append(t);
+    setTimeout(() => t.remove(), ms);
+  }
+  const failed = (err) => toast(/Load failed|Failed to fetch/.test(err.message) ? "Se cortó la conexión. Inténtalo otra vez." : err.message, 4000);
+  function sheet(title, build) {
+    const bg = shell("bt-bg");
+    const box = el("div", "bt-sheet");
+    if (title) box.append(el("h3", "", title));
+    const close = () => bg.remove();
+    bg.addEventListener("click", (e) => e.target === bg && close());
+    bg.append(box);
+    document.body.append(bg);
+    build(box, close);
+    return close;
+  }
+  function item(box, label, action, cls = "") {
+    const b = el("button", `bt-item ${cls}`, label, action);
+    box.append(b);
+    return b;
+  }
+  function primary(box, label, action, cls = "") {
+    const b = el("button", `bt-go ${cls}`, label);
+    b.addEventListener("click", async () => {
+      if (b.disabled) return;
+      b.disabled = true;
+      try {
+        await action();
+      } catch (err) {
+        failed(err);
+      }
+      b.disabled = false;
+    });
+    box.append(b);
+    return b;
+  }
+  function ask(title, value, ok, { hint = "", label = "Listo" } = {}) {
+    sheet(title, (box, close) => {
+      const input = el("input", "bt-field");
+      input.value = value;
+      input.placeholder = hint;
+      input.maxLength = 60;
+      box.append(input);
+      const go = primary(box, label, async () => {
+        if (!input.value.trim()) return input.focus();
+        await ok(input.value.trim());
+        close();
+      });
+      input.addEventListener("keydown", (e) => e.key === "Enter" && go.click());
+      setTimeout(() => input.focus(), 50);
+    });
+  }
+  // One of `options` ([value, label]) as a row of pills.
+  function pills(options, value, onpick, cls = "") {
+    const row = el("div", `bt-pills ${cls}`);
+    for (const [v, label] of options) row.append(el("button", v === value ? "on" : "", label, () => onpick(v)));
+    return row;
+  }
+  function slider(box, label, value, [min, max, step], show, onchange) {
+    const line = el("label", "bt-slider");
+    const says = el("b", "", show(value));
+    const input = el("input");
+    Object.assign(input, { type: "range", min, max, step, value });
+    input.addEventListener("input", () => {
+      says.textContent = show(+input.value);
+      onchange(+input.value);
+    });
+    line.append(el("span", "", label), says, input);
+    box.append(line);
+  }
+  const BULB = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6M10 21.5h4M8.6 14.6A6 6 0 1 1 15.4 14.6c-.7.6-1 1.3-1 2H9.6c0-.7-.3-1.4-1-2z"/></svg>';
+
+  // ---- Sound: the same steps, swing and rolls the editor plays ----
+  let ctx = null;
+  const buffers = new Map(); // key → promise of an AudioBuffer
+  const soundKey = (sound, builtin) => (sound ? sound.hash : `drums/${builtin.toLowerCase().replace(" ", "-")}.wav`);
+  function buffer(sound, builtin) {
+    const key = soundKey(sound, builtin);
+    if (!buffers.has(key)) {
+      const bytes = sound ? ycLib.getBlob(sound.hash) : fetch(key).then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error("No se pudo bajar el sonido"))));
+      const ready = bytes.then((b) => {
+        const data = b instanceof ArrayBuffer ? b : b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength);
+        // Old Safari only answers through the callbacks.
+        return new Promise((ok, no) => ctx.decodeAudioData(data, ok, () => no(new Error(`No se pudo leer ${sound?.name ?? builtin}`))));
+      });
+      buffers.set(key, ready);
+      ready.catch(() => buffers.delete(key));
+    }
+    return buffers.get(key);
+  }
+  function wake() {
+    ctx ??= new (window.AudioContext || window.webkitAudioContext)();
+    if (ctx.state !== "running") ctx.resume().catch(() => {});
+  }
+  const player = { beat: null, timer: 0, seq: 0, on: null, ready: new Map(), queue: [], live: new Set(), hat: [] };
+  async function gather(beat) {
+    const ready = new Map();
+    const wanted = melody(beat) ? (beat.sound ? [[beat.sound, "Kick"]] : []) : beat.rows.filter((r) => r.steps.some(Boolean)).map((r) => [r.sound, builtinOf(r)]);
+    await Promise.all(wanted.map(async ([s, b]) => ready.set(soundKey(s, b), await buffer(s, b))));
+    return ready;
+  }
+  function voice(buf, at, gain, rate = 1, stop = 0) {
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.playbackRate.value = rate;
+    const amp = ctx.createGain();
+    amp.gain.value = gain;
+    src.connect(amp).connect(ctx.destination);
+    src.start(at);
+    if (stop) {
+      amp.gain.setValueAtTime(gain, stop);
+      amp.gain.linearRampToValueAtTime(0, stop + 0.03);
+      src.stop(stop + 0.04);
+    }
+    const v = { src, amp };
+    player.live.add(v);
+    src.onended = () => player.live.delete(v);
+    return v;
+  }
+  function tone(key, at, len, gain) {
+    const osc = ctx.createOscillator();
+    osc.type = "sawtooth";
+    osc.frequency.value = 440 * 2 ** ((key - 69) / 12);
+    const low = ctx.createBiquadFilter();
+    low.type = "lowpass";
+    low.frequency.value = 1800;
+    const amp = ctx.createGain();
+    amp.gain.setValueAtTime(0, at);
+    amp.gain.linearRampToValueAtTime(gain * 0.25, at + 0.008);
+    amp.gain.setValueAtTime(gain * 0.25, at + Math.max(0.01, len - 0.02));
+    amp.gain.linearRampToValueAtTime(0, at + len + 0.04);
+    osc.connect(low).connect(amp).connect(ctx.destination);
+    osc.start(at);
+    osc.stop(at + len + 0.05);
+    const v = { src: osc, amp };
+    player.live.add(v);
+    osc.onended = () => player.live.delete(v);
+  }
+  const loudness = (level) => Math.min(1.4, (level / LEVEL) ** 2) * 0.8;
+  function hit(row, at, vel) {
+    const kind = builtinOf(row);
+    const buf = player.ready.get(soundKey(row.sound, kind));
+    if (!buf) return;
+    if (kind === "Closed Hat" || kind === "Open Hat") {
+      // An open hat stops at the next hat.
+      for (const v of player.hat) {
+        v.amp.gain.cancelScheduledValues(at);
+        v.amp.gain.setValueAtTime(v.amp.gain.value, at);
+        v.amp.gain.linearRampToValueAtTime(0, at + 0.01);
+      }
+      player.hat = [];
+    }
+    const v = voice(buf, at, vel * loudness(row.level), 2 ** (row.tone / 12));
+    if (kind === "Open Hat") player.hat.push(v);
+  }
+  // `on(step)` is told of each step as it sounds, and of -1 once it stops.
+  async function play(beat, on) {
+    stop();
+    wake();
+    const seq = ++player.seq;
+    player.beat = beat;
+    player.on = on;
+    const ready = await gather(beat);
+    if (seq !== player.seq) return;
+    player.ready = ready;
+    player.queue = [];
+    let step = 0;
+    let at = ctx.currentTime + 0.08;
+    const fill = () => {
+      const b = player.beat;
+      const len = 60 / b.bpm / 4;
+      while (at < ctx.currentTime + 0.16) {
+        const s = step % (b.bars * 16);
+        const late = s % 2 ? b.swing * 0.5 * len : 0;
+        if (melody(b)) {
+          for (const [from, long, key, vel] of b.notes) {
+            if (Math.floor(from) !== s) continue;
+            const t = at + (from - s) * len;
+            const buf = b.sound && ready.get(soundKey(b.sound, "Kick"));
+            if (buf) voice(buf, t, vel * 0.8, 2 ** ((key - b.root) / 12), t + long * len);
+            else tone(key, t, long * len, vel);
+          }
+        } else {
+          for (const r of b.rows) {
+            const v = r.steps[s];
+            for (let k = 0; k < rolls(v); k++) hit(r, at + late + (k / rolls(v)) * len, VOLUME[strength(v)]);
+          }
+        }
+        player.queue.push([at, s]);
+        at += len;
+        step++;
+      }
+    };
+    fill();
+    player.timer = setInterval(fill, 30);
+    const draw = () => {
+      if (seq !== player.seq) return;
+      let now = -1;
+      while (player.queue.length && player.queue[0][0] <= ctx.currentTime) now = player.queue.shift()[1];
+      if (now >= 0) player.on?.(now);
+      requestAnimationFrame(draw);
+    };
+    draw();
+  }
+  function stop() {
+    player.seq++;
+    clearInterval(player.timer);
+    for (const v of player.live) {
+      try {
+        v.src.stop();
+      } catch {}
+    }
+    player.live.clear();
+    player.hat = [];
+    const on = player.on;
+    player.on = null;
+    player.beat = null;
+    on?.(-1);
+  }
+  // An edit of the beat being played: its new sounds come in when they are here.
+  async function refresh(beat) {
+    if (!player.beat) return;
+    player.beat = beat;
+    try {
+      const ready = await gather(beat);
+      if (player.beat === beat) for (const [k, v] of ready) player.ready.set(k, v);
+    } catch (err) {
+      failed(err);
+    }
+  }
+  async function taste(sound, builtin, rate = 1) {
+    wake();
+    try {
+      voice(await buffer(sound, builtin), ctx.currentTime + 0.01, 0.8, rate);
+    } catch (err) {
+      failed(err);
+    }
+  }
+  document.addEventListener("visibilitychange", () => document.hidden && player.beat && stop());
+
+  // ---- Previews ----
+  function mini(beat, bars = 1) {
+    const cells = Math.min(bars, beat.bars) * 16;
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("class", "bt-mini");
+    const rect = (x, y, w, h, fill, opacity = 1) => {
+      const r = document.createElementNS(ns, "rect");
+      for (const [k, v] of Object.entries({ x, y, width: w, height: h, rx: 1.4, fill, opacity })) r.setAttribute(k, v);
+      svg.append(r);
+    };
+    if (melody(beat)) {
+      svg.setAttribute("viewBox", `0 0 ${cells * 10} 44`);
+      rect(0, 0, cells * 10, 44, "#23272f");
+      const keys = beat.notes.map((n) => n[2]);
+      const [low, high] = [Math.min(...keys), Math.max(...keys)];
+      for (const [at, len, key] of beat.notes) if (at < cells) rect(at * 10, 4 + ((high - key) / Math.max(1, high - low)) * 31, Math.max(4, Math.min(len, cells - at) * 10 - 2), 5, NOTE_COLOR);
+      return svg;
+    }
+    // The rows that play most of the beat, at most 4.
+    let rows = beat.rows.filter((r) => r.steps.slice(0, cells).some(Boolean));
+    if (rows.length > 4) rows = [...rows].sort((a, b) => (DRUMS.indexOf(builtinOf(a)) + 9) % 9 - ((DRUMS.indexOf(builtinOf(b)) + 9) % 9)).slice(0, 4);
+    while (rows.length < 4) rows.push(null);
+    svg.setAttribute("viewBox", `0 0 ${cells * 10 - 2} 50`);
+    rows.forEach((r, y) => {
+      for (let s = 0; s < cells; s++) {
+        const v = r?.steps[s];
+        rect(s * 10, y * 13, 8, 10, v ? color(r, beat.rows.indexOf(r)) : s % 8 < 4 ? "#2b2f37" : "#3a404a", v ? 0.4 + 0.2 * strength(v) : 1);
+      }
+    });
+    return svg;
+  }
+  const kitName = (beat) => {
+    const sounds = melody(beat) ? [beat.sound] : beat.rows.map((r) => r.sound);
+    if (sounds.some(Boolean)) return "Kit exacto";
+    return beat.kept || beat.rows?.some((r) => r.kept) ? "Kit parecido" : "Kit YC";
+  };
+  const TYPES = { general: "Empieza aquí", replica: "Réplica", estilo: "Estilo" };
+
+  // ---- The library as this page uses it ----
+  // A place is one page someone has: the user's own, one shared with them, or their copies.
+  let user = "";
+  let learn = false;
+  let places = [];
+  const S = { place: null, genre: null, bpm: 0, edit: false, rack: null };
+  async function fetchPlaces() {
+    const data = await api("beats");
+    user = data.user;
+    learn = data.learn;
+    places = [];
+    for (const lib of data.libraries) {
+      const pages = lib.pages.some((p) => p.id === "beats") || (!lib.own && lib.page !== "beats") ? lib.pages : [ROOT, ...lib.pages];
+      for (const page of [...pages].sort((a, b) => (b.id === "beats") - (a.id === "beats"))) {
+        const rows = lib.beats.filter((b) => b.page === page.id);
+        if (page.id === "beats") {
+          for (const [id, beat] of Object.entries(BASE)) {
+            const row = rows.find((r) => r.id === id);
+            if (!row) rows.push({ id, page: "beats", data: beat, base: true });
+            else row.data ??= beat;
+          }
+        }
+        places.push({
+          key: `${lib.own ? "" : lib.owner}/${page.id}`,
+          owner: lib.owner,
+          own: lib.own,
+          can: lib.can,
+          page,
+          beats: rows.filter((r) => r.data || r.draft),
+          shares: (lib.shares ?? []).filter((s) => s.page === page.id),
+        });
+      }
+    }
+    if (data.copies.length) places.push({ key: "copies", copies: true, own: true, can: 0, owner: user, page: { id: "copies", name: "Mis copias", genres: [] }, shares: [], beats: data.copies.map(({ id, ...beat }) => ({ id, page: "copies", data: beat })) });
+    const rank = (p) => (p.copies ? 2 : p.own ? 0 : 1);
+    places.sort((a, b) => rank(a) - rank(b));
+    // A guest who has nothing of their own yet starts on what was shared with them.
+    const empty = !data.libraries[0].beats.length && !data.libraries[0].pages.length;
+    const last = localStorage.ycBeatPlace;
+    S.place = places.find((p) => p.key === (S.place?.key ?? last)) ?? (empty && places.find((p) => !p.own)) ?? places[0];
+  }
+  const placeName = (p) => (p.own ? p.page.name : `@${p.owner} · ${p.page.name}`);
+  // What a row shows: its owner, editing or before publishing it, their draft.
+  const shown = (row, editing = S.edit) => (editing && row.draft) || row.data || row.draft;
+  const visible = (place) => place.beats.filter((r) => !r.removed);
+  function genresOf(place) {
+    const list = [...(place.page.genres ?? [])];
+    for (const r of visible(place)) {
+      const g = shown(r).genre;
+      if (g && !list.some((x) => same(x, g))) list.push(g);
+    }
+    return place.copies ? [] : list;
+  }
+  // The rows of a genre, those of one name together: [[row, …], …], the general one first, then by tempo.
+  function groupsOf(place, genre) {
+    const groups = new Map();
+    for (const r of visible(place)) {
+      const b = shown(r);
+      if (genre && !same(b.genre, genre)) continue;
+      const key = place.copies ? r.id : `${b.genre}/${b.name}`.toLowerCase();
+      groups.set(key, [...(groups.get(key) ?? []), r]);
+    }
+    const list = [...groups.values()];
+    for (const g of list) g.sort((a, b) => shown(a).order - shown(b).order);
+    const rank = (g) => (shown(g[0]).type === "general" ? 0 : 1);
+    return list.sort((a, b) => rank(a) - rank(b) || shown(a[0]).bpm - shown(b[0]).bpm || shown(a[0]).name.localeCompare(shown(b[0]).name, "es"));
+  }
+  const tens = (bpm) => Math.floor(bpm / 10) * 10;
+  // Where two beats of a group differ, by row name.
+  function changes(base, beat) {
+    if (melody(beat) || melody(base)) return [];
+    return beat.rows
+      .filter((r) => {
+        const was = base.rows.find((x) => same(x.name, r.name));
+        return !was || was.steps.join() !== r.steps.join() || was.sound?.hash !== r.sound?.hash || was.tone !== r.tone;
+      })
+      .map((r) => r.name);
+  }
+  const may = (place, what) => (place.copies ? false : place.own || Boolean(place.can & { add: 1, change: 2, remove: 4 }[what]));
+  const ownerOf = (place) => (place.own ? {} : { owner: place.owner });
+
+  // ---- The tab ----
+  let host = null;
+  const wide = matchMedia("(min-width: 1000px)");
+  async function mount(root) {
+    style();
+    if (!host) {
+      host = root;
+      host.classList.add("bt", "bt-page");
+      host.replaceChildren(el("p", "bt-dim bt-pad", "Cargando…"));
+      wide.addEventListener("change", render);
+      addEventListener("beforeunload", (e) => S.rack?.dirty && e.preventDefault());
+    }
+    await reload();
+  }
+  async function reload() {
+    try {
+      await fetchPlaces();
+    } catch (err) {
+      if (!places.length) host?.replaceChildren(el("p", "bt-dim bt-pad", err.message));
+      return failed(err);
+    }
+    render();
+  }
+  function go(place, genre = null) {
+    stop();
+    S.place = place;
+    S.genre = genre;
+    S.bpm = 0;
+    localStorage.ycBeatPlace = place.key;
+    if (wide.matches && !genre) S.genre = genresOf(place)[0] ?? null;
+    render();
+    if (!wide.matches) scrollTo(0, 0);
+  }
+  function leave() {
+    if (S.rack?.dirty) return false;
+    closeRack();
+    S.genre = null;
+    document.body.classList.remove("bt-deep");
+    return true;
+  }
+
+  function render() {
+    if (!host || host.classList.contains("hidden")) return;
+    const { place } = S;
+    if (wide.matches && !S.genre) S.genre = genresOf(place)[0] ?? null;
+    document.body.classList.toggle("bt-deep", !wide.matches && Boolean(S.genre));
+    host.classList.toggle("bt-wide", wide.matches);
+    const side = el("div", "bt-side");
+    const mid = el("div", "bt-mid");
+    if (wide.matches) {
+      side.append(el("h5", "", "PÁGINAS"));
+      for (const p of places) {
+        side.append(el("button", p === place && !S.genre ? "on" : p === place ? "at" : "", placeName(p), () => go(p)));
+        if (p === place) for (const g of genresOf(p)) side.append(el("button", `sub ${S.genre === g ? "on" : ""}`, g, () => go(p, g)));
+      }
+      side.append(el("button", "new", "+ Nueva página", newPage));
+    } else if (!S.genre) {
+      const row = el("div", "bt-pills bt-places");
+      for (const p of places) row.append(el("button", p === place ? "on" : "", placeName(p), () => go(p)));
+      row.append(el("button", "line", "+ Página", newPage));
+      mid.append(row);
+    }
+    if (S.genre || !genresOf(place).length) cards(mid);
+    else genres(mid);
+    const kept = host.querySelector(".bt-mid")?.scrollTop;
+    const right = el("div", "bt-right");
+    host.replaceChildren(...(wide.matches ? [side, mid, right] : [mid]));
+    if (wide.matches && kept) mid.scrollTop = kept;
+    if (S.rack) drawRack();
+    else if (wide.matches) right.append(el("p", "bt-dim bt-pad", "Escoge un beat para verlo aquí."));
+  }
+
+  function shareLine() {
+    const { place } = S;
+    const bar = el("div", "bt-share");
+    const text = el("div");
+    if (place.copies) text.append(el("b", "", "Mis copias"), el("small", "", "Solo tú las ves"));
+    else if (place.own) {
+      const who = place.shares.filter((s) => !s.waiting).map((s) => `@${s.username}`);
+      const wait = place.shares.filter((s) => s.waiting).map((s) => `@${s.username}`);
+      text.append(el("b", "", who.length ? `Compartida con ${who.join(", ")}` : place.page.name));
+      text.append(el("small", "", wait.length ? `Esperando que acepte ${wait.join(", ")}` : who.length ? "Tú decides qué puede hacer" : "Solo tú la ves"));
+    } else text.append(el("b", "", `Página de @${place.owner}`), el("small", "", canSay(place.can)));
+    bar.append(text);
+    if (place.own && !place.copies) bar.append(el("button", "bt-pink", "Compartir", () => shareSheet(place)));
+    if (!S.genre && genresOf(place).length && may(place, "add")) bar.append(el("button", "bt-plus", "+", addSheet));
+    bar.append(el("button", "bt-dots", "⋯", pageMenu));
+    return bar;
+  }
+  const canSay = (can) => {
+    const list = [[1, "agregar"], [2, "cambiar"], [4, "quitar"]].filter(([bit]) => can & bit).map(([, s]) => s);
+    return list.length ? `Puede ver, ${list.join(" y ").replace(/ y (?=.* y )/, ", ")}` : "Puede ver, tocar e importar";
+  };
+
+  function genres(box) {
+    const { place } = S;
+    box.append(shareLine());
+    const grid = el("div", "bt-grid");
+    for (const g of genresOf(place)) {
+      const groups = groupsOf(place, g);
+      const card = el("button", "bt-card", null, () => go(place, g));
+      const bpms = groups.flat().map((r) => shown(r).bpm);
+      const range = !bpms.length ? "Vacío" : Math.min(...bpms) === Math.max(...bpms) ? `${bpms[0]} BPM` : `${Math.min(...bpms)} a ${Math.max(...bpms)} BPM`;
+      card.append(mini(groups.length ? shown(groups[0][0]) : { bars: 2, rows: [] }), el("b", "big", g), el("small", "", range));
+      grid.append(card);
+    }
+    if (place.own && !place.copies) grid.append(el("button", "bt-card bt-add", "+ Género", newGenre));
+    box.append(grid);
+  }
+
+  function cards(box) {
+    const { place, genre } = S;
+    const groups = groupsOf(place, genre);
+    const head = el("div", "bt-head");
+    if (!wide.matches && genre) head.append(el("button", "bt-round", "‹", () => go(place)));
+    if (genre || wide.matches) head.append(el("h2", "", genre ?? place.page.name));
+    if (may(place, "add") || place.own) head.append(el("button", "bt-plus", "+", addSheet));
+    if (may(place, "change")) head.append(editorButton());
+    if (wide.matches || !genre) box.append(shareLine());
+    if (head.children.length) box.append(head);
+    const bpms = [...new Set(groups.flat().map((r) => tens(shown(r).bpm)))].sort((a, b) => a - b);
+    if (bpms.length > 1) box.append(pills([[0, "Todos"], ...bpms.map((b) => [b, String(b)])], S.bpm, (b) => { S.bpm = b; render(); }));
+    const seen = groups.filter((g) => !S.bpm || g.some((r) => tens(shown(r).bpm) === S.bpm));
+    if (!seen.length) box.append(el("p", "bt-dim bt-pad", may(place, "add") ? "Aquí no hay nada todavía. Toca + y salen todos tus drums." : "Aquí no hay nada todavía."));
+    let last = null;
+    let grid = null;
+    for (const g of seen) {
+      const b = shown(g[0]);
+      if (b.type === "general") {
+        box.append(card(g, true));
+        continue;
+      }
+      if (tens(b.bpm) !== last) {
+        last = tens(b.bpm);
+        grid = el("div", "bt-grid");
+        box.append(el("h5", "", `${last} BPM`), grid);
+      }
+      grid.append(card(g, false));
+    }
+  }
+
+  function editorButton() {
+    return el("button", `bt-editor ${S.edit ? "on" : ""}`, "Editor", () => {
+      const flip = () => {
+        S.edit = !S.edit;
+        if (S.rack) openRack(S.rack.group, S.rack.index);
+        else render();
+      };
+      if (S.rack?.dirty) guard(flip);
+      else flip();
+    });
+  }
+
+  function card(group, large) {
+    const b = shown(group[0]);
+    const box = el("div", `bt-card ${large ? "bt-large" : ""} ${group.length > 1 ? "bt-stack" : ""} ${S.rack?.group.some((r) => r.id === group[0].id) ? "on" : ""}`);
+    box.addEventListener("click", () => openRack(group, 0));
+    const top = el("div", "bt-top");
+    const text = el("div");
+    text.append(el("b", "", b.name), el("small", "", large ? `${b.bpm} BPM · ${kitName(b)}` : group.length > 1 ? `${group.length} beats` : kitName(b)));
+    top.append(text, playButton(() => b));
+    const tags = el("div", "bt-tags");
+    tags.append(el("i", b.type, TYPES[b.type]));
+    if (group.some((r) => r.draft)) tags.append(el("i", "draft", "Borrador"));
+    box.append(top, mini(b, large ? 2 : 1), tags);
+    return box;
+  }
+  // Plays without opening it.
+  function playButton(beat) {
+    const b = el("button", "bt-play");
+    b.setAttribute("aria-label", "Tocar");
+    b.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      if (b.classList.contains("on")) return stop();
+      const started = play(beat(), (step) => step < 0 && b.classList.remove("on"));
+      b.classList.add("on");
+      await started.catch((err) => {
+        stop();
+        failed(err);
+      });
+    });
+    return b;
+  }
+
+  // ---- Pages ----
+  function newPage() {
+    let kind = "notes";
+    sheet("Nueva página", (box, close) => {
+      const input = el("input", "bt-field");
+      input.placeholder = "Nombre, por ejemplo Melodías";
+      input.maxLength = 40;
+      const quick = el("div", "bt-pills");
+      for (const [name, k] of [["Mis drums", "steps"], ["Melodías", "notes"], ["808", "notes"]])
+        quick.append(el("button", "", name, () => {
+          input.value = name;
+          kind = k;
+          draw();
+        }));
+      const what = el("div");
+      const draw = () => what.replaceChildren(el("p", "bt-label", "¿Qué lleva?"), pills([["steps", "Drums por pasos"], ["notes", "Notas"]], kind, (k) => { kind = k; draw(); }));
+      draw();
+      box.append(input, quick, what);
+      primary(box, "Crear página", async () => {
+        if (!input.value.trim()) return input.focus();
+        const id = newId();
+        await api(`beats/pages/${id}`, "PUT", { name: input.value.trim(), kind, genres: [] });
+        close();
+        S.place = { key: `/${id}` };
+        S.genre = null;
+        closeRack();
+        localStorage.ycBeatPlace = S.place.key;
+        await reload();
+      });
+    });
+  }
+  const savePage = (page, change) => {
+    const { id, ...data } = { ...page, ...change };
+    return api(`beats/pages/${id}`, "PUT", data);
+  };
+  function newGenre() {
+    ask("Nuevo género", "", async (name) => {
+      const list = genresOf(S.place);
+      if (list.some((g) => same(g, name))) throw new Error("Ese género ya está");
+      await savePage(S.place.page, { genres: [...list, name] });
+      S.genre = name;
+      await reload();
+    }, { hint: "Por ejemplo Plugg" });
+  }
+  function pageMenu() {
+    const { place } = S;
+    sheet(placeName(place), (box, close) => {
+      const act = (label, fn, cls) => item(box, label, () => { close(); fn(); }, cls);
+      if (place.own && !place.copies) {
+        act("👥  Compartir esta página", () => shareSheet(place));
+        act("🎚  Nuevo género", newGenre);
+        act("✏️  Cambiar el nombre", () => ask("Nombre de la página", place.page.name, async (name) => { await savePage(place.page, { name, genres: genresOf(place) }); await reload(); }));
+        if (place.page.id !== "beats")
+          act("Borrar página", async () => {
+            try {
+              await api(`beats/pages/${place.page.id}`, "DELETE");
+              S.place = null;
+              S.genre = null;
+              delete localStorage.ycBeatPlace;
+              await reload();
+            } catch (err) {
+              failed(err);
+            }
+          }, "danger");
+      } else if (!place.copies)
+        act("Dejar de ver esta página", async () => {
+          try {
+            await api("beats/shares", "DELETE", { page: place.page.id, owner: place.owner });
+            S.place = null;
+            S.genre = null;
+            closeRack();
+            await reload();
+          } catch (err) {
+            failed(err);
+          }
+        }, "danger");
+      act(learn ? "🧠  Enseñar al asistente: sí" : "🧠  Enseñar al asistente: no", learnSheet);
+      act("Cerrar", () => {});
+    });
+  }
+  function learnSheet() {
+    sheet("Enseñar al asistente", (box, close) => {
+      box.append(el("p", "bt-dim", "Guarda los pasos, notas, BPM y consejos de los beats que haces y usas, para entrenar un asistente más adelante. Nunca guarda audio ni voces. Si lo apagas, se borra lo tuyo."));
+      primary(box, learn ? "Apagar y borrar lo mío" : "Activar", async () => {
+        await api("beats/learn", "PUT", { on: !learn });
+        learn = !learn;
+        close();
+        toast(learn ? "Activado ✓" : "Apagado y borrado ✓");
+      });
+    });
+  }
+  function shareSheet(place) {
+    // On a page of one's own the guest hears its sounds; on the main one they stay the owner's until said otherwise.
+    let can = place.page.id === "beats" ? 0 : 8;
+    sheet(`Compartir ${place.page.name}`, (box, close) => {
+      const list = el("div");
+      const input = el("input", "bt-field");
+      input.placeholder = "Usuario, por ejemplo lilsanfo";
+      input.autocapitalize = "none";
+      input.autocomplete = "off";
+      const toggles = el("div");
+      const draw = () => {
+        list.replaceChildren();
+        for (const s of place.shares) {
+          const row = el("div", "bt-line");
+          const text = el("div");
+          text.append(el("b", "", `@${s.username}`), el("small", "", s.waiting ? "Falta que acepte" : canSay(s.can)));
+          row.append(
+            text,
+            el("button", "", "Cambiar", () => { input.value = s.username; can = s.can; draw(); }),
+            el("button", "danger", "Quitar", async () => {
+              try {
+                await api("beats/shares", "DELETE", { page: place.page.id, username: s.username });
+                place.shares = place.shares.filter((x) => x !== s);
+                draw();
+                render();
+              } catch (err) {
+                failed(err);
+              }
+            }),
+          );
+          list.append(row);
+        }
+        toggles.replaceChildren(el("p", "bt-label", "Además de ver y tocar, puede:"));
+        for (const [bit, label] of [[1, "Agregar beats"], [2, "Cambiar los que hay"], [4, "Quitar beats"], [8, "Oír y usar los sonidos exactos"]]) {
+          const line = el("button", "bt-switch", label, () => { can ^= bit; draw(); });
+          line.append(el("i", can & bit ? "on" : ""));
+          toggles.append(line);
+        }
+        toggles.append(el("p", "bt-dim", "Si quita algo, a ti te sigue quedando guardado: lo vuelves a poner con el +."));
+      };
+      draw();
+      box.append(list, input, toggles);
+      primary(box, "Compartir", async () => {
+        const username = input.value.trim().replace(/^@/, "");
+        if (!username) return input.focus();
+        const { waiting } = await api("beats/shares", "POST", { page: place.page.id, username, can });
+        close();
+        toast(waiting ? `Le llegó a @${username} en Solicitudes ✓` : "Permisos guardados ✓");
+        await reload();
+      });
+    });
+  }
+
+  // ---- "+": everything the user has, to put on this page ----
+  function addSheet() {
+    const { place, genre } = S;
+    const kind = place.page.kind;
+    const all = [];
+    for (const p of places.filter((p) => p.own))
+      for (const r of p.beats) {
+        const b = r.data ?? r.draft;
+        if (r.base && !r.removed) continue; // comes with the page
+        if (melody(b) !== (kind === "notes") || (p === place && !r.removed)) continue;
+        all.push({ from: p, row: r, beat: b });
+      }
+    sheet(kind === "notes" ? "Agregar notas" : "Agregar drums", (box, close) => {
+      item(box, kind === "notes" ? "＋  Notas nuevas desde cero" : "＋  Beat nuevo desde cero", () => {
+        close();
+        blank();
+      }, "strong");
+      const find = el("input", "bt-field");
+      find.placeholder = "Buscar en todo lo que tienes";
+      const list = el("div", "bt-list");
+      const draw = () => {
+        const q = find.value.trim().toLowerCase();
+        list.replaceChildren();
+        for (const it of all.filter((x) => `${x.beat.name} ${x.beat.genre} ${x.from.page.name}`.toLowerCase().includes(q)).slice(0, 100)) {
+          const line = el("div", "bt-pick");
+          const text = el("div");
+          text.append(el("b", "", it.beat.name), el("small", "", [it.from.page.name, it.beat.genre, `${it.beat.bpm} BPM`].filter(Boolean).join(" · ")));
+          const put = el("button", "bt-pink", "Agregar", async () => {
+            put.disabled = true;
+            try {
+              const target = { ...ownerOf(place), page: place.page.id };
+              // One taken off this page goes back as it was; one from elsewhere comes as another of its own.
+              if (it.from === place) await api(`beats/${it.row.id}/restore`, "POST", target);
+              else await api(`beats/${newId()}`, "PUT", { ...target, beat: { ...it.beat, genre: genre ?? it.beat.genre, order: Date.now() } });
+              put.textContent = "Listo ✓";
+              toast(`${it.beat.name} ya está en ${place.page.name} ✓`);
+              await reload();
+            } catch (err) {
+              put.disabled = false;
+              failed(err);
+            }
+          });
+          line.append(playButton(() => it.beat), text, put);
+          list.append(line);
+        }
+        if (!list.children.length) list.append(el("p", "bt-dim", all.length ? "Nada con ese nombre." : "Aquí salen todos los que guardes: de tus canciones, tus copias y tus otras páginas."));
+      };
+      find.addEventListener("input", draw);
+      draw();
+      box.append(find, list);
+    });
+  }
+  function blank() {
+    const { place, genre } = S;
+    const notes = place.page.kind === "notes";
+    const beat = notes
+      ? { name: "Melodía nueva", genre: genre ?? "", type: "estilo", bpm: 140, swing: 0, bars: 2, open: false, order: Date.now(), label: "", notes: [], sound: null, root: 60, tip: null }
+      : { ...clone(BASE["base-trap"]), name: "Beat nuevo", genre: genre ?? "", type: "estilo", order: Date.now() };
+    if (!notes) for (const r of beat.rows) r.steps.fill(0);
+    S.edit = true;
+    openRack([{ id: newId(), page: place.page.id, data: null, draft: beat, fresh: true }], 0);
+    S.rack.dirty = true;
+  }
+
+  // ---- The big rack ----
+  function openRack(group, index) {
+    const place = S.place;
+    const row = group[index];
+    const allowed = place.own || may(place, "change") || row.fresh;
+    const edit = S.edit && allowed && !place.copies;
+    stop();
+    S.rack = { place, group, index, row, edit, beat: clone(shown(row, edit)), bar: 0, dirty: false, tip: -1 };
+    if (wide.matches) render();
+    else drawRack();
+  }
+  function closeRack() {
+    stop();
+    S.rack = null;
+    document.querySelector(".bt-rack.bt-over")?.remove();
+    document.body.classList.remove("bt-lock");
+  }
+  // Before leaving a changed beat.
+  function guard(then) {
+    const { rack } = S;
+    if (!rack?.dirty) return then();
+    sheet("Cambiaste este beat", (box, close) => {
+      if (rack.edit) {
+        primary(box, "Guardar en la página", async () => { await saveBeat(false); close(); then(); });
+        if (rack.place.own) primary(box, "Dejar en borrador", async () => { await saveBeat(true); close(); then(); }, "gray");
+      } else primary(box, "Guardar mi copia", async () => { await saveCopy(); close(); then(); });
+      item(box, "Salir sin guardar", () => { rack.dirty = false; close(); then(); }, "danger");
+    });
+  }
+  function touched() {
+    S.rack.dirty = true;
+    refresh(S.rack.beat);
+  }
+
+  function drawRack() {
+    const { rack } = S;
+    const { beat, edit, place, group } = rack;
+    let box = host.querySelector(".bt-right");
+    if (!wide.matches) {
+      box = document.querySelector(".bt-rack.bt-over") ?? shell("bt-rack bt-over");
+      if (!box.isConnected) document.body.append(box);
+      document.body.classList.add("bt-lock");
+    } else document.querySelector(".bt-rack.bt-over")?.remove();
+    const top = box.querySelector(".bt-body")?.scrollTop ?? 0;
+    const head = el("div", "bt-head");
+    if (!wide.matches) head.append(el("button", "bt-round", "✕", () => guard(() => { closeRack(); render(); })));
+    head.append(el("h2", "", beat.name));
+    if (may(place, "change") || rack.row.fresh) head.append(editorButton());
+    head.append(el("button", "bt-dots", "⋯", rackMenu));
+    const body = el("div", "bt-body");
+    if (edit) body.append(el("div", "bt-warn", "Estás cambiando el beat que ven todos"));
+    if (group.length > 1 || (edit && !rack.row.fresh)) body.append(versions());
+    body.append(transport());
+    if (melody(beat)) body.append(roll());
+    else body.append(grid());
+    if (edit) body.append(fields());
+    const foot = el("div", "bt-foot");
+    if (edit) {
+      if (place.own) primary(foot, "Dejar en borrador", async () => { await saveBeat(true); toast("Borrador guardado. Solo lo ves tú ✓"); }, "gray");
+      primary(foot, "Guardar en la página", async () => { await saveBeat(false); toast("Listo, ya lo ven todos ✓"); });
+    } else {
+      primary(foot, place.copies ? "Guardar" : "Guardar mi copia", async () => { await saveCopy(); toast("Guardado en Mis copias ✓"); }, "gray");
+      primary(foot, "Importar al Studio", toStudio);
+    }
+    box.replaceChildren(head, body, foot);
+    body.scrollTop = top;
+  }
+
+  function versions() {
+    const { group, index, edit, place } = S.rack;
+    const row = el("div", "bt-versions");
+    const first = shown(group[0], edit);
+    group.forEach((r, i) => {
+      const b = i === index ? S.rack.beat : shown(r, edit);
+      const chip = el("button", i === index ? "on" : "", null, () => i !== index && guard(() => openRack(group, i)));
+      chip.append(el("b", "", `Beat ${i + 1}`), el("small", "", b.label || (i ? changes(first, b)[0] || "Igual" : "Base")));
+      row.append(chip);
+    });
+    if (edit && may(place, "add")) {
+      const more = el("button", "line", null, () =>
+        guard(() => {
+          // Another one of the same producer starts as this one, to change what it changes.
+          const beat = { ...clone(S.rack.beat), order: Date.now(), label: "" };
+          const row = { id: newId(), page: place.page.id, data: null, draft: beat, fresh: true };
+          openRack([...group, row], group.length);
+          S.rack.dirty = true;
+        }),
+      );
+      more.append(el("b", "", "+ Beat"), el("small", "", "Otro parecido"));
+      row.append(more);
+    }
+    setTimeout(() => row.querySelector(".on")?.scrollIntoView?.({ block: "nearest", inline: "nearest" }));
+    return row;
+  }
+
+  function transport() {
+    const { rack } = S;
+    const { beat } = rack;
+    const bar = el("div", "bt-transport");
+    const button = el("button", `bt-play big ${player.beat === beat ? "on" : ""}`);
+    button.setAttribute("aria-label", "Tocar");
+    button.addEventListener("click", async () => {
+      if (player.beat === rack.beat) return stop();
+      const started = play(rack.beat, playhead);
+      document.querySelector(".bt-play.big")?.classList.add("on");
+      await started.catch((err) => { stop(); failed(err); });
+    });
+    const swing = () => `${50 + Math.round(beat.swing * 25)}%`;
+    const num = (value, label, action) => {
+      const b = el("button", "bt-num", null, action);
+      b.append(el("b", "", value), el("small", "", label));
+      return b;
+    };
+    bar.append(
+      button,
+      num(String(beat.bpm), "BPM", () => sheet("Velocidad", (box) => slider(box, "BPM", beat.bpm, [50, 200, 1], String, (v) => { beat.bpm = v; touched(); redrawTop(); }))),
+      num(swing(), "Swing", () => sheet("Swing", (box) => slider(box, "Swing", beat.swing, [0, 1, 0.04], swing, (v) => { beat.swing = v; touched(); redrawTop(); }))),
+    );
+    if (!wide.matches && beat.bars > 1) {
+      const bars = el("div", "bt-bars");
+      for (let i = 0; i < beat.bars; i++) bars.append(el("button", i === rack.bar ? "on" : "", beat.bars > 2 ? String(i + 1) : `Compás ${i + 1}`, () => { rack.bar = i; drawRack(); }));
+      bar.append(bars);
+    }
+    return bar;
+  }
+  const redrawTop = () => document.querySelector(".bt-transport")?.replaceWith(transport());
+  // The bars on the screen: all of them on a computer, two at most.
+  function barsShown() {
+    const { beat, bar } = S.rack;
+    const count = wide.matches ? Math.min(beat.bars, 2) : 1;
+    const from = Math.min(bar, beat.bars - count) * 16;
+    return [from, from + count * 16];
+  }
+  function playhead(step) {
+    const box = document.querySelector(".bt-right, .bt-rack.bt-over");
+    if (step < 0) document.querySelector(".bt-play.big")?.classList.remove("on");
+    if (!S.rack || !box) return;
+    // Playing on, the phone follows the bar.
+    if (step >= 0 && step % 16 === 0 && !S.rack.busy && !wide.matches && S.rack.bar !== step / 16 && S.rack.follow !== false) {
+      S.rack.bar = step / 16;
+      drawRack();
+    }
+    for (const c of box.querySelectorAll(".now")) c.classList.remove("now");
+    for (const c of box.querySelectorAll(`[data-s="${step}"]`)) c.classList.add("now");
+  }
+
+  function grid() {
+    const { rack } = S;
+    const { beat, edit, group, index } = rack;
+    const [from, to] = barsShown();
+    const box = el("div", "bt-rows");
+    const differs = index > 0 ? changes(shown(group[0], edit), beat) : [];
+    beat.rows.forEach((row, i) => {
+      const line = el("div", "bt-row");
+      line.style.setProperty("--c", color(row, i));
+      const name = el("div", `bt-name ${differs.includes(row.name) ? "diff" : ""}`);
+      const text = el("button", "", null, () => rowSheet(i));
+      text.append(el("b", "", row.name));
+      const sub = differs.includes(row.name) ? "Cambia aquí" : row.sound ? ycLib.stem(row.sound.name) : row.kept ? "Parecido" : edit ? "Cambiar" : "";
+      if (sub) text.append(el("small", "", sub));
+      name.append(text);
+      if (row.tip || edit) {
+        const bulb = el("button", `bt-bulb ${row.tip ? "" : "plus"} ${rack.tip === i ? "on" : ""}`, row.tip ? null : "+", () => {
+          if (edit) return tipSheet(row, row.name, color(row, i));
+          rack.tip = rack.tip === i ? -1 : i;
+          drawRack();
+        });
+        if (row.tip) bulb.innerHTML = BULB;
+        bulb.setAttribute("aria-label", row.tip ? "Consejo" : "Agregar consejo");
+        name.append(bulb);
+      }
+      const cells = el("div", "bt-cells");
+      cells.dataset.row = i;
+      cells.style.setProperty("--n", to - from);
+      for (let s = from; s < to; s++) {
+        const c = el("i", s % 8 < 4 ? "" : "alt");
+        c.dataset.s = s;
+        paint(c, row.steps[s]);
+        cells.append(c);
+      }
+      line.append(name, cells);
+      box.append(line);
+      if (rack.tip === i && row.tip && !edit) box.append(tipBubble(row.tip, row.name, color(row, i)));
+    });
+    if (beat.rows.length < 16)
+      box.append(el("button", "bt-more", "+ Agregar sonido", () =>
+        soundSheet((sound, builtin) => {
+          const name = sound ? ycLib.stem(sound.name).slice(0, 40) : NAMES[builtin] ?? builtin;
+          let free = name;
+          for (let n = 2; beat.rows.some((r) => same(r.name, free)); n++) free = `${name.slice(0, 36)} ${n}`;
+          beat.rows.push({ name: free, builtin: builtin ?? guess(name), sound, level: LEVEL, tone: 0, tip: null, steps: Array(beat.bars * 16).fill(0) });
+          touched();
+          drawRack();
+        }),
+      ));
+    box.append(el("p", "bt-dim bt-hint", "Deja apretado un paso para la fuerza y los rolls."));
+    steps(box);
+    return box;
+  }
+  function paint(cell, v) {
+    cell.classList.toggle("x", v > 0);
+    cell.style.setProperty("--v", 0.35 + 0.217 * strength(v));
+    cell.textContent = rolls(v) > 1 ? String(rolls(v)) : "";
+  }
+  // A tap turns a step on or off, a sideways drag does it to every step it crosses, a long press opens its strength.
+  // A vertical drag is the page's scroll (touch-action), which cancels the press.
+  function steps(box) {
+    let press = null;
+    const at = (e) => {
+      const c = document.elementFromPoint(e.clientX, e.clientY)?.closest?.(".bt-cells i");
+      return c && box.contains(c) ? c : null;
+    };
+    const set = (c, v) => {
+      const row = S.rack.beat.rows[c.parentNode.dataset.row];
+      if (row.steps[c.dataset.s] === v) return;
+      row.steps[c.dataset.s] = v;
+      paint(c, v);
+      touched();
+    };
+    box.addEventListener("pointerdown", (e) => {
+      const c = at(e);
+      if (!c) return;
+      const row = S.rack.beat.rows[c.parentNode.dataset.row];
+      press = { c, x: e.clientX, y: e.clientY, line: c.parentNode, v: row.steps[c.dataset.s] ? 0 : 3, drag: false };
+      S.rack.busy = true;
+      press.timer = setTimeout(() => {
+        if (!press || press.drag) return;
+        const { c } = press;
+        end();
+        stepSheet(c);
+      }, 420);
+      if (e.pointerType === "touch") c.releasePointerCapture?.(e.pointerId);
+    });
+    const end = () => {
+      clearTimeout(press?.timer);
+      press = null;
+      if (S.rack) S.rack.busy = false;
+    };
+    box.addEventListener("pointermove", (e) => {
+      if (!press) return;
+      if (!press.drag && Math.abs(e.clientX - press.x) > 9) {
+        press.drag = true;
+        clearTimeout(press.timer);
+        set(press.c, press.v);
+      }
+      const c = press.drag && at(e);
+      if (c && c.parentNode === press.line) set(c, press.v);
+    });
+    box.addEventListener("pointerup", () => {
+      if (press && !press.drag) {
+        const row = S.rack.beat.rows[press.line.dataset.row];
+        set(press.c, press.v);
+        if (press.v && !player.beat) taste(row.sound, builtinOf(row), 2 ** (row.tone / 12));
+      }
+      end();
+    });
+    box.addEventListener("pointercancel", end);
+    box.addEventListener("pointerleave", end);
+    box.addEventListener("contextmenu", (e) => e.preventDefault());
+  }
+  function stepSheet(cell) {
+    const row = S.rack.beat.rows[cell.parentNode.dataset.row];
+    const s = Number(cell.dataset.s);
+    const set = (power, n) => {
+      row.steps[s] = power + 3 * (n - 1);
+      touched();
+      drawRack();
+    };
+    sheet(`${row.name} · paso ${(s % 16) + 1}`, (box) => {
+      const inner = el("div");
+      const draw = () => {
+        const v = row.steps[s] || 3;
+        inner.replaceChildren(
+          el("p", "bt-label", "Fuerza"),
+          pills([[1, "Suave"], [2, "Media"], [3, "Fuerte"]], strength(v), (p) => { set(p, rolls(v)); draw(); }),
+          el("p", "bt-label", "Golpes en este paso"),
+          pills([[1, "1"], [2, "2"], [3, "3"], [4, "4"]], rolls(v), (n) => { set(strength(v), n); draw(); }),
+        );
+      };
+      draw();
+      box.append(inner);
+    });
+  }
+
+  function tipBubble(tip, name, c) {
+    const box = el("div", "bt-tip");
+    box.style.setProperty("--c", c);
+    box.append(el("b", "", name), el("p", "", tip.text), el("small", "", `Consejo de @${S.rack.place.owner}${tip.bar ? ` · Compás ${tip.bar}` : ""}`));
+    return box;
+  }
+  function tipSheet(target, name, c) {
+    const { beat } = S.rack;
+    sheet(`Consejo: ${name}`, (box, close) => {
+      box.style.setProperty("--c", c);
+      const text = el("textarea", "bt-field");
+      text.rows = 3;
+      text.maxLength = 1000;
+      text.placeholder = "Escribe el truco de este sonido";
+      text.value = target.tip?.text ?? "";
+      let bar = target.tip?.bar ?? 0;
+      const where = el("div");
+      const draw = () => where.replaceChildren(pills([[0, "Todo el beat"], ...Array.from({ length: beat.bars }, (_, i) => [i + 1, `Compás ${i + 1}`])], bar, (b) => { bar = b; draw(); }));
+      draw();
+      box.append(text, where);
+      primary(box, "Guardar consejo", () => {
+        target.tip = text.value.trim() ? { text: text.value.trim(), bar } : null;
+        touched();
+        close();
+        drawRack();
+      });
+      if (target.tip) item(box, "Quitar", () => { target.tip = null; touched(); close(); drawRack(); }, "danger");
+      setTimeout(() => text.focus(), 50);
+    });
+  }
+  function rowSheet(i) {
+    const { beat, edit } = S.rack;
+    const row = beat.rows[i];
+    taste(row.sound, builtinOf(row), 2 ** (row.tone / 12));
+    sheet(row.name, (box, close) => {
+      box.append(el("p", "bt-dim", row.sound ? row.sound.name : row.kept ? "Suena uno parecido: el exacto es de quien hizo la página" : "Sonido de YC Studio"));
+      item(box, "🔊  Cambiar el sonido", () => {
+        close();
+        soundSheet((sound, builtin) => {
+          row.sound = sound;
+          if (builtin) row.builtin = builtin;
+          delete row.kept;
+          touched();
+          drawRack();
+        });
+      });
+      slider(box, "Volumen", row.level, [0, 1, 0.01], (v) => `${Math.round(v * 100)}%`, (v) => { row.level = v; touched(); });
+      slider(box, "Tono", row.tone, [-12, 12, 1], (v) => (v > 0 ? `+${v}` : String(v)), (v) => { row.tone = v; touched(); });
+      item(box, "✏️  Cambiar el nombre", () => {
+        close();
+        ask("Nombre", row.name, (name) => {
+          if (beat.rows.some((r) => r !== row && same(r.name, name))) throw new Error("Ya hay uno con ese nombre");
+          if (row.kept) row.was ??= row.name;
+          row.name = name.slice(0, 40);
+          touched();
+          drawRack();
+        });
+      });
+      if (edit) item(box, row.tip ? "💡  Cambiar el consejo" : "💡  Agregar un consejo", () => { close(); tipSheet(row, row.name, color(row, i)); });
+      item(box, "Vaciar los pasos", () => { row.steps.fill(0); touched(); close(); drawRack(); });
+      if (beat.rows.length > 1) item(box, "Quitar esta fila", () => { beat.rows.splice(i, 1); S.rack.tip = -1; touched(); close(); drawRack(); }, "danger");
+    });
+  }
+
+  // ---- Picking a sound: the drums that come with the page, or any of the user's ----
+  let library = null;
+  function soundSheet(onpick) {
+    sheet("Escoge un sonido", (box, close) => {
+      const find = el("input", "bt-field");
+      find.placeholder = "Buscar en tus sonidos";
+      const list = el("div", "bt-list");
+      let folder = null;
+      const line = (label, sub, hear, use) => {
+        const row = el("div", "bt-pick");
+        const text = el("button", "bt-text", null, hear);
+        text.append(el("b", "", label), el("small", "", sub));
+        row.append(text, el("button", "bt-pink", "Usar", () => { close(); use(); }));
+        list.append(row);
+      };
+      const draw = () => {
+        const q = find.value.trim().toLowerCase();
+        list.replaceChildren();
+        if (!q && folder === null) {
+          item(list, "⬆️  Subir un sonido", () => pickFile(async (file) => {
+            const sound = await uploadSound(file);
+            // Among the user's sounds too, for the next beat.
+            await api("sounds", "POST", { ...sound, folder: null });
+            close();
+            onpick(sound, null);
+          }));
+          item(list, "🥁  Sonidos de YC Studio", () => { folder = ""; draw(); });
+        }
+        if (folder !== null) item(list, "‹  Volver", () => { folder = null; draw(); });
+        if (folder === "") {
+          for (const d of DRUMS) line(NAMES[d] ?? d, "YC Studio", () => taste(null, d), () => onpick(null, d));
+          return;
+        }
+        if (!library) return list.append(el("p", "bt-dim", "Cargando tus sonidos…"));
+        const dir = (p) => p.split("/").slice(0, -1).join("/") || "Mis sonidos";
+        if (!q && folder === null) {
+          const dirs = new Map();
+          for (const s of library) dirs.set(dir(s.path), (dirs.get(dir(s.path)) ?? 0) + 1);
+          for (const [d, n] of [...dirs].sort((a, b) => a[0].localeCompare(b[0], "es"))) item(list, `📁  ${d} (${n})`, () => { folder = d; draw(); });
+          if (!dirs.size) list.append(el("p", "bt-dim", "Todavía no tienes sonidos en tu cuenta."));
+          return;
+        }
+        const words = q.split(/\s+/);
+        const hits = library.filter((s) => (folder === null || dir(s.path) === folder) && words.every((w) => s.path.toLowerCase().includes(w)));
+        for (const s of hits.slice(0, 150)) {
+          const name = s.path.split("/").pop();
+          const sound = { hash: s.hash, name };
+          line(ycLib.stem(name), dir(s.path), () => taste(sound, "Kick"), () => onpick(sound, null));
+        }
+        if (!hits.length) list.append(el("p", "bt-dim", "Nada con ese nombre."));
+        if (hits.length > 150) list.append(el("p", "bt-dim", "Hay más: escribe parte del nombre."));
+      };
+      find.addEventListener("input", draw);
+      box.append(find, list);
+      draw();
+      api("sounds/all").then(({ sounds }) => { library = sounds; if (box.isConnected) draw(); }, failed);
+    });
+  }
+  function pickFile(use) {
+    const input = el("input");
+    input.type = "file"; // no accept: iPhone greys out audio types it does not know
+    input.addEventListener("change", () => input.files[0] && use(input.files[0]).catch(failed));
+    input.click();
+  }
+  async function uploadSound(file) {
+    if (!ycLib.AUDIO.includes(ycLib.ext(file.name))) throw new Error("Elige un archivo de audio (WAV, MP3…)");
+    if (file.size > 20e6) throw new Error("Ese audio es muy grande para un solo sonido");
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    return keepSound(file.name, bytes);
+  }
+  async function keepSound(name, bytes) {
+    const hash = await ycLib.sha256(bytes);
+    await ycLib.uploadBlobs([{ name, bytes, hash }], (d, t) => d < t && toast(`Subiendo ${Math.floor((100 * d) / t)}%`, 700));
+    return { hash, name };
+  }
+
+  // ---- Notes: a small piano roll ----
+  const LOW = 24;
+  const HIGH = 96;
+  const KEY = 20; // px
+  function roll() {
+    const { rack } = S;
+    const { beat, edit } = rack;
+    const [from, to] = barsShown();
+    const box = el("div");
+    const head = el("div", "bt-sound");
+    head.style.setProperty("--c", NOTE_COLOR);
+    const pick = el("button", "bt-text", null, () => noteSound());
+    pick.append(el("b", "", beat.sound ? ycLib.stem(beat.sound.name) : beat.kept ? "Sonido parecido" : "Sonido básico"), el("small", "", "Tócalo para cambiar el sonido"));
+    head.append(pick);
+    if (beat.tip || edit) {
+      const bulb = el("button", `bt-bulb ${beat.tip ? "" : "plus"} ${rack.tip === 0 ? "on" : ""}`, beat.tip ? null : "+", () => {
+        if (edit) return tipSheet(beat, beat.name, NOTE_COLOR);
+        rack.tip = rack.tip === 0 ? -1 : 0;
+        drawRack();
+      });
+      if (beat.tip) bulb.innerHTML = BULB;
+      bulb.setAttribute("aria-label", "Consejo");
+      head.append(bulb);
+    }
+    box.append(head);
+    if (rack.tip === 0 && beat.tip && !edit) box.append(tipBubble(beat.tip, beat.name, NOTE_COLOR));
+    const view = el("div", "bt-roll");
+    const keys = el("div", "bt-keys");
+    const area = el("div", "bt-notes");
+    area.style.setProperty("--n", to - from);
+    for (let k = HIGH; k >= LOW; k--) {
+      const black = [1, 3, 6, 8, 10].includes(k % 12);
+      const b = el("button", black ? "black" : "", k % 12 === 0 ? `C${k / 12 - 1}` : "", () => hear(k));
+      keys.append(b);
+      if (black) {
+        const shade = el("u");
+        shade.style.top = `${(HIGH - k) * KEY}px`;
+        area.append(shade);
+      }
+    }
+    area.style.height = keys.style.height = `${(HIGH - LOW + 1) * KEY}px`;
+    const hear = (k) => {
+      wake();
+      if (beat.sound) taste(beat.sound, "Kick", 2 ** ((k - beat.root) / 12));
+      else tone(k, ctx.currentTime + 0.01, 0.3, 0.8);
+    };
+    const place = (n) => {
+      const e = el("i");
+      e.style.cssText = `left:${((n[0] - from) / (to - from)) * 100}%;width:${(n[1] / (to - from)) * 100}%;top:${(HIGH - n[2]) * KEY}px;opacity:${0.4 + 0.6 * n[3]}`;
+      e.note = n;
+      return e;
+    };
+    for (const n of beat.notes) if (n[0] < to && n[0] + n[1] > from) area.append(place(n));
+    for (let s = from; s < to; s++) {
+      const line = el("s");
+      line.dataset.s = s;
+      line.style.left = `${((s - from) / (to - from)) * 100}%`;
+      area.append(line);
+    }
+    // A tap puts a note or takes it off, a sideways drag gives its length, a long press opens it.
+    let press = null;
+    const spot = (e) => {
+      const r = area.getBoundingClientRect();
+      const step = from + Math.floor(((e.clientX - r.left) / r.width) * (to - from));
+      return [Math.min(to - 1, Math.max(from, step)), HIGH - Math.floor((e.clientY - r.top) / KEY)];
+    };
+    const end = () => {
+      clearTimeout(press?.timer);
+      press = null;
+      rack.busy = false;
+    };
+    area.addEventListener("pointerdown", (e) => {
+      const [step, key] = spot(e);
+      const old = beat.notes.find((n) => n[2] === key && step >= Math.floor(n[0]) && step < n[0] + n[1]);
+      press = { old, step, key, x: e.clientX, note: old };
+      rack.busy = true;
+      if (e.pointerType === "touch") e.target.releasePointerCapture?.(e.pointerId);
+      press.timer = setTimeout(() => {
+        const n = press?.old;
+        if (!n) return;
+        end();
+        noteSheet(n);
+      }, 420);
+    });
+    area.addEventListener("pointermove", (e) => {
+      if (!press || (!press.drag && Math.abs(e.clientX - press.x) < 9)) return;
+      clearTimeout(press.timer);
+      if (!press.drag) {
+        press.drag = true;
+        if (!press.note) {
+          beat.notes.push((press.note = [press.step, 1, press.key, 0.8]));
+          press.el = area.appendChild(place(press.note));
+        } else press.el = [...area.querySelectorAll("i")].find((x) => x.note === press.note);
+      }
+      press.note[1] = Math.max(1, Math.min(beat.bars * 16, spot(e)[0] + 1) - press.note[0]);
+      if (press.el) press.el.style.width = `${(press.note[1] / (to - from)) * 100}%`;
+      touched();
+    });
+    area.addEventListener("pointerup", () => {
+      if (press && !press.drag) {
+        if (press.old) beat.notes.splice(beat.notes.indexOf(press.old), 1);
+        else {
+          beat.notes.push([press.step, Math.min(2, beat.bars * 16 - press.step), press.key, 0.8]);
+          if (!player.beat) hear(press.key);
+        }
+        touched();
+        rack.roll = view.scrollTop;
+        end();
+        return drawRack();
+      }
+      end();
+    });
+    area.addEventListener("pointercancel", end);
+    area.addEventListener("contextmenu", (e) => e.preventDefault());
+    view.append(keys, area);
+    view.addEventListener("scroll", () => (rack.roll = view.scrollTop));
+    box.append(view, el("p", "bt-dim bt-hint", "Toca para poner o quitar una nota. Arrastra de lado para hacerla larga."));
+    const mid = beat.notes.length ? beat.notes.reduce((n, x) => n + x[2], 0) / beat.notes.length : 60;
+    setTimeout(() => (view.scrollTop = rack.roll ?? (HIGH - mid) * KEY - view.clientHeight / 2));
+    return box;
+  }
+  function noteSheet(n) {
+    sheet("Nota", (box, close) => {
+      slider(box, "Fuerza", n[3], [0.05, 1, 0.05], (v) => `${Math.round(v * 100)}%`, (v) => { n[3] = v; touched(); });
+      primary(box, "Listo", () => { close(); drawRack(); });
+      item(box, "Quitar nota", () => {
+        const { notes } = S.rack.beat;
+        notes.splice(notes.indexOf(n), 1);
+        touched();
+        close();
+        drawRack();
+      }, "danger");
+    });
+  }
+  const NOTE_NAMES = ["Do", "Do#", "Re", "Re#", "Mi", "Fa", "Fa#", "Sol", "Sol#", "La", "La#", "Si"];
+  const noteName = (k) => `${NOTE_NAMES[k % 12]}${Math.floor(k / 12) - 1}`;
+  function noteSound() {
+    const { beat } = S.rack;
+    sheet("Sonido de las notas", (box, close) => {
+      item(box, "🔊  Escoger de mis sonidos", () => {
+        close();
+        soundSheet((sound, builtin) => {
+          if (builtin) return toast("Ese es un drum. Escoge un 808, un bajo o una nota de tus sonidos.");
+          beat.sound = sound;
+          delete beat.kept;
+          touched();
+          drawRack();
+        });
+      });
+      if (beat.sound) {
+        slider(box, "Nota del sonido original", beat.root, [24, 84, 1], noteName, (v) => { beat.root = v; touched(); });
+        item(box, "Usar el sonido básico", () => { beat.sound = null; touched(); close(); drawRack(); });
+      }
+      item(box, "Cerrar", close);
+    });
+  }
+
+  // ---- What the owner says of a beat ----
+  function fields() {
+    const { rack } = S;
+    const { beat, place, group } = rack;
+    const box = el("div", "bt-fields");
+    const field = (label, value, action) => {
+      const b = el("button", "", null, action);
+      b.append(el("small", "", label), el("b", "", value));
+      box.append(b);
+    };
+    const pick = (title, options, value, set) =>
+      sheet(title, (sh, close) => {
+        for (const [v, label] of options) item(sh, `${v === value ? "✓  " : "     "}${label}`, () => { close(); set(v); touched(); drawRack(); });
+      });
+    field("Nombre", beat.name, () =>
+      ask("Nombre", beat.name, (name) => {
+        beat.name = name;
+        // The beats of one producer are together by their name.
+        rack.rename = group.length > 1 ? name : null;
+        touched();
+        drawRack();
+      }));
+    field("Género", beat.genre || "Ninguno", () =>
+      sheet("Género", (sh, close) => {
+        for (const g of genresOf(place)) item(sh, `${same(g, beat.genre) ? "✓  " : "     "}${g}`, () => { close(); beat.genre = g; touched(); drawRack(); });
+        item(sh, "+  Otro", () => { close(); ask("Género", "", (g) => { beat.genre = g.slice(0, 40); touched(); drawRack(); }); });
+      }));
+    field("Tipo", { general: "General", replica: "Réplica", estilo: "Estilo" }[beat.type], () => pick("Tipo", [["general", "General: el primero del género"], ["replica", "Réplica: igual al original"], ["estilo", "Estilo: parecido"]], beat.type, (v) => (beat.type = v)));
+    if (place.own) field("Kit", beat.open ? "Invitados" : "Solo yo", () => pick("¿Quién oye los sonidos exactos?", [[false, "Solo yo: los demás oyen uno parecido"], [true, "También mis invitados"]], beat.open, (v) => (beat.open = v)));
+    if (group.length > 1) field("Qué cambia", beat.label || "Solo", () => ask("¿Qué cambia en este?", beat.label, (v) => { beat.label = v.slice(0, 40); touched(); drawRack(); }, { hint: "Por ejemplo Open hat" }));
+    return box;
+  }
+
+  function rackMenu() {
+    const { rack } = S;
+    const { beat, place, row, edit } = rack;
+    sheet(beat.name, (box, close) => {
+      const act = (label, fn, cls) => item(box, label, async () => {
+        close();
+        try {
+          await fn();
+        } catch (err) {
+          failed(err);
+        }
+      }, cls);
+      if (!melody(beat)) act("🥁  Cambiar todo el kit, mismo ritmo", kitSheet);
+      act("↔️  Largo: " + plural(beat.bars, "compás", "compases"), () =>
+        sheet("Largo", (sh, done) => sh.append(pills([1, 2, 4].map((n) => [n, plural(n, "compás", "compases")]), beat.bars, (n) => { resize(beat, n); rack.bar = 0; touched(); done(); drawRack(); }))));
+      if (edit) act("💾  Guardar mi copia", async () => { await saveCopy(); toast("Guardado en Mis copias ✓"); });
+      if (edit && !row.fresh && place.own) act("🕘  Versiones anteriores", () => historySheet(row));
+      if (place.own && !place.copies && row.draft && row.data) act("Botar el borrador", async () => { rack.dirty = false; await api(`beats/${row.id}`, "PUT", { page: place.page.id, beat: row.data }); await afterSave(row.id); });
+      if (place.copies) act("Borrar esta copia", async () => { await api(`beats/copies/${row.id}`, "DELETE"); closeRack(); await reload(); }, "danger");
+      else if (may(place, "remove") && !row.fresh)
+        act("Quitar de la página", async () => {
+          await api(`beats/${row.id}/remove`, "POST", { ...ownerOf(place), page: place.page.id });
+          closeRack();
+          toast(place.own ? "Quitado. Sigue en tu nube: está en el + ✓" : "Quitado de la página ✓", 4000);
+          await reload();
+        }, "danger");
+      item(box, "Cerrar", close);
+    });
+  }
+  function resize(beat, bars) {
+    const n = bars * 16;
+    if (melody(beat)) beat.notes = beat.notes.filter((x) => x[0] < n);
+    // Longer, it repeats what there was.
+    else for (const r of beat.rows) r.steps = Array.from({ length: n }, (_, i) => r.steps[i % r.steps.length]);
+    beat.bars = bars;
+  }
+  function kitSheet() {
+    const { beat } = S.rack;
+    const kits = [];
+    for (const p of places) for (const r of visible(p)) {
+      const b = shown(r);
+      if (!melody(b) && b.rows.some((x) => x.sound) && !kits.some((k) => k.name === b.name)) kits.push({ name: b.name, where: placeName(p), rows: b.rows });
+    }
+    sheet("Usar el kit de…", (box, close) => {
+      const use = (rows) => {
+        for (const r of beat.rows) {
+          const from = rows?.find((x) => same(x.name, r.name)) ?? rows?.find((x) => builtinOf(x) === builtinOf(r));
+          if (rows && !from?.sound) continue;
+          Object.assign(r, { sound: rows ? from.sound : null, tone: from?.tone ?? 0, level: from?.level ?? LEVEL });
+          delete r.kept;
+        }
+        touched();
+        close();
+        drawRack();
+      };
+      item(box, "🥁  YC Studio", () => use(null));
+      for (const k of kits) item(box, `${k.name} · ${k.where}`, () => use(k.rows));
+      if (!kits.length) box.append(el("p", "bt-dim", "Cuando pongas tus sonidos en un beat, su kit sale aquí."));
+    });
+  }
+  async function historySheet(row) {
+    const { versions } = await api(`beats/${row.id}/history`);
+    sheet("Versiones anteriores", (box, close) => {
+      if (!versions.length) box.append(el("p", "bt-dim", "Todavía no hay: salen cuando cambies este beat."));
+      for (const v of versions)
+        item(box, `${new Date(v.created).toLocaleString("es", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })} · @${v.by}`, () => {
+          close();
+          S.rack.beat = clone(v.beat);
+          S.rack.bar = 0;
+          touched();
+          drawRack();
+          toast("Óyela, y si es la que quieres, toca Guardar en la página", 4500);
+        });
+    });
+  }
+
+  async function saveBeat(draft) {
+    const { rack } = S;
+    const { place, row, beat, group } = rack;
+    const target = { ...ownerOf(place), page: place.page.id };
+    await api(`beats/${row.id}`, "PUT", { ...target, beat, ...(draft ? { draft: true } : {}) });
+    if (rack.rename)
+      for (const r of group.filter((r) => r !== row && !r.fresh)) {
+        if (r.data && !draft) await api(`beats/${r.id}`, "PUT", { ...target, beat: { ...r.data, name: rack.rename } });
+        if (r.draft || draft) await api(`beats/${r.id}`, "PUT", { ...target, beat: { ...(r.draft ?? r.data), name: rack.rename }, draft: true });
+      }
+    rack.dirty = false;
+    await afterSave(row.id);
+  }
+  // The rack goes on open on what was saved.
+  async function afterSave(id) {
+    const { bar } = S.rack;
+    const playing = player.beat === S.rack.beat;
+    await fetchPlaces();
+    const group = groupsOf(S.place, null).find((g) => g.some((r) => r.id === id));
+    if (!group) closeRack();
+    else {
+      const index = group.findIndex((r) => r.id === id);
+      const row = group[index];
+      const edit = S.edit && !S.place.copies;
+      S.rack = { place: S.place, group, index, row, edit, beat: clone(shown(row, edit)), bar, dirty: false, tip: -1 };
+      if (playing) player.beat = S.rack.beat;
+      const genre = S.rack.beat.genre;
+      if (S.genre && genre && !same(S.genre, genre)) S.genre = genre;
+    }
+    render();
+  }
+  async function saveCopy() {
+    const { rack } = S;
+    const id = rack.place.copies ? rack.row.id : newId();
+    await api(`beats/copies/${id}`, "PUT", { source: rack.row.id, beat: rack.beat });
+    rack.dirty = false;
+    if (rack.place.copies) return afterSave(id);
+    await fetchPlaces();
+  }
+
+  // ---- To the editor ----
+  // What `src/app/beats.rs` reads: a ZIP of beat.json and the samples it plays.
+  async function pack(beat, options) {
+    const files = new Map();
+    const keep = async (sound) => {
+      if (!sound) return undefined;
+      const ext = ycLib.AUDIO.includes(ycLib.ext(sound.name)) ? ycLib.ext(sound.name) : "wav";
+      // Two sounds of one name must not take each other's place in the user's folder.
+      const path = `${ycLib.stem(sound.name).replace(/[/\\:*?"<>|\u0000-\u001f]/g, "_").replace(/ \([0-9a-f]{6}\)$/, "")} (${sound.hash.slice(0, 6)}).${ext}`;
+      if (!files.has(path)) files.set(path, ycLib.getBlob(sound.hash));
+      await files.get(path);
+      return path;
+    };
+    const json = { ...options, name: beat.name, bars: beat.bars, swing: beat.swing };
+    if (melody(beat)) Object.assign(json, { notes: beat.notes, file: await keep(beat.sound), root: beat.root });
+    else
+      json.rows = await Promise.all(
+        beat.rows.map(async (r) => ({
+          name: r.name,
+          builtin: r.sound ? builtinOf(r) : r.builtin && !r.builtin.includes("/") ? builtinOf(r) : r.builtin || builtinOf(r),
+          file: await keep(r.sound),
+          level: r.level,
+          tone: r.tone,
+          hits: r.steps.flatMap((v, s) => Array.from({ length: rolls(v) }, (_, k) => [s, k / rolls(v), VOLUME[strength(v)]])),
+        })),
+      );
+    const entries = [{ path: "beat.json", bytes: new TextEncoder().encode(JSON.stringify(json)) }];
+    for (const [path, bytes] of files) entries.push({ path, bytes: await bytes });
+    return new File([ycLib.writeZip(entries)], "beat.ycbeat", { type: "application/octet-stream" });
+  }
+  const HANDOVER = "ycBeat";
+  async function toStudio() {
+    const { rack } = S;
+    const { beat, row } = rack;
+    const { song } = await api("songs", "POST", { name: beat.name, folder: null });
+    sessionStorage.setItem(HANDOVER, JSON.stringify({ song: song.id, beat }));
+    api("beats/used", "POST", { beat, source: row.id }).catch(() => {});
+    rack.dirty = false;
+    stop();
+    location.href = `studio.html?song=${enc(song.id)}`;
+  }
+  // The beat the library sent to the new song `id`, once.
+  async function handed(id) {
+    const sent = JSON.parse(sessionStorage.getItem(HANDOVER) ?? "null");
+    if (sent?.song !== id) return null;
+    const file = await pack(sent.beat, { mode: "new", tempo: sent.beat.bpm, at: 0, len: 8 });
+    return { file, done: () => sessionStorage.removeItem(HANDOVER) };
+  }
+
+  // ---- Over the song ----
+  // `state` and `files` are what `src/app/beats.rs` (`export`) says the song plays; `drop` hands a file to the editor.
+  function studio({ state, files, drop }) {
+    const song = JSON.parse(state);
+    sheet("Beats", (box, close) => {
+      const big = (title, sub, action, cls) => {
+        const b = item(box, "", () => { close(); action(); }, `two ${cls}`);
+        b.replaceChildren(el("b", "", title), el("small", "", sub));
+      };
+      big("Usar un beat listo", "Drums o melodías de tus páginas", () => trySheet(song, drop), "strong");
+      if (song.channels.length) big("Guardar de esta canción", "Pásalo a una de tus páginas", () => keepSheet(song, files), "");
+      else box.append(el("p", "bt-dim", `Para guardar uno de esta canción, ponte en el compás donde suena. Ahora estás en el ${song.bar + 1}.`));
+    });
+  }
+
+  async function trySheet(song, drop) {
+    try {
+      await fetchPlaces();
+    } catch (err) {
+      return failed(err);
+    }
+    let place = S.place;
+    let genre = genresOf(place)[0] ?? null;
+    let on = null; // { group, index }
+    let len = 8;
+    let from = song.bar;
+    let replace = Boolean(song.drums);
+    let trying = false;
+    let turn = 0;
+    const cancel = async () => {
+      turn++;
+      if (trying) drop(await command("cancel"));
+      trying = false;
+    };
+    const command = async (mode) => new File([ycLib.writeZip([{ path: "beat.json", bytes: new TextEncoder().encode(JSON.stringify({ mode })) }])], "beat.ycbeat");
+    const start = async () => {
+      const mine = ++turn;
+      const beat = shown(on.group[on.index], false);
+      try {
+        const file = await pack(beat, { mode: "try", at: from, len, replace: replace && !melody(beat) });
+        if (mine !== turn) return;
+        drop(file);
+        trying = true;
+      } catch (err) {
+        if (mine === turn) on = null;
+        failed(err);
+      }
+      draw();
+    };
+    const bg = shell("bt-bg bt-clear");
+    const box = el("div", "bt-sheet bt-try");
+    bg.append(box);
+    document.body.append(bg);
+    const close = async (keep) => {
+      if (!keep) await cancel();
+      bg.remove();
+    };
+    bg.addEventListener("click", (e) => e.target === bg && close(false));
+    const draw = () => {
+      const scroll = box.querySelector(".bt-list")?.scrollTop ?? 0;
+      const head = el("div", "bt-tryhead");
+      head.append(el("h2", "", "Beats"), el("span", "bt-dim", `Al tempo de tu canción, ${Math.round(song.bpm)}`), el("button", "bt-round", "✕", () => close(false)));
+      const parts = [head];
+      if (places.length > 1) parts.push(pills(places.map((p) => [p, placeName(p)]), place, (p) => { place = p; genre = genresOf(p)[0] ?? null; draw(); }, "thin"));
+      const gs = genresOf(place);
+      if (gs.length) parts.push(pills(gs.map((g) => [g, g]), genre, (g) => { genre = g; draw(); }));
+      const list = el("div", "bt-list");
+      for (const group of groupsOf(place, genre)) {
+        const active = on?.group.some((r) => r.id === group[0].id);
+        const index = active ? on.index : 0;
+        const b = shown(group[index], false);
+        const line = el("div", `bt-pick bt-tryrow ${active ? "on" : ""}`);
+        const button = el("button", `bt-play ${active ? "on" : ""}`);
+        button.setAttribute("aria-label", "Probar");
+        const text = el("div");
+        text.append(el("b", "", b.name), el("small", "", group.length > 1 ? `Beat ${index + 1} de ${group.length}` : `Hecho a ${b.bpm} BPM`));
+        line.append(button, text, mini(b));
+        line.addEventListener("click", async () => {
+          if (active) {
+            on = null;
+            draw();
+            return cancel();
+          }
+          on = { group, index: 0 };
+          draw();
+          start();
+        });
+        list.append(line);
+        if (active) {
+          if (group.length > 1) list.append(pills(group.map((r, i) => [i, `Beat ${i + 1}`]), index, (i) => { on.index = i; draw(); start(); }, "thin"));
+          // Half or double time counts as the same tempo.
+          const ratio = song.bpm / b.bpm;
+          if (Math.min(...[0.5, 1, 2].map((r) => Math.abs(Math.log2(ratio / r)))) > 0.25) list.append(el("p", "bt-note", `Este se hizo a ${b.bpm} BPM y tu canción va a ${Math.round(song.bpm)}: puede sonar distinto.`));
+          if (b.tip || b.rows?.some((r) => r.tip)) for (const r of melody(b) ? [b] : b.rows) if (r.tip) list.append(el("p", "bt-note", `💡 ${r.name}: ${r.tip.text}`));
+        }
+      }
+      if (!list.children.length) list.append(el("p", "bt-dim", "Aquí no hay nada todavía."));
+      const where = el("div", "bt-from");
+      const move = (by) => {
+        from = Math.max(0, from + by);
+        draw();
+        if (on) start();
+      };
+      where.append(el("span", "", "Empieza en el compás"), el("button", "", "−", () => move(-1)), el("b", "", String(from + 1)), el("button", "", "+", () => move(1)));
+      parts.push(list, where, pills([[4, "4 compases"], [8, "8 compases"], [0, "Toda"]], len, (n) => { len = n; draw(); if (on) start(); }));
+      if (song.drums) parts.push(el("p", "bt-label", "Tu canción ya tiene drums"), pills([[true, "Reemplazar"], [false, "Sumar"]], replace, (v) => { replace = v; draw(); if (on) start(); }));
+      box.replaceChildren(...parts);
+      const put = primary(box, "Poner en la canción", async () => {
+        if (!on || !trying) return toast("Escoge uno primero");
+        const row = on.group[on.index];
+        turn++;
+        drop(await command("keep"));
+        close(true);
+        api("beats/used", "POST", { beat: shown(row, false), source: row.id }).catch(() => {});
+        toast("Listo ✓ Lo puedes editar en el rack");
+      });
+      put.classList.toggle("off", !on);
+      list.scrollTop = scroll;
+    };
+    draw();
+  }
+
+  // The song's hits as steps: their swing taken off, and those that share a step as a roll.
+  function toSteps(hits, bars) {
+    const steps = Array(bars * 16).fill(0);
+    const counts = new Map();
+    for (const [at, vel] of hits) {
+      const s = Math.floor(at + 0.12);
+      if (s < 0 || s >= steps.length) continue;
+      const c = counts.get(s) ?? { n: 0, vel: 0 };
+      counts.set(s, { n: c.n + 1, vel: Math.max(c.vel, vel) });
+    }
+    for (const [s, { n, vel }] of counts) steps[s] = (vel < 0.58 ? 1 : vel < 0.86 ? 2 : 3) + 3 * (Math.min(4, n) - 1);
+    return steps;
+  }
+  const plainName = (name) => name.replace(/ \([0-9a-f]{6}\)(?=\.[^.]+$|$)/, "");
+  function fromSong(ch, bpm) {
+    const beat = { name: ch.name, genre: "", type: "estilo", bpm: Math.round(bpm), swing: ch.swing ?? 0, bars: 2, open: false, order: Date.now(), label: "" };
+    if (ch.notes) return { ...beat, notes: ch.notes, sound: null, root: 60, tip: null };
+    const names = new Set();
+    beat.rows = ch.rows.slice(0, 16).map((r) => {
+      let name = plainName(r.name).slice(0, 36);
+      for (let n = 2; names.has(name.toLowerCase()); n++) name = `${plainName(r.name).slice(0, 36)} ${n}`;
+      names.add(name.toLowerCase());
+      return { name, builtin: r.builtin || guess(`${r.name} ${r.sample}`), file: r.file, sound: null, level: r.level, tone: r.tone, tip: null, steps: toSteps(r.hits, 2) };
+    });
+    return beat;
+  }
+
+  async function keepSheet(song, files) {
+    try {
+      await fetchPlaces();
+    } catch (err) {
+      return failed(err);
+    }
+    const found = song.channels.map((ch) => fromSong(ch, song.bpm));
+    let pick = Math.max(0, found.findIndex((b) => !melody(b)));
+    let page = null;
+    let genre = null;
+    const NEW = "Melodías";
+    const bg = shell("bt-rack bt-over");
+    document.body.append(bg);
+    const name = el("input", "bt-field");
+    name.placeholder = "Nombre";
+    name.maxLength = 60;
+    name.value = "Mi beat";
+    let created = null;
+    const draw = () => {
+      const beat = found[pick];
+      const kind = melody(beat) ? "notes" : "steps";
+      const pages = places.filter((p) => p.own && !p.copies && p.page.kind === kind);
+      if (created && created.kind !== kind) created = null;
+      if (!created && !pages.includes(page)) page = pages[0] ?? null;
+      if (!page && !created) created = { name: NEW, kind };
+      const head = el("div", "bt-head");
+      head.append(el("button", "bt-round", "✕", () => bg.remove()), el("h2", "", "Guardar en una página"));
+      const body = el("div", "bt-body");
+      body.append(el("p", "bt-label", "¿Qué guardas?"));
+      found.forEach((b, i) => {
+        const row = el("button", `bt-pick bt-what ${i === pick ? "on" : ""}`, null, () => { pick = i; genre = null; draw(); });
+        const text = el("div");
+        text.append(el("b", "", song.channels[i].name), el("small", "", melody(b) ? plural(b.notes.length, "nota", "notas") : plural(b.rows.length, "sonido", "sonidos")));
+        row.append(el("i", "bt-check", i === pick ? "✓" : ""), text, mini(b));
+        body.append(row);
+      });
+      body.append(el("p", "bt-label", "¿En qué página?"));
+      const where = pills(pages.map((p) => [p, p.page.name]), created ? null : page, (p) => { page = p; created = null; genre = null; draw(); }, "wrap");
+      if (created) where.append(el("button", "on", created.name));
+      where.append(el("button", "line", "+ Nueva", () => ask("Nueva página", "", (n) => { created = { name: n.slice(0, 40), kind }; genre = null; draw(); }, { hint: "Por ejemplo Mis drums" })));
+      body.append(where);
+      const gs = created ? [] : genresOf(page);
+      genre ??= gs[0] ?? "";
+      const which = pills([...new Set([...gs, ...(genre ? [genre] : [])])].map((g) => [g, g]), genre, (g) => { genre = g; draw(); }, "wrap");
+      which.append(el("button", "line", "+ Otro", () => ask("Género", "", (g) => { genre = g.slice(0, 40); draw(); })));
+      body.append(el("p", "bt-label", "Género"), which, el("p", "bt-label", "Nombre"), name);
+      const lost = beat.rows?.filter((r) => !r.file && !song.channels[pick].rows.some((x) => plainName(x.name) === r.name && x.builtin)).length;
+      body.append(el("p", "bt-dim", `Se guarda ${kind === "notes" ? "con sus notas, sin el plugin," : "con sus mismos sonidos"} a ${beat.bpm} BPM: los compases ${song.bar + 1} y ${song.bar + 2}. Solo lo ves tú hasta que lo publiques.${lost ? ` ${plural(lost, "sonido viene", "sonidos vienen")} de un paquete y se ${lost === 1 ? "cambia" : "cambian"} por uno parecido.` : ""}`));
+      const foot = el("div", "bt-foot");
+      primary(foot, "Guardar", async () => {
+        if (!name.value.trim()) return name.focus();
+        const out = { ...clone(beat), name: name.value.trim(), genre };
+        for (const r of out.rows ?? []) {
+          const file = r.file && files.find((f) => f.path === r.file);
+          if (file) r.sound = await keepSound(plainName(r.file.split("/").pop()), file.bytes);
+          delete r.file;
+        }
+        let id = page?.page.id;
+        if (created) {
+          id = newId();
+          await api(`beats/pages/${id}`, "PUT", { ...created, genres: genre ? [genre] : [] });
+        }
+        const beatId = newId();
+        await api(`beats/${beatId}`, "PUT", { page: id, beat: out, draft: true });
+        api("beats/used", "POST", { beat: out, source: beatId, kind: "song" }).catch(() => {});
+        bg.remove();
+        toast(`Guardado en ${created?.name ?? page.page.name} ✓ Está en Biblioteca > Beats`, 4500);
+      });
+      const scroll = bg.querySelector(".bt-body")?.scrollTop ?? 0;
+      bg.replaceChildren(head, body, foot);
+      body.scrollTop = scroll;
+    };
+    draw();
+  }
+
+  // ---- Looks ----
+  let styled = false;
+  function style() {
+    if (styled) return;
+    styled = true;
+    const css = document.createElement("style");
+    css.textContent = CSS;
+    document.head.append(css);
+  }
+  const CSS = `
+  .bt, .bt * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  .bt { --pink: #ff4f6d; --orange: #ff9250; --card: #1b1e25; --cell: #23272f; --dim: #9aa3b2; color: #f2f4f7;
+    font: 16px/1.3 system-ui, -apple-system, "Segoe UI", sans-serif; -webkit-user-select: none; user-select: none; }
+  .bt button, .bt input, .bt textarea { font: inherit; color: inherit; }
+  .bt button { border: 0; background: none; padding: 0; cursor: pointer; text-align: inherit; touch-action: manipulation; }
+  .bt input, .bt textarea { -webkit-user-select: text; user-select: text; }
+  .bt h2 { margin: 0; font-size: 24px; font-weight: 800; letter-spacing: -.02em; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bt h5 { margin: 18px 0 8px; font-size: 13px; font-weight: 600; color: var(--dim); }
+  .bt b { font-weight: 700; } .bt small { color: var(--dim); font-size: 13px; display: block; }
+  .bt-dim { color: var(--dim); font-size: 14px; } .bt-pad { padding: 30px 6px; text-align: center; }
+  .bt-page { padding: 12px 16px 40px; }
+  body.bt-deep header, body.bt-deep .tabs { display: none; }
+  body.bt-lock { overflow: hidden; }
+  .bt-pills { display: flex; gap: 8px; overflow-x: auto; scrollbar-width: none; padding: 4px 0 10px; flex: none; }
+  .bt-pills::-webkit-scrollbar, .bt-versions::-webkit-scrollbar { display: none; }
+  .bt-pills.wrap { flex-wrap: wrap; }
+  .bt .bt-pills button { flex: none; background: #262a32; color: #c9d0db; border-radius: 999px; padding: 9px 15px; font-size: 14px; font-weight: 600; white-space: nowrap; }
+  .bt .bt-pills.thin button { padding: 6px 12px; font-size: 13px; }
+  .bt .bt-pills button.on { background: #fff; color: #101114; }
+  .bt .bt-pills button.line { background: none; box-shadow: inset 0 0 0 1.5px #4a505c; }
+  .bt-share { display: flex; align-items: center; gap: 10px; margin: 2px 0 14px; }
+  .bt-share > div { flex: 1; min-width: 0; }
+  .bt-share b, .bt-share small { display: block; overflow: hidden; text-overflow: ellipsis; }
+  .bt .bt-pink { background: var(--pink); color: #fff; font-weight: 700; font-size: 14px; border-radius: 999px; padding: 9px 16px; flex: none; }
+  .bt .bt-pink:disabled { background: #2d323b; }
+  .bt .bt-dots { font-size: 22px; line-height: 1; color: var(--dim); padding: 8px 6px; flex: none; }
+  .bt-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .bt .bt-card { position: relative; display: block; background: var(--card); border-radius: 16px; padding: 14px; min-width: 0; cursor: pointer; }
+  .bt-card b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bt-card b.big { font-size: 18px; margin-top: 12px; }
+  .bt .bt-add { display: grid; place-items: center; min-height: 120px; background: none; box-shadow: inset 0 0 0 1.5px #343a45; color: var(--dim); font-weight: 600; }
+  .bt-card.on { box-shadow: 0 0 0 2px #fff; }
+  .bt-large { box-shadow: inset 0 0 0 1.5px var(--pink); margin: 4px 0 6px; }
+  .bt-stack { background: #262b34; box-shadow: inset 0 0 0 1px #4b5563; margin-bottom: 12px; }
+  .bt-stack::before, .bt-stack::after { content: ""; position: absolute; left: 0; right: 0; bottom: -5px; height: 30px; border: 1px solid #4b5563; border-top: 0; border-radius: 0 0 16px 16px; pointer-events: none; }
+  .bt-stack::after { bottom: -10px; opacity: .5; }
+  .bt-top { display: flex; gap: 8px; align-items: flex-start; margin-bottom: 10px; }
+  .bt-top > div { flex: 1; min-width: 0; } .bt-top b { font-size: 15px; }
+  .bt-mini { display: block; width: 100%; }
+  .bt-large .bt-mini { height: 62px; }
+  .bt-tags { display: flex; gap: 6px; margin-top: 10px; }
+  .bt-tags i { font-style: normal; font-size: 12px; font-weight: 700; border-radius: 999px; padding: 4px 10px; background: #143733; color: #7ce9d3; }
+  .bt-tags i.general { background: var(--pink); color: #fff; } .bt-tags i.replica { background: #4a2a12; color: #ffb27d; }
+  .bt-tags i.draft { background: #3a3f49; color: #dfe4ec; }
+  .bt .bt-play { width: 36px; height: 36px; border-radius: 50%; background: #fff; flex: none; position: relative; }
+  .bt-play::before { content: ""; position: absolute; left: 14px; top: 11px; border: 7px solid transparent; border-left: 11px solid #101114; border-right: 0; }
+  .bt .bt-play.on { background: var(--pink); }
+  .bt-play.on::before { left: 12px; top: 12px; width: 12px; height: 12px; border: 0; background: #fff; border-radius: 2px; }
+  .bt .bt-play.big { width: 46px; height: 46px; }
+  .bt-play.big::before { left: 18px; top: 14px; border-width: 9px 0 9px 14px; } .bt-play.big.on::before { left: 16px; top: 16px; width: 14px; height: 14px; border: 0; }
+  .bt-head { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+  .bt .bt-round { width: 38px; height: 38px; border-radius: 50%; background: #262a32; text-align: center; font-size: 17px; flex: none; }
+  .bt .bt-plus { width: 36px; height: 36px; border-radius: 50%; background: var(--pink); color: #fff; font-size: 24px; line-height: 34px; text-align: center; flex: none; margin-left: auto; } .bt .bt-share .bt-plus { margin: 0; }
+  .bt .bt-editor { box-shadow: inset 0 0 0 1.5px #4a505c; border-radius: 999px; padding: 8px 15px; font-size: 14px; font-weight: 600; flex: none; }
+  .bt .bt-editor.on { background: var(--orange); color: #1b1108; box-shadow: none; }
+  .bt-over { position: fixed; inset: 0; z-index: 25; background: #101114; }
+  .bt-rack.bt-over { display: flex; flex-direction: column; padding: calc(12px + env(safe-area-inset-top)) calc(14px + env(safe-area-inset-right)) calc(12px + env(safe-area-inset-bottom)) calc(14px + env(safe-area-inset-left)); }
+  .bt-body { flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; touch-action: pan-y; overscroll-behavior: contain; }
+  .bt-foot { display: flex; gap: 10px; padding-top: 10px; }
+  .bt .bt-go { display: block; width: 100%; background: var(--pink); color: #fff; font-weight: 700; text-align: center; border-radius: 14px; padding: 15px 10px; margin-top: 10px; }
+  .bt .bt-go.gray { background: #2d323b; } .bt .bt-go:disabled, .bt .bt-go.off { opacity: .55; } .bt-foot .bt-go { margin: 0; flex: 1; font-size: 15px; }
+  .bt-warn { background: #4a2a12; color: #ffcfa8; border-radius: 10px; text-align: center; font-weight: 600; font-size: 14px; padding: 9px; margin-bottom: 10px; }
+  .bt-versions { display: flex; gap: 8px; overflow-x: auto; margin-bottom: 12px; scrollbar-width: none; }
+  .bt .bt-versions button { background: var(--cell); border-radius: 12px; padding: 9px 13px; min-width: 92px; flex: 1 0 auto; max-width: 160px; }
+  .bt-versions b { display: block; font-size: 15px; } .bt .bt-versions .on { background: #fff; color: #101114; } .bt-versions .on small { color: #4b5563; }
+  .bt .bt-versions .line { background: none; box-shadow: inset 0 0 0 1.5px #4a505c; }
+  .bt-transport { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
+  .bt .bt-num b { display: block; font-size: 18px; } .bt-num small { font-size: 12px; }
+  .bt-bars { margin-left: auto; display: flex; gap: 8px; }
+  .bt .bt-bars button { background: var(--cell); border-radius: 10px; padding: 11px 12px; font-size: 14px; font-weight: 700; min-width: 40px; text-align: center; }
+  .bt .bt-bars .on { background: var(--orange); color: #1b1108; }
+  .bt-row { display: flex; gap: 8px; margin-bottom: 6px; height: 54px; }
+  .bt-name { width: 112px; flex: none; background: var(--cell); border-radius: 10px; display: flex; align-items: center; color: var(--c); }
+  .bt-name.diff { box-shadow: inset 0 0 0 2px var(--c); }
+  .bt .bt-name > button:first-child { flex: 1; min-width: 0; height: 100%; padding: 0 4px 0 9px; }
+  .bt-name b { display: block; font-size: 14px; line-height: 1.15; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
+  .bt-name small { font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
+  .bt .bt-bulb { width: 28px; height: 28px; border-radius: 50%; margin-right: 6px; flex: none; display: grid; place-items: center; color: var(--c); background: color-mix(in srgb, var(--c) 26%, transparent); position: relative; }
+  .bt-bulb::after { content: ""; position: absolute; inset: -10px -6px; }
+  .bt .bt-bulb.on { background: var(--c); color: #101114; } .bt .bt-bulb.plus { background: none; border: 1.5px dashed #5b6370; color: var(--dim); }
+  .bt-cells { flex: 1; display: grid; grid-template-columns: repeat(var(--n), 1fr); gap: 2px; touch-action: pan-y; }
+  .bt-cells i { font-style: normal; background: #2b2f37; border-radius: 4px; display: grid; place-items: end center; font-size: 10px; font-weight: 800; color: #101114; padding-bottom: 3px; }
+  .bt-cells i.alt { background: #3a404a; }
+  .bt-cells i.x { background: color-mix(in srgb, var(--c) calc(var(--v) * 100%), #2b2f37); }
+  .bt-cells i.now { box-shadow: 0 0 0 1.5px #fff; }
+  .bt .bt-more { width: 112px; text-align: center; color: var(--dim); font-size: 13px; font-weight: 600; box-shadow: inset 0 0 0 1.5px #343a45; border-radius: 10px; padding: 12px 6px; }
+  .bt-hint { margin: 10px 0; font-size: 13px; }
+  .bt-tip { background: #262b34; border: 1.5px solid var(--c); border-radius: 14px; padding: 12px 14px; margin: 2px 0 10px; }
+  .bt-tip b { color: var(--c); } .bt-tip p { margin: 4px 0 6px; overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; }
+  .bt-fields { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 8px 0; }
+  .bt .bt-fields button { background: var(--card); border-radius: 12px; padding: 10px 12px; min-width: 0; } .bt-fields b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bt-sound { display: flex; align-items: center; background: var(--cell); border-radius: 10px; margin-bottom: 8px; }
+  .bt .bt-text { flex: 1; min-width: 0; padding: 9px 12px; } .bt-text b, .bt-text small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .bt-sound b { color: var(--c); }
+  .bt-roll { display: flex; height: min(52vh, 460px); overflow-y: auto; border-radius: 10px; background: #1a1d23; touch-action: pan-y; overscroll-behavior: contain; }
+  .bt-keys { width: 44px; flex: none; }
+  .bt .bt-keys button { display: block; width: 100%; height: 20px; background: #d6dbe3; color: #101114; font-size: 11px; font-weight: 700; padding-left: 6px; box-shadow: inset 0 -1px #a8afba; } .bt .bt-keys .black { background: #30353e; box-shadow: none; }
+  .bt-notes { position: relative; flex: 1; touch-action: pan-y; }
+  .bt-notes u { position: absolute; left: 0; right: 0; height: 20px; background: rgba(0,0,0,.28); pointer-events: none; }
+  .bt-notes s { position: absolute; top: 0; bottom: 0; width: calc(100% / var(--n)); border-left: 1px solid #2b2f37; pointer-events: none; } .bt-notes s:nth-of-type(4n+1) { border-color: #49505c; }
+  .bt-notes s.now { background: rgba(255,255,255,.12); }
+  .bt-notes i { position: absolute; height: 18px; margin-top: 1px; background: #3ee6c4; border-radius: 4px; border-right: 3px solid rgba(0,0,0,.35); }
+  .bt-bg { position: fixed; inset: 0; background: rgba(0,0,0,.55); z-index: 40; display: flex; align-items: flex-end; justify-content: center; }
+  .bt-bg.bt-clear { background: none; z-index: 30; }
+  .bt-sheet { width: 100%; max-width: 520px; max-height: 88vh; overflow-y: auto; background: #1f232a; border-radius: 20px 20px 0 0; padding: 14px 16px calc(16px + env(safe-area-inset-bottom)); touch-action: pan-y; overscroll-behavior: contain; }
+  .bt-sheet h3 { margin: 2px 2px 10px; font-size: 17px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bt .bt-item { display: block; width: 100%; padding: 13px 4px; border-radius: 10px; overflow: hidden; text-overflow: ellipsis; }
+  .bt .bt-item.strong { background: var(--pink); color: #fff; padding: 14px; font-weight: 700; margin-bottom: 8px; border-radius: 14px; } .bt .bt-item.two { padding: 14px; background: #2b3039; border-radius: 14px; margin-bottom: 8px; } .bt .bt-item.two.strong { background: var(--pink); } .bt-item.two.strong small { color: #ffe1e6; } .bt-item.two b { display: block; }
+  .bt .danger { color: #ff7a7a; }
+  .bt .bt-field { width: 100%; background: #101114; border: 1.5px solid #343a45; border-radius: 12px; padding: 12px; margin: 4px 0 8px; font-size: 16px; resize: none; outline: none; } .bt .bt-field:focus { border-color: var(--orange); }
+  .bt-label { color: var(--dim); font-size: 14px; margin: 12px 0 4px; }
+  .bt-list { max-height: 48vh; overflow-y: auto; touch-action: pan-y; overscroll-behavior: contain; }
+  .bt .bt-pick { display: flex; width: 100%; align-items: center; gap: 12px; background: #15171c; border-radius: 14px; padding: 10px 12px; margin-bottom: 8px; }
+  .bt-pick > div { flex: 1; min-width: 0; } .bt-pick b, .bt-pick small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bt-pick .bt-mini { width: 34%; max-width: 150px; flex: none; } .bt .bt-pick .bt-text { padding: 2px 0; }
+  .bt-pick.on { box-shadow: inset 0 0 0 1.5px var(--pink); }
+  .bt-check { width: 24px; height: 24px; border-radius: 7px; border: 2px solid #4a505c; display: grid; place-items: center; font: 900 13px/1 system-ui; flex: none; } .on > .bt-check { background: var(--pink); border-color: var(--pink); }
+  .bt-note { background: #2b3039; border-radius: 10px; padding: 9px 12px; margin: 0 0 8px; font-size: 14px; }
+  .bt-from { display: flex; align-items: center; gap: 12px; color: var(--dim); font-size: 14px; padding: 6px 0 2px; flex: none; } .bt-from span { flex: 1; } .bt-from b { color: #fff; min-width: 20px; text-align: center; } .bt .bt-from button { width: 34px; height: 34px; border-radius: 50%; background: #2d323b; color: #fff; text-align: center; font-size: 18px; }
+  .bt-line { display: flex; align-items: center; gap: 14px; padding: 8px 2px; border-bottom: 1px solid #2b3039; } .bt-line > div { flex: 1; min-width: 0; } .bt .bt-line button { font-size: 14px; font-weight: 600; }
+  .bt .bt-switch { display: flex; width: 100%; align-items: center; justify-content: space-between; padding: 9px 2px; }
+  .bt-switch i { width: 44px; height: 26px; border-radius: 13px; background: #3a3f49; position: relative; flex: none; } .bt-switch i::after { content: ""; position: absolute; left: 3px; top: 3px; width: 20px; height: 20px; border-radius: 50%; background: #fff; transition: left .15s; } .bt-switch i.on { background: #30d158; } .bt-switch i.on::after { left: 21px; }
+  .bt-slider { display: grid; grid-template-columns: 1fr auto; padding: 8px 4px; gap: 6px; } .bt-slider input { grid-column: 1 / 3; width: 100%; accent-color: var(--pink); height: 28px; }
+  .bt-tryhead { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; } .bt-tryhead h2 { flex: none; } .bt-tryhead span { flex: 1; text-align: right; }
+  .bt-try { display: flex; flex-direction: column; box-shadow: 0 -10px 40px rgba(0,0,0,.6); max-height: 72vh; overflow: hidden; } .bt-try .bt-list { max-height: none; flex: 1 1 200px; min-height: 90px; } .bt-try .bt-go { flex: none; } .bt-try .bt-pick { cursor: pointer; } .bt-try .bt-label { margin-top: 6px; }
+  .bt-toast { position: fixed; left: 50%; transform: translateX(-50%); top: calc(14px + env(safe-area-inset-top)); width: max-content; background: #343a45; padding: 11px 16px; border-radius: 12px; font-size: 14px; z-index: 60; max-width: 88vw; text-align: center; pointer-events: none; }
+  @media (max-height: 520px) { .bt-try { max-height: 96vh; } .bt-row { height: 40px; } .bt-try .bt-label { display: none; } }
+  .bt-wide.bt-page { display: grid; grid-template-columns: 210px minmax(340px, 5fr) minmax(520px, 8fr); gap: 0; padding: 0; height: calc(100vh - 118px); border-top: 0; }
+  .bt-side { background: #15171c; padding: 14px 12px; overflow-y: auto; } .bt-side h5 { margin: 4px 10px 8px; }
+  .bt .bt-side button { display: block; width: 100%; padding: 10px 12px; border-radius: 10px; font-weight: 600; font-size: 15px; } .bt .bt-side .sub { padding-left: 28px; color: #c9d0db; } .bt .bt-side .on { background: var(--pink); color: #fff; } .bt .bt-side .new { color: var(--dim); margin-top: 14px; }
+  .bt-wide .bt-mid { padding: 18px 20px 30px; overflow-y: auto; } .bt-wide .bt-right { border-left: 1px solid #262a32; padding: 18px 20px; display: flex; flex-direction: column; min-height: 0; }
+  .bt-wide .bt-name { width: 124px; }
+  @media (min-width: 1000px) { .bt-bg:not(.bt-clear) { align-items: center; } .bt-bg:not(.bt-clear) .bt-sheet { border-radius: 20px; } body.bt-tab { padding-bottom: 0; } }
+  `;
+
+  return { mount, render, leave, handed, studio, pack, toSteps, fromSong, BASE };
+})();
+</script>
 <section id="login" class="login hidden">
   <h1>YC Studio</h1>
   <p class="note" id="login-note">Entra para ver tu biblioteca. Tus canciones son privadas: solo las ve quien tú elijas.</p>
@@ -508,11 +2521,18 @@ const ycLib = (() => {
 <main id="app" class="hidden">
   <header>
     <h1>Biblioteca</h1>
-    <button class="me" id="me"></button>
+    <div class="who">
+      <button class="bell" id="bell" aria-label="Solicitudes">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9a6 6 0 0 1 12 0c0 6 2.5 7 2.5 7h-17S6 15 6 9M10 20a2.2 2.2 0 0 0 4 0" /></svg>
+        <span id="asked" class="hidden"></span>
+      </button>
+      <button class="me" id="me"></button>
+    </div>
   </header>
   <nav class="tabs">
     <button class="tab on" data-tab="mine">Proyectos</button>
     <button class="tab" data-tab="sounds">Sonidos</button>
+    <button class="tab" data-tab="beats">Beats</button>
     <button class="tab" data-tab="plugins">Plugins</button>
     <button class="tab" data-tab="shared">Compartido</button>
   </nav>
@@ -525,6 +2545,7 @@ const ycLib = (() => {
     </select>
   </div>
   <div id="imports"></div>
+  <div id="beats" class="hidden"></div>
   <ul id="list"></ul>
   <div class="empty hidden" id="empty"></div>
   <button class="fab" id="new">+ Nuevo</button>
@@ -545,18 +2566,18 @@ const ycLib = (() => {
     "linear-gradient(135deg,#f953c6,#b91d73)", "linear-gradient(135deg,#43cea2,#185a9d)",
   ];
   const params = new URLSearchParams(location.search);
-  // tab: mine (songs), sounds, shared. kind: what the open folder holds, songs or sounds.
+  const kindOf = (tab) => (["sounds", "beats", "plugins", "requests"].includes(tab) ? tab : "songs");
+  // tab: mine (songs), sounds, beats, plugins, shared, requests. kind: what the open folder holds, songs or sounds.
   const state = {
     user: null,
     tab: params.get("tab") || "mine",
-    kind: params.get("kind") || ({ sounds: "sounds", plugins: "plugins" }[params.get("tab")] ?? "songs"),
+    kind: params.get("kind") || kindOf(params.get("tab")),
     folder: params.get("folder") || null,
     data: null,
     sort: localStorage.ycSort || "updated",
     signup: false,
   };
   const enc = encodeURIComponent;
-  const kindOf = (tab) => ({ sounds: "sounds", plugins: "plugins" })[tab] ?? "songs";
   // The background Worker (cloud/import-cron) is deployed: an import goes on with the page closed.
   const BACKGROUND_IMPORTS = true;
 
@@ -665,9 +2686,67 @@ const ycLib = (() => {
     $("app").classList.remove("hidden");
     $("me").textContent = `@${state.user.username}`;
     $("sort").value = state.sort;
-    document.querySelectorAll(".tab").forEach((x) => x.classList.toggle("on", x.dataset.tab === state.tab));
+    markTab();
     load();
     loadImports();
+    countRequests();
+  }
+
+  // ---- Requests: whatever someone shares shows up here, and nowhere else until it is accepted ----
+  function showCount(n) {
+    $("asked").textContent = n;
+    $("asked").classList.toggle("hidden", !n);
+  }
+  async function countRequests() {
+    try {
+      showCount((await api("requests")).requests.length);
+    } catch {}
+  }
+  const REQUESTS = {
+    song: ["🎵", "la canción", "shared"], folder: ["📁", "la carpeta", "shared"], sound: ["🔊", "el sonido", "shared"],
+    sound_folder: ["🥁", "la carpeta de sonidos", "shared"], plugin: ["🎹", "el plugin", "plugins"], beat_page: ["🎚", "la página de beats", "beats"],
+  };
+  function requestRows({ requests }, list) {
+    for (const r of requests) {
+      const [icon, what] = REQUESTS[r.type];
+      const li = document.createElement("li");
+      li.className = "row asked";
+      const cover = document.createElement("div");
+      cover.className = "cover folder";
+      cover.textContent = icon;
+      const main = document.createElement("div");
+      main.className = "main";
+      const title = document.createElement("div");
+      title.className = "title";
+      title.textContent = r.name;
+      const sub = document.createElement("div");
+      sub.className = "sub";
+      const edit = r.type === "beat_page" ? r.can & 7 : r.can;
+      sub.textContent = `@${r.from} te comparte ${what}${edit ? " y puedes cambiarla" : ""}`.replace(/(el sonido|el plugin) y puedes cambiarla/, "$1 y puedes cambiarlo");
+      main.append(title, sub);
+      const answer = (label, method, done, yes) => {
+        const b = document.createElement("button");
+        b.className = `answer ${yes ? "yes" : ""}`;
+        b.textContent = label;
+        b.addEventListener("click", async () => {
+          li.querySelectorAll("button").forEach((x) => (x.disabled = true));
+          try {
+            await api(`requests/${enc(r.id)}`, { method });
+            toast(done);
+          } catch (err) {
+            toast(err.message);
+          }
+          load();
+        });
+        return b;
+      };
+      const where = { shared: "Compartido", plugins: "Plugins", beats: "Beats" }[REQUESTS[r.type][2]];
+      const answers = document.createElement("div");
+      answers.className = "answers";
+      answers.append(answer("Aceptar", "POST", `Aceptado ✓ Está en ${where}`, true), answer("No, gracias", "DELETE", "Rechazado"));
+      li.append(cover, main, answers);
+      list.append(li);
+    }
   }
 
   // ---- Drive imports the server is doing: this page shows them, and hurries them while it is open ----
@@ -756,6 +2835,17 @@ const ycLib = (() => {
   }
 
   async function load() {
+    const beats = state.kind === "beats";
+    $("beats").classList.toggle("hidden", !beats);
+    document.body.classList.toggle("bt-tab", beats);
+    document.querySelector(".toolbar").classList.toggle("hidden", beats || state.kind === "requests");
+    if (beats) {
+      $("list").replaceChildren();
+      $("empty").classList.add("hidden");
+      $("new").classList.add("hidden");
+      history.replaceState(null, "", "?tab=beats");
+      return ycBeats.mount($("beats"));
+    }
     const atSharedRoot = state.tab === "shared" && !state.folder;
     try {
       if (atSharedRoot) {
@@ -764,6 +2854,10 @@ const ycLib = (() => {
       } else if (state.kind === "plugins") {
         const d = await api("plugins");
         state.data = { ...d, access: "own", path: [], folders: [], songs: [], soundFolders: [], sounds: [] };
+      } else if (state.kind === "requests") {
+        const d = await api("requests");
+        showCount(d.requests.length);
+        state.data = { ...d, access: "read", path: [], folders: [], songs: [], soundFolders: [], sounds: [] };
       } else if (state.kind === "sounds") {
         const d = await api(`sounds${state.folder ? `?folder=${enc(state.folder)}` : ""}`);
         state.data = { ...d, folders: [], songs: [], soundFolders: d.folders };
@@ -832,18 +2926,21 @@ const ycLib = (() => {
     for (const f of [...data.soundFolders].sort(by)) list.append(soundFolderRow(f));
     for (const s of [...data.sounds].sort(by)) list.append(soundRow(s));
     if (state.kind === "plugins") pluginRows(data, by, list, section);
+    if (state.kind === "requests") requestRows(data, list);
     const empty = !hasSongs && !hasSounds && !list.children.length;
     $("empty").classList.toggle("hidden", !empty);
     $("empty").textContent =
       state.tab === "shared" && !state.folder
-        ? "Nadie te ha compartido nada todavía."
+        ? "Nada todavía. Lo que te compartan espera primero en Solicitudes."
+        : state.kind === "requests"
+          ? "No tienes solicitudes. Aquí apruebas lo que alguien te quiera compartir."
         : state.kind === "plugins"
           ? "Aquí salen los plugins que grabes en la Mac. Toca Imitar plugin para pedir uno o hacerlo desde un audio."
         : state.kind === "sounds"
           ? "Sin sonidos. Toca + Nuevo para subir drums, 808s o un .zip con un kit."
           : "Vacío. Toca + Nuevo para crear una canción o una carpeta.";
     $("new").textContent = state.kind === "plugins" ? "🎛 Imitar plugin" : "+ Nuevo";
-    $("new").classList.toggle("hidden", state.tab === "shared" && (!state.folder || data.access === "read"));
+    $("new").classList.toggle("hidden", state.kind === "requests" || (state.tab === "shared" && (!state.folder || data.access === "read")));
   }
 
   function row(cover, title, sub, onOpen, onMore, extra) {
@@ -1971,7 +4068,7 @@ const ycLib = (() => {
         const r = document.createElement("div");
         r.className = "share-row";
         const who = document.createElement("span");
-        who.textContent = `@${s.username} · ${s.can_edit ? "puede editar" : "solo ver"}`;
+        who.textContent = `@${s.username} · ${s.waiting ? "falta que acepte" : s.can_edit ? "puede editar" : "solo ver"}`;
         const x = document.createElement("button");
         x.type = "button";
         x.textContent = "Quitar";
@@ -2003,9 +4100,9 @@ const ycLib = (() => {
       body.addEventListener("submit", async (e) => {
         e.preventDefault();
         try {
-          await api("shares", { json: { type, id: thing.id, username: input.value.replace(/^@/, ""), canEdit: edit.checked } });
+          const { waiting } = await api("shares", { json: { type, id: thing.id, username: input.value.replace(/^@/, ""), canEdit: edit.checked } });
           close();
-          toast("Compartido ✓");
+          toast(waiting ? "Enviado ✓ Le llegó a Solicitudes" : "Permiso guardado ✓");
           load();
         } catch (er) {
           err.textContent = er.message;
@@ -2016,14 +4113,21 @@ const ycLib = (() => {
   }
 
   document.querySelectorAll(".tab").forEach((t) =>
-    t.addEventListener("click", () => {
-      document.querySelectorAll(".tab").forEach((x) => x.classList.toggle("on", x === t));
-      state.tab = t.dataset.tab;
-      state.folder = null;
-      state.kind = kindOf(state.tab);
-      load();
-    }),
+    t.addEventListener("click", () => openTab(t.dataset.tab)),
   );
+  $("bell").addEventListener("click", () => openTab("requests"));
+  function openTab(tab) {
+    if (state.kind === "beats" && !ycBeats.leave()) return toast("Guarda el beat primero");
+    state.tab = tab;
+    state.folder = null;
+    state.kind = kindOf(tab);
+    markTab();
+    load();
+  }
+  function markTab() {
+    document.querySelectorAll(".tab").forEach((x) => x.classList.toggle("on", x.dataset.tab === state.tab));
+    $("bell").classList.toggle("on", state.tab === "requests");
+  }
   $("sort").addEventListener("change", () => {
     state.sort = localStorage.ycSort = $("sort").value;
     render();

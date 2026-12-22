@@ -136,6 +136,26 @@ async function route(request, env, path, user) {
     if (id && method === "PATCH") return updateSoundFolder(request, env, user, id);
     if (id && method === "DELETE") return deleteSoundFolder(env, user, id);
   }
+  if (head === "beats") {
+    if (!id && method === "GET") return beatLibrary(env, user);
+    if (id === "pages" && sub && method === "PUT") return putBeatPage(request, env, user, sub);
+    if (id === "pages" && sub && method === "DELETE") return deleteBeatPage(env, user, sub);
+    if (id === "shares" && method === "POST") return shareBeatPage(request, env, user);
+    if (id === "shares" && method === "DELETE") return unshareBeatPage(request, env, user);
+    if (id === "copies" && sub && method === "PUT") return putBeatCopy(request, env, user, sub);
+    if (id === "copies" && sub && method === "DELETE") return deleteBeatCopy(env, user, sub);
+    if (id === "learn" && method === "PUT") return setBeatLearn(request, env, user);
+    if (id === "used" && method === "POST") return beatUsed(request, env, user);
+    if (id && !sub && method === "PUT") return putBeat(request, env, user, id);
+    if (id && sub === "remove" && method === "POST") return removeBeat(request, env, user, id, true);
+    if (id && sub === "restore" && method === "POST") return removeBeat(request, env, user, id, false);
+    if (id && sub === "history" && method === "GET") return beatHistory(env, user, id);
+  }
+  if (head === "requests") {
+    if (!id && method === "GET") return listRequests(env, user);
+    if (id && method === "POST") return acceptRequest(env, user, id);
+    if (id && method === "DELETE") return dropRequest(env, user, id);
+  }
   if (head === "shares") {
     if (!id && method === "GET") return listShares(request, env, user);
     if (!id && method === "POST") return createShare(request, env, user);
@@ -603,7 +623,12 @@ async function listShares(request, env, user) {
   )
     .bind(type, id)
     .all();
-  return json({ shares: rows.results });
+  const waiting = await env.DB.prepare(
+    "SELECT share_requests.id, users.username, can AS can_edit, 1 AS waiting FROM share_requests JOIN users ON users.id = to_id WHERE from_id = ? AND item_type = ? AND item_id = ?",
+  )
+    .bind(user.id, type, id)
+    .all();
+  return json({ shares: [...rows.results, ...waiting.results] });
 }
 
 async function createShare(request, env, user) {
@@ -612,21 +637,81 @@ async function createShare(request, env, user) {
   const other = await env.DB.prepare("SELECT id FROM users WHERE username = ?").bind(String(username ?? "").trim()).first();
   if (!other) fail(404, "Ese usuario no existe");
   if (other.id === user.id) fail(400, "Ya es tuyo");
-  await env.DB.prepare(
-    `INSERT INTO shares (id, item_type, item_id, user_id, can_edit, created) VALUES (?, ?, ?, ?, ?, ?)
-     ON CONFLICT (item_type, item_id, user_id) DO UPDATE SET can_edit = excluded.can_edit`,
-  )
-    .bind(newId(), type, id, other.id, canEdit ? 1 : 0, now())
-    .run();
-  return json({ ok: true }, 201);
+  const can = canEdit ? 1 : 0;
+  // Already accepted: only what they may do changes.
+  const changed = await env.DB.prepare("UPDATE shares SET can_edit = ? WHERE item_type = ? AND item_id = ? AND user_id = ? RETURNING id").bind(can, type, id, other.id).first();
+  if (!changed) await requestShare(env, user, other.id, type, id, can);
+  return json({ ok: true, waiting: !changed }, 201);
 }
 
 async function deleteShare(env, user, id) {
   const share = await env.DB.prepare("SELECT * FROM shares WHERE id = ?").bind(id).first();
-  if (!share) fail(404, "No existe");
+  if (!share) return dropRequest(env, user, id);
   // The owner takes a share back; the one it was shared with can leave it.
   if (share.user_id !== user.id) await ownItem(env, user, share.item_type, share.item_id);
   await env.DB.prepare("DELETE FROM shares WHERE id = ?").bind(id).run();
+  return json({ ok: true });
+}
+
+// ---- Requests: what others want to share, until its user says yes ----
+
+async function requestShare(env, user, to, type, item, can) {
+  await env.DB.prepare(
+    `INSERT INTO share_requests (id, from_id, to_id, item_type, item_id, can, created) VALUES (?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT (from_id, to_id, item_type, item_id) DO UPDATE SET can = excluded.can`,
+  )
+    .bind(newId(), user.id, to, type, item, can, now())
+    .run();
+}
+
+const SHARED_TABLES = { song: "songs", folder: "folders", sound: "sounds", sound_folder: "sound_folders" };
+
+// The name of what a request is about, null once its owner no longer has it.
+async function requestedName(env, r) {
+  if (r.item_type === "beat_page") {
+    const page = await env.DB.prepare("SELECT data FROM beat_pages WHERE owner_id = ? AND id = ?").bind(r.from_id, r.item_id).first();
+    return page ? JSON.parse(page.data).name : r.item_id === "beats" ? "Beats" : null;
+  }
+  const row = await env.DB.prepare(`SELECT name FROM ${SHARED_TABLES[r.item_type]} WHERE id = ? AND owner_id = ?`).bind(r.item_id, r.from_id).first();
+  return row?.name ?? null;
+}
+
+async function listRequests(env, user) {
+  const { results } = await env.DB.prepare(
+    `SELECT share_requests.*, users.username, plugins.folder_id IS NOT NULL AS plugin FROM share_requests JOIN users ON users.id = from_id
+     LEFT JOIN plugins ON item_type = 'sound_folder' AND plugins.folder_id = item_id WHERE to_id = ? ORDER BY share_requests.created DESC LIMIT 100`,
+  )
+    .bind(user.id)
+    .all();
+  const named = await Promise.all(results.map(async (r) => ({ id: r.id, from: r.username, type: r.plugin ? "plugin" : r.item_type, can: r.can, created: r.created, name: await requestedName(env, r) })));
+  return json({ requests: named.filter((r) => r.name !== null) });
+}
+
+async function acceptRequest(env, user, id) {
+  const r = await env.DB.prepare("SELECT * FROM share_requests WHERE id = ? AND to_id = ?").bind(id, user.id).first();
+  if (!r) fail(404, "Esa solicitud ya no está");
+  const gone = (await requestedName(env, r)) === null;
+  await env.DB.batch([
+    ...(gone
+      ? []
+      : [
+          r.item_type === "beat_page"
+            ? env.DB.prepare("INSERT INTO beat_shares (owner_id, page, user_id, can) VALUES (?, ?, ?, ?) ON CONFLICT (owner_id, page, user_id) DO UPDATE SET can = excluded.can").bind(r.from_id, r.item_id, user.id, r.can)
+            : env.DB.prepare(
+                `INSERT INTO shares (id, item_type, item_id, user_id, can_edit, created) VALUES (?, ?, ?, ?, ?, ?)
+                 ON CONFLICT (item_type, item_id, user_id) DO UPDATE SET can_edit = excluded.can_edit`,
+              ).bind(newId(), r.item_type, r.item_id, user.id, r.can, now()),
+        ]),
+    env.DB.prepare("DELETE FROM share_requests WHERE id = ?").bind(id),
+  ]);
+  if (gone) fail(404, "Ya no existe lo que te compartieron");
+  return json({ ok: true });
+}
+
+// Said no to, or taken back by who asked.
+async function dropRequest(env, user, id) {
+  const gone = await env.DB.prepare("DELETE FROM share_requests WHERE id = ?1 AND (to_id = ?2 OR from_id = ?2) RETURNING id").bind(id, user.id).first();
+  if (!gone) fail(404, "No existe");
   return json({ ok: true });
 }
 
@@ -1457,4 +1542,277 @@ async function deleteSound(env, user, id) {
     env.DB.prepare("DELETE FROM sounds WHERE id = ?").bind(id),
   ]);
   return json({ ok: true });
+}
+
+// ---- Beats: pages of ready-made drums and melodies ----
+// Who may do what on a page is checked here on every write, whatever the site offers.
+
+const CAN = { add: 1, change: 2, remove: 4, sounds: 8 };
+const OWNER = 15;
+
+const MAX_BEAT = 200_000; // characters of JSON
+const MAX_BEATS = 2000;
+const BEAT_ID = /^[A-Za-z0-9_-]{1,60}$/;
+const beatId = (id) => (BEAT_ID.test(id) ? id : fail(400, "Beat no válido"));
+
+// A beat as it is kept: what is known of it, and no more.
+// `stored`, the beat it replaces, gives back the sounds its editor was not shown (`kept`).
+function cleanBeat(b, stored = null) {
+  if (!b || typeof b !== "object") fail(400, "Beat no válido");
+  const text = (v, max) => String(v ?? "").replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, "").trim().slice(0, max);
+  const num = (v, low, high, or) => (Number.isFinite(v) ? Math.min(high, Math.max(low, v)) : or);
+  const sound = (s) => (s && /^[0-9a-f]{64}$/.test(s.hash) ? { hash: s.hash, name: text(s.name, 120) || "sonido.wav" } : null);
+  const tip = (t) => (t && text(t.text, 1000) ? { text: text(t.text, 1000), bar: num(t.bar, 0, 8, 0) } : null);
+  const bars = num(b.bars, 1, 4, 2) | 0;
+  const out = {
+    name: cleanName(b.name, 60),
+    genre: text(b.genre, 40),
+    type: ["general", "replica", "estilo"].includes(b.type) ? b.type : "estilo",
+    bpm: num(b.bpm, 40, 240, 120),
+    swing: num(b.swing, 0, 1, 0),
+    bars,
+    open: b.open === true, // the exact sounds are for guests too
+    order: num(b.order, -1e15, 1e15, 0),
+    label: text(b.label, 40),
+  };
+  if (Array.isArray(b.notes)) {
+    out.notes = b.notes.slice(0, 512).filter((n) => Array.isArray(n) && n.length === 4 && n.every(Number.isFinite))
+      .map(([at, len, key, vel]) => [num(at, 0, bars * 16 - 0.01, 0), num(len, 0.25, bars * 16, 1), num(key, 0, 127, 60) | 0, num(vel, 0, 1, 0.8)]);
+    out.sound = b.kept && stored?.sound ? stored.sound : sound(b.sound);
+    out.root = num(b.root, 0, 127, 60) | 0;
+    out.tip = tip(b.tip);
+  } else {
+    out.rows = (Array.isArray(b.rows) ? b.rows : []).slice(0, 16).map((r) => ({
+      name: text(r?.name, 40) || "Sonido",
+      builtin: text(r?.builtin, 40),
+      sound: (r?.kept && stored?.rows?.find((s) => s.name === text(r.was ?? r.name, 40) && s.sound)?.sound) || sound(r?.sound),
+      level: num(r?.level, 0, 1, 0.8531),
+      tone: num(r?.tone, -12, 12, 0) | 0,
+      tip: tip(r?.tip),
+      steps: Array.from({ length: bars * 16 }, (_, i) => num(r?.steps?.[i], 0, 12, 0) | 0),
+    }));
+  }
+  const json = JSON.stringify(out);
+  if (json.length > MAX_BEAT) fail(413, "El beat es demasiado grande");
+  return json;
+}
+
+// What a guest gets of a beat: without its exact sounds, unless the owner opened them.
+function guestBeat(json, can) {
+  const beat = JSON.parse(json);
+  if (beat.open || can & CAN.sounds) return beat;
+  for (const s of [beat, ...(beat.rows ?? [])]) {
+    if (!s.sound) continue;
+    s.sound = null;
+    s.kept = true; // the owner hears another one here
+  }
+  return beat;
+}
+
+// The page's owner and what the asker may do there.
+async function beatAccess(env, user, owner, page) {
+  if (!owner || owner === user.username) return { owner: user.id, can: OWNER, own: true };
+  const row = await env.DB.prepare(
+    "SELECT owner_id, can FROM beat_shares JOIN users ON users.id = owner_id WHERE username = ? AND page = ? AND user_id = ?",
+  ).bind(String(owner), String(page), user.id).first();
+  if (!row) fail(403, "Esa página ya no está compartida contigo");
+  return { owner: row.owner_id, can: row.can, own: false };
+}
+
+async function beatLibrary(env, user) {
+  const all = async (sql, ...args) => (await env.DB.prepare(sql).bind(...args).all()).results;
+  const [mine, pages, shares, waiting, theirs, copies, learner, asked] = await Promise.all([
+    all("SELECT id, page, data, draft, removed, by, updated FROM beats WHERE owner_id = ?", user.id),
+    all("SELECT id, data FROM beat_pages WHERE owner_id = ? ORDER BY created", user.id),
+    all("SELECT page, username, can FROM beat_shares JOIN users ON users.id = user_id WHERE owner_id = ? ORDER BY username", user.id),
+    all("SELECT item_id AS page, username, can, 1 AS waiting FROM share_requests JOIN users ON users.id = to_id WHERE from_id = ? AND item_type = 'beat_page' ORDER BY username", user.id),
+    all("SELECT page, can, owner_id, username FROM beat_shares JOIN users ON users.id = owner_id WHERE user_id = ? ORDER BY username, page", user.id),
+    all("SELECT id, data FROM beat_copies WHERE user_id = ? ORDER BY updated DESC", user.id),
+    env.DB.prepare("SELECT 1 AS yes FROM beat_learners WHERE user_id = ?").bind(user.id).first(),
+    env.DB.prepare("SELECT COUNT(*) AS n FROM share_requests WHERE to_id = ?").bind(user.id).first(),
+  ]);
+  const parse = (r) => ({ id: r.id, ...JSON.parse(r.data) });
+  const read = (r, can, own) => ({
+    id: r.id,
+    page: r.page,
+    data: r.data && (own ? JSON.parse(r.data) : guestBeat(r.data, can)),
+    ...(own && r.draft ? { draft: JSON.parse(r.draft) } : {}),
+    ...(r.removed ? { removed: r.removed } : {}),
+    by: r.by,
+    updated: r.updated,
+  });
+  const libraries = [{ owner: user.username, own: true, can: OWNER, pages: pages.map(parse), beats: mine.map((r) => read(r, OWNER, true)), shares: [...shares, ...waiting] }];
+  for (const s of theirs) {
+    const [rows, page] = await Promise.all([
+      // A beat that is only a draft yet is not told of; a removed one is, to who can bring it back.
+      all("SELECT id, page, data, removed, by, updated FROM beats WHERE owner_id = ? AND page = ? AND (data IS NOT NULL OR draft IS NULL)", s.owner_id, s.page),
+      env.DB.prepare("SELECT id, data FROM beat_pages WHERE owner_id = ? AND id = ?").bind(s.owner_id, s.page).first(),
+    ]);
+    libraries.push({ owner: s.username, own: false, can: s.can, page: s.page, pages: page ? [parse(page)] : [], beats: rows.map((r) => read(r, s.can, false)) });
+  }
+  return json({ user: user.username, libraries, copies: copies.map(parse), learn: Boolean(learner), requests: asked.n });
+}
+
+async function putBeat(request, env, user, id) {
+  beatId(id);
+  const { owner, page, beat, draft } = await body(request);
+  const at = await beatAccess(env, user, owner, beatId(page));
+  const was = await env.DB.prepare("SELECT * FROM beats WHERE owner_id = ? AND id = ?").bind(at.owner, id).first();
+  // A built-in beat has no row until someone changes it.
+  const exists = Boolean(was?.data || was?.draft) || (was ? !was.removed : id.startsWith("base-"));
+  if (!at.own) {
+    if (!(at.can & (exists ? CAN.change : CAN.add))) fail(403, exists ? "No puedes cambiar los beats de esta página" : "No puedes agregar a esta página");
+    if (draft) fail(403, "Los borradores son solo de quien hizo la página");
+    if (was && was.page !== page) fail(403, "Ese beat es de otra página");
+    if (was?.removed || (was?.draft && !was.data)) fail(409, "Ese beat ya no está en la página");
+  }
+  const old = was?.data ?? null;
+  const data = cleanBeat(beat, at.own ? null : old && JSON.parse(old));
+  if (!was) {
+    const count = await env.DB.prepare("SELECT COUNT(*) n FROM beats WHERE owner_id = ?").bind(at.owner).first();
+    if (count.n >= MAX_BEATS) fail(413, "La página está llena");
+  }
+  const t = now();
+  await env.DB.batch([
+    env.DB.prepare(
+      draft
+        ? `INSERT INTO beats (owner_id, id, page, draft, by, updated) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+           ON CONFLICT (owner_id, id) DO UPDATE SET page = ?3, draft = ?4, removed = NULL, by = ?5, updated = ?6`
+        : `INSERT INTO beats (owner_id, id, page, data, by, updated) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+           ON CONFLICT (owner_id, id) DO UPDATE SET page = ?3, data = ?4, draft = NULL, removed = NULL, by = ?5, updated = ?6`,
+    ).bind(at.owner, id, page, data, user.username, t),
+    ...(old && !draft && old !== data
+      ? [
+          env.DB.prepare("INSERT INTO beat_history (id, owner_id, beat_id, data, by, created) VALUES (?, ?, ?, ?, ?, ?)").bind(newId(), at.owner, id, old, was.by, was.updated),
+          env.DB.prepare(
+            "DELETE FROM beat_history WHERE owner_id = ?1 AND beat_id = ?2 AND id NOT IN (SELECT id FROM beat_history WHERE owner_id = ?1 AND beat_id = ?2 ORDER BY created DESC LIMIT 20)",
+          ).bind(at.owner, id),
+        ]
+      : []),
+  ]);
+  if (!draft) await keepExample(env, user, "page", id, data);
+  return json({ ok: true });
+}
+
+// Removed, a beat only stops showing; restored, it is as it was.
+async function removeBeat(request, env, user, id, remove) {
+  beatId(id);
+  const { owner, page } = await body(request);
+  const at = await beatAccess(env, user, owner, beatId(page));
+  if (!(at.can & CAN.remove)) fail(403, "No puedes quitar beats de esta página");
+  const was = await env.DB.prepare("SELECT page FROM beats WHERE owner_id = ? AND id = ?").bind(at.owner, id).first();
+  if (was ? was.page !== page : !id.startsWith("base-") || page !== "beats") fail(404, "Ese beat no está en la página");
+  await env.DB.prepare(
+    `INSERT INTO beats (owner_id, id, page, removed, by, updated) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+     ON CONFLICT (owner_id, id) DO UPDATE SET removed = ?4, by = ?5, updated = ?6`,
+  )
+    .bind(at.owner, id, page, remove ? now() : null, user.username, now())
+    .run();
+  return json({ ok: true });
+}
+
+async function beatHistory(env, user, id) {
+  const { results } = await env.DB.prepare("SELECT data, by, created FROM beat_history WHERE owner_id = ? AND beat_id = ? ORDER BY created DESC").bind(user.id, id).all();
+  return json({ versions: results.map((r) => ({ beat: JSON.parse(r.data), by: r.by, created: r.created })) });
+}
+
+async function putBeatPage(request, env, user, id) {
+  beatId(id);
+  const page = await body(request);
+  const genres = (Array.isArray(page.genres) ? page.genres : []).slice(0, 40).map((g) => cleanName(g, 40));
+  const data = JSON.stringify({ name: cleanName(page.name, 40), kind: page.kind === "notes" ? "notes" : "steps", genres });
+  const count = await env.DB.prepare("SELECT COUNT(*) n FROM beat_pages WHERE owner_id = ?").bind(user.id).first();
+  if (count.n >= 50) fail(413, "Ya tienes demasiadas páginas");
+  await env.DB.prepare(
+    "INSERT INTO beat_pages (owner_id, id, data, created) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (owner_id, id) DO UPDATE SET data = ?3",
+  )
+    .bind(user.id, id, data, now())
+    .run();
+  return json({ ok: true });
+}
+
+async function deleteBeatPage(env, user, id) {
+  const used = await env.DB.prepare("SELECT 1 FROM beats WHERE owner_id = ? AND page = ?").bind(user.id, id).first();
+  if (used) fail(409, "Solo se borra una página vacía: esta guarda beats, también los quitados");
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM beat_pages WHERE owner_id = ? AND id = ?").bind(user.id, id),
+    env.DB.prepare("DELETE FROM beat_shares WHERE owner_id = ? AND page = ?").bind(user.id, id),
+    env.DB.prepare("DELETE FROM share_requests WHERE from_id = ? AND item_type = 'beat_page' AND item_id = ?").bind(user.id, id),
+  ]);
+  return json({ ok: true });
+}
+
+async function shareBeatPage(request, env, user) {
+  const { page, username, can } = await body(request);
+  beatId(page);
+  if (page !== "beats" && !(await env.DB.prepare("SELECT 1 FROM beat_pages WHERE owner_id = ? AND id = ?").bind(user.id, page).first())) fail(404, "No existe esa página");
+  const other = await env.DB.prepare("SELECT id FROM users WHERE username = ?").bind(String(username ?? "").trim().replace(/^@/, "")).first();
+  if (!other) fail(404, "Ese usuario no existe");
+  if (other.id === user.id) fail(400, "Ya es tuya");
+  const allowed = Number(can) & OWNER;
+  const changed = await env.DB.prepare("UPDATE beat_shares SET can = ? WHERE owner_id = ? AND page = ? AND user_id = ? RETURNING page").bind(allowed, user.id, page, other.id).first();
+  if (!changed) await requestShare(env, user, other.id, "beat_page", page, allowed);
+  return json({ ok: true, waiting: !changed }, 201);
+}
+
+// The owner takes a page back (`username`), or who it was shared with leaves it (`owner`).
+async function unshareBeatPage(request, env, user) {
+  const { page, username, owner } = await body(request);
+  const other = await env.DB.prepare("SELECT id FROM users WHERE username = ?").bind(String(username ?? owner ?? "")).first();
+  if (!other) fail(404, "Ese usuario no existe");
+  const [from, to] = username ? [user.id, other.id] : [other.id, user.id];
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM beat_shares WHERE owner_id = ? AND page = ? AND user_id = ?").bind(from, page, to),
+    env.DB.prepare("DELETE FROM share_requests WHERE from_id = ? AND to_id = ? AND item_type = 'beat_page' AND item_id = ?").bind(from, to, page),
+  ]);
+  return json({ ok: true });
+}
+
+async function putBeatCopy(request, env, user, id) {
+  beatId(id);
+  const { beat, source } = await body(request);
+  const data = cleanBeat(beat);
+  const count = await env.DB.prepare("SELECT COUNT(*) n FROM beat_copies WHERE user_id = ?").bind(user.id).first();
+  if (count.n >= MAX_BEATS) fail(413, "Tienes demasiadas copias");
+  await env.DB.prepare(
+    "INSERT INTO beat_copies (user_id, id, data, updated) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (user_id, id) DO UPDATE SET data = ?3, updated = ?4",
+  )
+    .bind(user.id, id, data, now())
+    .run();
+  await keepExample(env, user, "copy", source, data);
+  return json({ ok: true });
+}
+
+async function deleteBeatCopy(env, user, id) {
+  await env.DB.prepare("DELETE FROM beat_copies WHERE user_id = ? AND id = ?").bind(user.id, id).run();
+  return json({ ok: true });
+}
+
+async function setBeatLearn(request, env, user) {
+  const { on } = await body(request);
+  await env.DB.batch(
+    on === true
+      ? [env.DB.prepare("INSERT OR IGNORE INTO beat_learners (user_id, since) VALUES (?, ?)").bind(user.id, now())]
+      : [
+          env.DB.prepare("DELETE FROM beat_learners WHERE user_id = ?").bind(user.id),
+          env.DB.prepare("DELETE FROM beat_examples WHERE user_id = ?").bind(user.id),
+        ],
+  );
+  return json({ ok: true });
+}
+
+async function beatUsed(request, env, user) {
+  const { beat, source, kind } = await body(request);
+  await keepExample(env, user, kind === "song" ? "song" : "studio", source, cleanBeat(beat));
+  return json({ ok: true });
+}
+
+// One more example from a user who said yes; the sounds' names stay, their files are not pointed at.
+async function keepExample(env, user, kind, source, data) {
+  const plain = JSON.stringify(JSON.parse(data), (key, value) => (key === "hash" ? undefined : value));
+  await env.DB.prepare(
+    "INSERT INTO beat_examples (id, user_id, kind, source, data, created) SELECT ?1, ?2, ?3, ?4, ?5, ?6 WHERE EXISTS (SELECT 1 FROM beat_learners WHERE user_id = ?2)",
+  )
+    .bind(newId(), user.id, kind, source ? String(source).slice(0, 60) : null, plain, now())
+    .run();
 }
