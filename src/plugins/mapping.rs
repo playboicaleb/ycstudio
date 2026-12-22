@@ -194,7 +194,7 @@ impl Mapping {
                 p.param_value(id)
                     .is_some_and(|now| (now - value).abs() > 1e-3)
             };
-            if self.ids.iter().zip(&self.values).any(off) {
+            if ask.fresh || self.ids.iter().zip(&self.values).any(off) {
                 p.load_state(&self.state);
             }
             for &(i, value) in &ask.moved {
@@ -307,6 +307,7 @@ fn corrector_map(
 ) -> Option<Mapped> {
     let mut through = |moved: &[(usize, f32)]| {
         play(Ask {
+            fresh: false,
             moved: moved.iter().map(|&(i, v)| (i, f64::from(v))).collect(),
             key: 0,
             velocity: 0,

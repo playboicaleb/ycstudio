@@ -19,6 +19,8 @@ use crate::slicer::fft;
 /// A note to play on the plugin as it was found, but for `moved` (a knob's index, its value).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ask {
+    /// The plugin's whole state is loaded again first, not only the knobs moved before put back.
+    pub fresh: bool,
     pub moved: Vec<(usize, f64)>,
     pub key: u8,
     pub velocity: u8,
@@ -87,6 +89,7 @@ type Play<'a> = dyn FnMut(Ask) -> Option<Audio> + 'a;
 
 fn ask(moved: Vec<(usize, f64)>, key: u8) -> Ask {
     Ask {
+        fresh: false,
         moved,
         key,
         velocity: VELOCITY,
@@ -124,8 +127,13 @@ pub fn make(
         return None;
     }
 
+    let level = |audio: &Audio| -> f32 {
+        let sum: f64 = audio.iter().flatten().map(|x| f64::from(x * x)).sum();
+        (sum as f32).max(1e-9)
+    };
     // Each knob at its ends (and its middle, where it stands at one of them).
     let mut heard = Vec::new();
+    let mute = |take: &Audio| level(take) < 1e-4 * level(&anchor[0].0);
     for (i, knob) in listed.iter().enumerate().filter(|(_, k)| !k.skip) {
         progress(Stage::Listening, i as f32 / listed.len() as f32);
         let ends = [0.0, 1.0, 0.5];
@@ -140,6 +148,17 @@ pub fn make(
             if most > 0.2 {
                 break;
             }
+        }
+        // One that leaves the plugin mute when it is put back would spoil every take after it: it is left out.
+        if most > 0.2 && mute(&play(ask(Vec::new(), KNOB_KEYS[0]))?) {
+            let again = play(Ask {
+                fresh: true,
+                ..ask(Vec::new(), KNOB_KEYS[0])
+            })?;
+            if mute(&again) {
+                return None;
+            }
+            continue;
         }
         if most > 0.015 {
             heard.push((most, i));
@@ -159,10 +178,6 @@ pub fn make(
             .map(|b| (4..HELD).map(|m| levels[m * BANDS + b]).sum::<f32>() / (HELD - 4) as f32)
             .collect();
     }
-    let level = |audio: &Audio| -> f32 {
-        let sum: f64 = audio.iter().flatten().map(|x| f64::from(x * x)).sum();
-        (sum as f32).max(1e-9)
-    };
     let soft = play(Ask {
         velocity: VELOCITY / 2,
         ..ask(Vec::new(), KNOB_KEYS[0])

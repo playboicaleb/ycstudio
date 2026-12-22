@@ -428,21 +428,81 @@ fn own_state<'a>(_: &Descriptor, state: &'a [u8]) -> Cow<'a, [u8]> {
     state.into()
 }
 
-/// Creates plugin `desc` of `file`, restores `state`, activates it at `rate`.
+/// An instance of a plugin that is not ours. The app never destroys one while it runs: a plugin may share data between
+/// its instances and free it with the first one that goes, and the others then crash when their state is read (AIR's
+/// Hybrid 3). One that nothing uses any more plays the next module or render of the same plugin.
+struct Kept {
+    path: PathBuf,
+    id: String,
+    plugin: SharedPlugin,
+}
+
+thread_local! {
+    static KEPT: RefCell<Vec<Kept>> = const { RefCell::new(Vec::new()) };
+}
+
+/// A kept instance of plugin `desc` of `file` that nothing uses, silent and without its editor.
+fn take_kept(file: &FileLib, desc: &Descriptor) -> Option<SharedPlugin> {
+    KEPT.with_borrow(|kept| {
+        kept.iter()
+            .filter(|k| k.path == file.path && k.id == desc.id)
+            .filter(|k| Arc::strong_count(&k.plugin) == 1)
+            .find_map(|k| {
+                let mut p = k.plugin.lock().ok()?;
+                if p.stopped().is_some() {
+                    return None;
+                }
+                p.close_editor();
+                os_host::HostedEffect::reset_fx(&mut *p);
+                p.set_offline(false);
+                p.take_param_events();
+                p.take_automation_requests();
+                Some(k.plugin.clone())
+            })
+    })
+}
+
+/// Whether [`KEPT`] holds `plugin`.
+fn is_kept(plugin: &SharedPlugin) -> bool {
+    KEPT.with_borrow(|kept| kept.iter().any(|k| Arc::ptr_eq(&k.plugin, plugin)))
+}
+
+/// An instance of plugin `desc` of `file` in `state` (at its defaults for `None`), active at `rate`.
 fn start_instance(
     file: &FileLib,
     desc: &Descriptor,
     state: Option<&[u8]>,
     rate: u32,
 ) -> Result<SharedPlugin, String> {
+    let state = state.filter(|s| !s.is_empty());
+    // Only a state brings a used instance back to a known sound.
+    if let Some(state) = state
+        && let Some(plugin) = take_kept(file, desc)
+    {
+        let ready = plugin
+            .lock()
+            .is_ok_and(|mut p| p.load_state(&own_state(desc, state)) && p.activate(rate));
+        if ready {
+            return Ok(plugin);
+        }
+    }
     window::catch_x_errors();
     let lib = file.get()?;
     let plugin = lib.create(&desc.id)?;
+    if !builtin::all().iter().any(|b| b.desc.path == file.path) {
+        KEPT.with_borrow_mut(|kept| {
+            kept.push(Kept {
+                path: file.path.clone(),
+                id: desc.id.clone(),
+                plugin: plugin.clone(),
+            });
+        });
+    }
     {
         let mut p = plugin
             .lock()
             .map_err(|_| format!("{} stopped", desc.name))?;
-        if let Some(state) = state.filter(|s| !s.is_empty())
+        if let Some(state) = state
             && !p.load_state(&own_state(desc, state))
         {
             eprintln!("plugins: {} did not take its saved state", desc.name);
@@ -870,7 +930,7 @@ fn idle_plugins(closed: &[usize]) -> Vec<PluginMove> {
             }
         }
         // Destroyed on this thread, once the engines let go.
-        host.retired.retain(|p| Arc::strong_count(p) > 1);
+        (host.retired).retain(|p| Arc::strong_count(p) > 1 + usize::from(is_kept(p)));
         moves
     })
 }
@@ -1182,7 +1242,7 @@ fn engine_instance(
             return Some((hosted.plugin.clone(), hosted.params.clone()));
         }
         let plugin_ref = module.file.plugin.as_deref()?;
-        let live_state = (host.live.get(&key)).and_then(|h| h.plugin.lock().ok()?.save_state());
+        let live_state = host.live.get(&key).and_then(state_now);
         let state = live_state.as_deref().unwrap_or(&plugin_ref.state);
         let entry = host.find(plugin_ref)?;
         let plugin = start_instance(&entry.file, &entry.desc, Some(state), rate).ok()?;
@@ -1337,5 +1397,21 @@ mod fl_tests {
         assert_eq!(preset.controller, b"FFed");
         assert_eq!(&*own_state(&desc, b"FabF sound"), b"FabF sound");
         assert_eq!(&*own_state(&desc, &own), own);
+    }
+
+    #[test]
+    fn parameters_made_for_every_midi_controller_are_proxies_and_assigned_knobs_are_not() {
+        let proxies = os_vst3::controller_proxies;
+        // As AIR's Hybrid 3: 16 channels of 130 parameters after its 687 knobs.
+        let hybrid: Vec<Vec<u32>> = (0..16)
+            .map(|c| (0..130).map(|i| 687 + c * 130 + i).collect())
+            .collect();
+        let all: Vec<u32> = (687..687 + 16 * 130).collect();
+        assert_eq!(proxies(&hybrid), all);
+        // The modulation wheel and the volume on two knobs, and every controller on one knob.
+        let mut few = vec![u32::MAX; 130];
+        (few[1], few[7]) = (12, 3);
+        assert!(proxies(&vec![few; 16]).is_empty());
+        assert!(proxies(&vec![vec![5; 130]; 16]).is_empty());
     }
 }

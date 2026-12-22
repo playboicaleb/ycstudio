@@ -73,6 +73,10 @@ Update this file after each task (DONE + commit hash). The full task description
      corrector; not tried yet with Auto-Tune Pro.
    - The map is the plugin module's own state (`YCAMAP1` / `YCTUNE1`), so the copy is the same plugin where the real
      one is missing. The song's presets are kept under their channel's names, plus "General".
+   - Hybrid 3 on the user's Mac taught two things: it lists 2,080 parameters that only stand for MIDI controllers
+     (now `hidden`, `controller_proxies` in os-vst3; moving them muted it, a 0% map), and it crashes in `getState` once
+     any of its instances was destroyed, so third-party instances are kept and used again (`KEPT` in `host.rs`). A map
+     under 25% is not saved. "Imitar plugin de PC" lists effects too; only correctors can be mapped so far.
    - Its card lists its presets (`src/ui/rack/plugin_card.rs`, `src/app/map_presets.rs`): hear, load, save, delete;
      "General" is fixed. The API's `DELETE plugins` and saving a preset over itself need the site published.
    - An .flp's missing samples come from the cloud library by name, and a window asks when it is not sure

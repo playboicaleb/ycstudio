@@ -204,6 +204,13 @@ impl HoneydewApp {
     /// song uses it, each a preset of the one plugin.
     fn mapped(&mut self, of: MappingOf, mapped: Mapped) {
         let percent = (100.0 * mapped.likeness).round() as u8;
+        // A map this far off is a fault, not a copy: what is there stays.
+        if percent < 25 {
+            let title = format!("{FAILED_MAP} «{}»", of.name);
+            let why = format!("Salió con solo {percent}% de parecido, así que no se guardó.");
+            self.files.message = Some(vec![title, why]);
+            return;
+        }
         let presets = std::iter::once((GENERAL.to_owned(), of.module)).chain(of.presets);
         let mut names = Vec::new();
         let mut uploads = false;

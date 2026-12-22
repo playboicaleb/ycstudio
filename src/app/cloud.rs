@@ -57,6 +57,8 @@ enum Action {
     Save,
     /// The installed plugin with this uid on a new track, to be recorded: for a friend's request, if any.
     Imitate(String, Option<Request>),
+    /// The installed effect with this uid on a new track, to be mapped once it is as the user likes it.
+    ImitateEffect(String),
     /// "+ Instalar": a picked plugin file goes to the user's plugin folder.
     Install,
 }
@@ -599,6 +601,7 @@ impl HoneydewApp {
             Some(Action::Save) => self.cloud_save(ctx, true),
             Some(Action::Install) => self.install_plugin(),
             Some(Action::Imitate(uid, request)) => self.imitate(ctx, &uid, request),
+            Some(Action::ImitateEffect(uid)) => self.imitate_effect(ctx, &uid),
             None => {}
         }
     }
@@ -903,7 +906,6 @@ impl HoneydewApp {
             });
             let wanted = search.trim().to_lowercase();
             let list: Vec<_> = (plugins::available().into_iter())
-                .filter(|p| p.kind == PluginKind::Instrument)
                 .filter(|p| {
                     format!("{} {}", p.name, p.vendor)
                         .to_lowercase()
@@ -914,14 +916,21 @@ impl HoneydewApp {
                 if list.is_empty() {
                     ui.label(match plugins::scanning() {
                         true => "Buscando los plugins de esta PC…",
-                        false => "No hay instrumentos con ese nombre.",
+                        false => "No hay plugins con ese nombre.",
                     });
                 }
                 for p in list {
-                    let text = format!("{}    {} · {}", p.name, p.vendor, p.format);
+                    let effect = match p.kind {
+                        PluginKind::Instrument => "",
+                        PluginKind::Effect => " · efecto",
+                    };
+                    let text = format!("{}    {} · {}{effect}", p.name, p.vendor, p.format);
                     let size = egui::vec2(ui.available_width(), 32.);
                     if ui.add(egui::Button::new(text).min_size(size)).clicked() {
-                        action = Some(Action::Imitate(p.uid, None));
+                        action = Some(match p.kind {
+                            PluginKind::Instrument => Action::Imitate(p.uid, None),
+                            PluginKind::Effect => Action::ImitateEffect(p.uid),
+                        });
                     }
                 }
             });
@@ -1026,33 +1035,60 @@ impl HoneydewApp {
 
     /// Puts plugin `uid` on a track of its own with its window open, for the user to find the sound to record.
     fn imitate(&mut self, ctx: &egui::Context, uid: &str, request: Option<Request>) {
-        self.cloud.home = false;
+        if let Some((channel, name)) = self.plugin_track(ctx, uid, ChannelKind::Instrument) {
+            self.cloud.imitating = Some(Imitating {
+                channel,
+                name,
+                request,
+            });
+        }
+    }
+
+    /// Puts effect `uid` on a track of its own with its window open, for the user to set it up and map it.
+    fn imitate_effect(&mut self, ctx: &egui::Context, uid: &str) {
+        if let Some((_, name)) = self.plugin_track(ctx, uid, ChannelKind::AudioClip) {
+            self.files.flash(format!(
+                "Pon «{name}» como te gusta y en su tarjeta toca ≡ > Mapear perillas"
+            ));
+        }
+    }
+
+    /// A new track of `kind` named after plugin `uid`, which is on it with its window open: the track's id and name.
+    fn plugin_track(
+        &mut self,
+        ctx: &egui::Context,
+        uid: &str,
+        kind: ChannelKind,
+    ) -> Option<(i32, String)> {
         let mut song = self.song.clone();
         let at = song.channels.len();
-        let Some(index) = song.insert_channel(at, ChannelKind::Instrument) else {
-            return self.files.flash("Esta canción ya no acepta más pistas");
+        let Some(index) = song.insert_channel(at, kind) else {
+            self.files.flash("Esta canción ya no acepta más pistas");
+            return None;
         };
         let channel = &mut song.channels[index];
         let id = channel.id;
         let end = channel.rack.modules.len();
         let module = match plugins::add(&mut channel.rack, id, uid, end) {
             Ok(module) => module,
-            Err(why) => return self.files.flash(why),
+            Err(why) => {
+                // Told where the user is: the library stays open.
+                self.files.message = Some(vec!["No se pudo abrir ese plugin".into(), why]);
+                return None;
+            }
         };
-        let title = crate::song::capture::instrument(channel)
+        let title = (channel.rack.modules.iter())
+            .find(|m| m.instance_id == module)
             .map_or("Plugin", |m| m.title())
             .to_owned();
         channel.name = title.clone();
+        self.cloud.home = false;
         self.song = song;
         self.selected_channel = index;
         self.song_edited(SongEdit::Final, 0);
         let _ = plugins::show_editor(id, module, true);
-        self.cloud.imitating = Some(Imitating {
-            channel: id,
-            name: title,
-            request,
-        });
         ctx.request_repaint();
+        Some((id, title))
     }
 
     /// The strip over the editor while a plugin is being imitated: its name, `Grabar` and `Cancelar`.
