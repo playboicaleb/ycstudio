@@ -302,6 +302,26 @@ pub(crate) fn cloud_drop_plugin(plugin: &str, name: &str) {
     );
 }
 
+/// The host page has the library's ready-made beats (`beats({ state, files })`, cloud/site/beats.js).
+pub(crate) fn cloud_has_beats() -> bool {
+    cloud().is_some_and(|c| {
+        Reflect::get(&c, &JsValue::from_str("beats")).is_ok_and(|f| f.is_function())
+    })
+}
+
+/// Opens the page's beats over the editor with what the song plays (`app/beats.rs`, `export`).
+pub(crate) fn cloud_beats(state: &str, samples: &[(String, Vec<u8>)]) {
+    let files = Array::new();
+    for (path, bytes) in samples {
+        let file = web_sys::js_sys::Object::new();
+        let _ = Reflect::set(&file, &JsValue::from_str("path"), &JsValue::from_str(path));
+        let bytes = Uint8Array::from(&bytes[..]);
+        let _ = Reflect::set(&file, &JsValue::from_str("bytes"), &bytes);
+        files.push(&file);
+    }
+    cloud_call("beats", &[("state", state.into()), ("files", files.into())]);
+}
+
 /// Playground's file store (`globalThis.playgroundFiles`), when the page runs inside Playground.
 fn playground_files() -> Option<JsValue> {
     let files = Reflect::get(

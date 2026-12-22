@@ -52,7 +52,7 @@ pub use presets::{
 #[cfg(target_arch = "wasm32")]
 mod web;
 #[cfg(target_arch = "wasm32")]
-pub(crate) use web::{cloud_drop_plugin, cloud_keep_plugin, cloud_lift, download};
+pub(crate) use web::{cloud_beats, cloud_drop_plugin, cloud_has_beats, cloud_keep_plugin, cloud_lift, download};
 mod soundfonts;
 mod themes;
 pub use soundfonts::{SF2_EXT, SFZ_EXT, SOUNDFONT_EXTS, SOUNDFONTS_FOLDER};

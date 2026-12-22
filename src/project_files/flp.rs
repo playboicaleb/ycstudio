@@ -419,7 +419,7 @@ fn short_path(path: &str) -> String {
 /// Channel `index` plays the kept sample `shorthand` (its file `path`): a Drums channel (a missing sample's drum
 /// stand-in) as a kit of that one pad, its hits on it; any other as a DW Sampler of the file, at FL's root key `root`
 /// (a pick plays an audio file at [`dwp::USER_SAMPLE_ROOT`]) and a one-shot's release.
-pub(super) fn load_sample(
+pub(crate) fn load_sample(
     song: &mut Song,
     index: usize,
     shorthand: &ContentPath,

@@ -87,7 +87,7 @@ pub fn cells(clip: &Clip, sig: TimeSig) -> HashMap<(u8, usize), &Event> {
 
 /// A step's start tick `tick` moved by the drum Swing `amount` as the Swing dialog moves it (odd steps start
 /// 0.125·amount beat late); unmoved for an invalid amount.
-fn swung(tick: u32, sig: TimeSig, amount: f64) -> u32 {
+pub fn swung(tick: u32, sig: TimeSig, amount: f64) -> u32 {
     let mut t = [i64::from(tick)];
     match apply_drum_swing(&mut t, sig.steps_per_beat(), amount, false) {
         Ok(()) => u32::try_from(t[0]).unwrap_or(tick),

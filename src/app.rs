@@ -66,6 +66,7 @@ pub(crate) mod live;
 // Audio files dropped on the app.
 mod file_drop;
 // YC Studio: the track menu's freeze and instrument recording.
+mod beats;
 mod capture;
 mod freeze;
 #[cfg(desktop)]
@@ -321,6 +322,8 @@ pub struct HoneydewApp {
     #[cfg(desktop)]
     mappings: Vec<imitate::MappingOf>,
     /// When the song's plugins last looked for their maps ([`crate::plugins::maps::link`]).
+    /// The beat being tried on the song (`app/beats.rs`).
+    trial: Option<beats::Trial>,
     maps_looked: f64,
     /// When a plugin was first missing, while its notice waits for the cloud library's copies.
     noticed_at: Option<f64>,
@@ -371,6 +374,7 @@ impl Default for HoneydewApp {
             cloud: Default::default(),
             #[cfg(desktop)]
             mappings: Vec::new(),
+            trial: None,
             maps_looked: f64::NEG_INFINITY,
             noticed_at: None,
             lost: Default::default(),
@@ -3001,6 +3005,7 @@ impl HoneydewApp {
         self.start_up(ctx);
         self.bundle_wait(ctx, tick);
         self.file_drop(ctx, &metrics, tick);
+        self.beats(ctx, tick);
         self.freeze_landed(ctx, tick);
         #[cfg(desktop)]
         self.imitate_asked();

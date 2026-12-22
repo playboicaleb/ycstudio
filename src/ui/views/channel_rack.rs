@@ -71,6 +71,8 @@ pub struct State {
     add_open: bool,
     /// The add popup's pick, for the app.
     pub add: Option<AddChannelPick>,
+    /// `Beats` was tapped at this bar, for the app (`app/beats.rs`).
+    pub beats: Option<u32>,
     /// A pad's level or mute changed under a pointer still down.
     pending: bool,
 }
@@ -911,6 +913,17 @@ fn show_footer(state: &mut State, ui: &mut Ui, app: &mut AppCtx, rect: Rect) {
     if rect.width() >= m.u(10.0) {
         let (at, font) = (center - vec2(m.u(0.7), 0.0), m.font_id(FontSize::Pt10));
         (ui.painter()).text(at, Align2::RIGHT_CENTER, "Agregar sonido", font, ink);
+    }
+    // The library's ready-made beats, between the page's button and `Agregar sonido`.
+    if crate::project_files::cloud_has_beats() && rect.width() >= m.u(10.0) {
+        let beats = Rect::from_x_y_ranges(hit.left() - m.u(2.9)..=hit.left() - m.u(0.3), rect.y_range());
+        let look = (
+            colors.accent.to_color32(),
+            colors.text_on_accent.to_color32(),
+        );
+        if button(ui, &cx, "beats", beats, "Beats", look) {
+            state.beats = Some(state.bar);
+        }
     }
     state.add_open |= response.clicked();
     if state.add_open {
