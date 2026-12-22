@@ -2190,6 +2190,11 @@ impl eframe::App for HoneydewApp {
 impl HoneydewApp {
     /// [`eframe::App::on_exit`].
     fn exit(&mut self) {
+        // A cloud save cut short here is tried again at the next start.
+        #[cfg(desktop)]
+        if self.cloud.is_saving() {
+            self.files.song_changed();
+        }
         // What the recent state has not taken yet, written before the app goes (#72).
         self.files.keep_recent(&self.song, f64::INFINITY, true);
         #[cfg(not(target_arch = "wasm32"))]

@@ -33,6 +33,13 @@ Update this file after each task (DONE + commit hash). The full task description
    `crates/audio/src/autotune_fit.rs`); "+ Instalar"; requests from friends. No list of known plugins and no licence
    checks: the owner settled that.
 6e. DONE Voice presets, one tap (`src/ui/views/rack/voice_presets.rs`).
+6h. DONE Mac fixes after the big update: a C++ or Objective-C exception a plugin throws stops that plugin, not the app
+   (`vendor/lemon-studio/os-host/src/guard.cpp`; `vendor/vst3-sys` is vendored for its `system-unwind` calls; a bad
+   memory access still ends the app). The recent state keeps which cloud song is open, a song is saved before another
+   opens, the window's title says whether it is saved, Save goes to the cloud (`src/app/cloud.rs`). Recorded plugins
+   wait on disk until uploaded. "Mover al Drive" is a server job (`moveToDrive`, a `drive_imports` row).
+6i. TODO Third-party plugins of an .flp: the import drops effects and replaces instruments; use the installed plugin of
+   that name with FL's saved state (Fruity Wrapper record 53) where there is one.
 6f. TODO, next update: harmonies and doubler (Quackapella's `quack-dsp`, GPL-3), a copy made of several effects (EQ,
    saturation, doubler in the search), "Buscar parecido": the recorded sound most like an audio, for a .flp whose plugin
    is missing.
