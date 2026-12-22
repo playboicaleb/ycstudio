@@ -167,11 +167,13 @@ impl Player {
         silence(&mut *p, ask, instrument);
 
         let (mut left, mut right) = ([0.0f32; BLOCK], [0.0f32; BLOCK]);
+        // Until its knobs, which slide there, have arrived.
+        if !instrument {
+            blocks(&mut *p, false, ask.hold / BLOCK, false);
+        }
         let click;
         let voice = match (&self.voice, ask.feed) {
             (Some(_), Feed::Click(level) | Feed::Left(level)) => {
-                // Until its knobs, which slide there, have arrived.
-                blocks(&mut *p, false, ask.hold / BLOCK, false);
                 let mut one = vec![0.0; ask.length.max(BLOCK)];
                 one[0] = level;
                 click = Some(one);

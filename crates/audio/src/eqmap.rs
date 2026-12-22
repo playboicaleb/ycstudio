@@ -524,6 +524,8 @@ struct Bench<'a, 'b> {
     /// Where the knobs that jump stand at each step; empty for one that turns freely.
     steps: Vec<Vec<f32>>,
     melody: Vec<f32>,
+    /// The last voice [`Self::equalizes`] heard.
+    voice: Audio,
     /// What comes in on the left comes out on both sides, untouched.
     mono: bool,
     /// The curve without the band being measured, where it can be switched off: what its own are told apart from.
@@ -748,10 +750,28 @@ impl Bench<'_, '_> {
             rest.push(knob);
         }
         // The list that changes it the most lists its shapes.
-        let shapes = rest
-            .iter()
-            .copied()
-            .find(|&k| (3..=MOST_STEPS).contains(&self.steps[k].len()));
+        // One that only leaves the band out in some places (the speakers it is for) lists none, and stays as it is.
+        let mut shapes = None;
+        let mut most = 2;
+        let mut stays = Vec::new();
+        for &knob in &rest {
+            if !(3..=MOST_STEPS).contains(&self.steps[knob].len()) {
+                continue;
+            }
+            let mut kinds = vec![base.clone()];
+            for value in self.steps[knob].clone() {
+                match self.hear(&Self::with(&state, knob, value)) {
+                    Ok(curve) if kinds.iter().all(|k| apart(k, &curve) > 0.5) => kinds.push(curve),
+                    Err(Fail::Stop) => return None,
+                    _ => {}
+                }
+            }
+            if kinds.len() <= 2 {
+                stays.push(knob);
+            } else if kinds.len() > most {
+                (shapes, most) = (Some(knob), kinds.len());
+            }
+        }
         band.shapes = shapes.map(place);
         let steps = shapes.map_or(vec![0.0], |k| self.steps[k].clone());
         for shape in steps {
@@ -762,7 +782,7 @@ impl Bench<'_, '_> {
             let others: Vec<usize> = knobs
                 .iter()
                 .copied()
-                .filter(|k| Some(*k) != shapes)
+                .filter(|k| Some(*k) != shapes && !stays.contains(k))
                 .collect();
             let (state, heard) = self.open(&others, &state)?;
             let turned: Vec<usize> = (heard.into_iter())
@@ -822,6 +842,7 @@ impl Bench<'_, '_> {
         let click = (self.play)(moved, Feed::Click(0.5))?;
         let left = (self.play)(moved, Feed::Left(0.5))?;
         let voice = (self.play)(moved, Feed::Voice)?;
+        self.voice.clone_from(&voice);
         let energy = |x: &[f32]| x.iter().map(|x| x * x).sum::<f32>();
         if energy(&voice[0]) + energy(&voice[1]) < 2e-3 * energy(&self.melody) {
             return Ok(None);
@@ -887,6 +908,7 @@ impl Bench<'_, '_> {
             Err(Fail::Skip) => Some(own.base.clone()),
             Err(Fail::Stop) => None,
         };
+        let still = self.voice.clone();
         let from = curve(self, awake)?;
         let both: Option<Moved> = other.map(|o| awake.iter().chain(o).copied().collect());
         let with_both = match &both {
@@ -902,13 +924,15 @@ impl Bench<'_, '_> {
                     .map(|i| values[i])
                     .to_vec();
             }
+            // One extreme may be more than a voice, or a click, says well: it is told by half of its turns.
+            let (mut odd, mut all) = (0, 0);
             for value in values {
                 let moved = Self::with(awake, knob, value);
                 let now = curve(self, &moved)?;
                 let mut other_too = false;
-                // Only a switch, or a list, is one of those.
+                // Only a switch is one of those.
                 if let (Some(both), Some(was)) = (&both, &with_both)
-                    && !self.steps[knob].is_empty()
+                    && self.steps[knob].len() == 2
                 {
                     let then = curve(self, &Self::with(both, knob, value))?;
                     // What it changes with the other band is what it changes without, where anything is left to hear.
@@ -923,10 +947,18 @@ impl Bench<'_, '_> {
                     let [lost, all] = lost.map(|x| x / count.max(1) as f32);
                     other_too = count > POINTS / 8 && lost > HEARD && lost > 0.6 * all;
                 }
-                if other_too || score(self, &moved)?.is_some_and(|s| s < least) {
-                    out.push(knob);
+                if other_too {
+                    (odd, all) = (1, 1);
                     break;
                 }
+                odd += usize::from(score(self, &moved)?.is_some_and(|s| s < least));
+                let turned = [&self.voice[0][..], &self.voice[1]];
+                let heard = still[0].len() != turned[0].len()
+                    || likeness(turned, [&still[0], &still[1]], RATE) < 0.98;
+                all += usize::from(heard);
+            }
+            if odd > 0 && 2 * odd >= all {
+                out.push(knob);
             }
         }
         Some(out)
@@ -1113,6 +1145,7 @@ pub fn make(
         curves: Vec::new(),
         without: base.clone(),
         melody: crate::autotune_map::melody(),
+        voice: Audio::default(),
         mono,
         steps: (listed.iter())
             .map(|k| match k.steps {
@@ -1311,7 +1344,12 @@ pub fn make(
                 true => still.clone(),
                 false => voice(&mut bench, &from)?.unwrap_or_else(|| still.clone()),
             };
-            for value in [0.0, 1.0] {
+            // A list may be heard only in its middle.
+            let mut values = vec![0.0, 1.0];
+            if bench.steps[i].len() > 2 {
+                values.extend([0.35, 0.65].map(|v| bench.fit(i, v)));
+            }
+            for value in values {
                 if let Some(turned) = voice(&mut bench, &Bench::with(&from, i, value))?
                     && likeness([&turned[0], &turned[1]], [&still[0], &still[1]], RATE) < 0.97
                 {
@@ -1358,7 +1396,9 @@ pub fn make(
     let mut report = Report::default();
     let mut random = crate::automap_make::dice(0x2545_F491);
     let melody = crate::autotune_map::melody();
-    for check in 0..CHECKS {
+    let mut spare = 2 * CHECKS;
+    let mut check = 0;
+    while check < CHECKS {
         progress(
             "comprobando el parecido",
             0.9 + 0.1 * check as f32 / CHECKS as f32,
@@ -1380,13 +1420,20 @@ pub fn make(
             }
         }
         let Some(real) = voice(&mut bench, &moved)? else {
+            check += 1;
             continue;
         };
+        let alike = |x: &Audio| likeness([&x[0], &x[1]], [&real[0], &real[1]], RATE);
+        // One that is hardly heard is copied by doing nothing: it says little of the map.
+        if spare > 0 && alike(&still) > 0.97 {
+            spare -= 1;
+            continue;
+        }
+        check += 1;
         let mut ours = [melody.clone(), melody.clone()];
         let [left, right] = &mut ours;
         let mut own = Equalized::new(map.clone(), &values, RATE as f32);
         own.process(left, right, CONTEXT);
-        let alike = |x: &Audio| likeness([&x[0], &x[1]], [&real[0], &real[1]], RATE);
         report.map.push(alike(&ours));
         report.untouched.push(alike(&still));
         let names = moved
@@ -1519,7 +1566,7 @@ mod tests {
         Everything,
     }
 
-    const OWN: usize = 9;
+    const OWN: usize = 10;
 
     /// Two bells, notches or low cuts, each used and enabled or not, with its gain at 0 dB.
     fn play(moved: &[(usize, f32)], feed: Feed, also: Also) -> Audio {
@@ -1538,7 +1585,8 @@ mod tests {
             Feed::Left(level) => [click(level), click(0.0)],
         };
         let bands: Vec<&[f32]> = values[..2 * OWN].chunks(OWN).collect();
-        let on = |b: &&[f32]| b[0] >= 0.5 && b[1] >= 0.5;
+        // Its speakers are both, or some that are not there.
+        let on = |b: &&[f32]| b[0] >= 0.5 && b[1] >= 0.5 && (b[9] < 0.1 || b[9] > 0.9);
         let solo = bands.iter().any(|b| on(b) && b[5] >= 0.5);
         for band in bands
             .iter()
@@ -1554,7 +1602,7 @@ mod tests {
             }
             let level = sides[0].iter().map(|x| x * x).sum::<f32>() / sides[0].len() as f32;
             // Its gain follows the level, and only on the left where it is told so.
-            let squeeze = 200.0 * v(6) * f64::from(level.sqrt().min(0.1));
+            let squeeze = 30.0 * v(6) * f64::from((level.sqrt() / 0.03).min(1.0));
             let db = 36.0 * v(3) - 18.0 - squeeze;
             let only = if v(7) > 0.5 { 1 } else { 2 };
             for x in &mut sides[..only] {
@@ -1590,11 +1638,12 @@ mod tests {
                 ("Dynamics", 0.0, 0),
                 ("Left", 0.0, 1),
                 ("Shape", 0.0, 2),
+                ("Speakers", 0.0, 5),
             ]
             .map(|(name, value, steps)| {
                 let mut knob = knob(&format!("Band {n} {name}"), value, steps);
-                knob.skip =
-                    also != Also::Everything && ["Solo", "Dynamics", "Left"].contains(&name);
+                knob.skip = also != Also::Everything
+                    && ["Solo", "Dynamics", "Left", "Speakers"].contains(&name);
                 knob
             })
         };
@@ -1618,7 +1667,13 @@ mod tests {
         assert!(map.likeness > 0.95, "{} {report:?}", map.likeness);
         match also {
             Also::Everything => {
-                let missing = ["Band Dynamics", "Band Left", "Band Solo", "Character"];
+                let missing = [
+                    "Band Dynamics",
+                    "Band Left",
+                    "Band Solo",
+                    "Band Speakers",
+                    "Character",
+                ];
                 assert_eq!(map.missing, missing);
             }
             _ => assert!(map.missing.is_empty(), "{:?}", map.missing),
