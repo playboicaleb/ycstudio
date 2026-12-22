@@ -922,14 +922,39 @@ const ycLib = (() => {
       return el;
     };
     const mine = data.requests.filter((r) => !r.received);
-    if (data.plugins.length && (asked.length || mine.length)) section("Instrumentos");
+    if (data.plugins.length && (asked.length || mine.length)) section("Plugins");
+    // A plugin's presets are inside it: one row for the plugin, which opens them.
+    const own = new Set(["Desde un audio", "Instalado"]);
+    const groups = new Map();
     for (const p of [...data.plugins].sort(by)) {
+      const at = own.has(p.source) ? p.id : p.source.toLowerCase();
+      groups.set(at, [...(groups.get(at) ?? []), p]);
+    }
+    for (const presets of groups.values()) {
+      if (own.has(presets[0].source)) list.append(presetRow(presets[0]));
+      else list.append(groupRow(presets));
+    }
+    function groupRow(presets) {
+      const { source } = presets[0];
+      const cover = document.createElement("div");
+      cover.className = "cover kit";
+      cover.style.background = COLORS[(presets[0].color || 0) % COLORS.length];
+      cover.textContent = "🎹";
+      const open = () =>
+        sheet(source, (box, close) => {
+          for (const p of presets) item(box, `${p.name}${p.percent == null ? "" : ` · ${p.percent}%`}${p.owner_id === state.user.id ? "" : ` · @${p.owner}`}`, () => { close(); pluginSheet(p); });
+          item(box, "Cancelar", close);
+        });
+      const names = presets.map((p) => p.name).join(", ");
+      return row(cover, source, `${presets.length} ${presets.length === 1 ? "preset" : "presets"} · ${names}`, open, open);
+    }
+    function presetRow(p) {
       const cover = document.createElement("div");
       cover.className = "cover kit";
       cover.style.background = COLORS[(p.color || 0) % COLORS.length];
       cover.textContent = "🎹";
       const open = () => pluginSheet(p);
-      list.append(row(cover, p.name, `${lock(p)} ${ownerOf(p)}${p.source}`, open, open, p.percent == null ? null : ring(p.percent)));
+      return row(cover, p.name, `${lock(p)} ${ownerOf(p)}${p.source}`, open, open, p.percent == null ? null : ring(p.percent));
     }
     if (mine.length) section("Tus pedidos");
     const says = { open: "Esperando a", done: "Listo, te lo pasó", no: "No pudo:" };
