@@ -573,12 +573,12 @@ impl Host {
         let plugin_ref = module.file.plugin.as_deref().ok_or("no plugin")?;
         let missing = || {
             let (name, format) = (&plugin_ref.name, plugin_ref.format_label());
-            if cfg!(plugin_host) {
+            if module.file.custom_data.is_some() {
+                format!("{name}: suena con la copia grabada en la Mac.")
+            } else if cfg!(plugin_host) {
                 format!(
                     "{name} ({format}) is not installed: it plays nothing, and its settings are kept."
                 )
-            } else if module.file.custom_data.is_some() {
-                format!("{name}: suena con la copia grabada en la Mac.")
             } else {
                 format!("{name} ({format}) runs in the desktop app only; its settings are kept.")
             }
@@ -674,7 +674,10 @@ pub fn sync(song: &Song) {
                         host.live.insert(key, hosted);
                     }
                     Err(why) => {
-                        host.notices.insert(why.clone());
+                        // One that plays its copy lacks nothing: only its card says so.
+                        if module.file.custom_data.is_none() {
+                            host.notices.insert(why.clone());
+                        }
                         host.failed.insert(key, why);
                     }
                 }

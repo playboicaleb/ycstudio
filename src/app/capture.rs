@@ -28,7 +28,7 @@ use crate::sample_cache::{SampleCache, reader};
 use crate::smf::gm;
 #[cfg(desktop)]
 use crate::song::freeze;
-use crate::song::plugin::PLUGIN_INSTRUMENT;
+use crate::song::plugin::{PLUGIN_EFFECT, PLUGIN_INSTRUMENT};
 use crate::song::{ChannelKind, ModuleInstance, Song, SynthKind, capture};
 use crate::ui::main_menu::library::FORBIDDEN;
 use crate::ui::save_dialog::{ExportFormat, RenderPage};
@@ -457,7 +457,8 @@ fn add_preset(song: &mut Song, files: &ProjectFiles, path: &Path) -> Option<usiz
     let type_id = preset.type_id;
     let kind = match type_id {
         AUTOTUNE => ChannelKind::AudioClip,
-        MAPPED => ChannelKind::Instrument,
+        PLUGIN_EFFECT => ChannelKind::AudioClip,
+        MAPPED | PLUGIN_INSTRUMENT => ChannelKind::Instrument,
         _ => return None,
     };
     let index = song.insert_channel(song.channels.len(), kind)?;

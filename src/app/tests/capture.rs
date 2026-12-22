@@ -338,6 +338,9 @@ fn a_missing_plugin_plays_the_copy_it_carries() {
         pan: 127,
         slide: false,
     });
+    rig.frame(vec![]);
+    let told = crate::plugins::take_notices();
+    assert!(told.is_empty(), "it plays: {told:?}");
     let bytes = crate::flm::write(&rig.app.song).unwrap();
     let song = crate::flm::read(&bytes).unwrap();
     let kept = &song.channels[1].rack.modules[0].file;
@@ -478,8 +481,13 @@ fn an_flp_finds_its_samples_in_the_cloud() {
     let lost = rig.app.files.lost();
     let of = |name: &str| lost.iter().find(|l| l.name == name).unwrap().clone();
     assert!(of("Bass.wav").coming && !of("Pluck.wav").coming);
-    assert_eq!(of("Pluck.wav").like[..2], ["Dos/Pluck.wav", "Uno/Pluck.wav"]);
-    rig.app.files.choose_lost("Pluck.wav", Some("Uno/Pluck.wav"));
+    assert_eq!(
+        of("Pluck.wav").like[..2],
+        ["Dos/Pluck.wav", "Uno/Pluck.wav"]
+    );
+    rig.app
+        .files
+        .choose_lost("Pluck.wav", Some("Uno/Pluck.wav"));
     rig.frame(vec![]);
     let mut asked = mem.0.borrow().fetches.clone();
     asked.sort();

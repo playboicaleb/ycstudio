@@ -222,6 +222,7 @@ pub(crate) fn lemon_plugin(
 /// A card's height in U: its UI height, or the header alone when it is minimized or its type is unknown.
 pub fn card_height(module: &ModuleInstance) -> f32 {
     match ui_height(module.type_id) {
+        Some(_) if !module.minimized && plugin_card::mapped(module) => plugin_card::MAPPED_H,
         Some(h) if !module.minimized => h,
         _ => CARD_HEADER,
     }

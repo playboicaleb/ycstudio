@@ -27,10 +27,17 @@ const SLIDER: f32 = 1.5;
 const PAGE_W: f32 = 1.5;
 
 /// The list of presets beside the knobs, in U, on a card at least [`WIDE`] across.
-const LIST_W: f32 = 10.0;
-const WIDE: f32 = 24.0;
-/// `Borrar`, in U.
-const DELETE_W: f32 = 3.5;
+const LIST_W: f32 = 8.0;
+const WIDE: f32 = 15.0;
+/// The end of a preset's row, in U: `Fijo` or the cross, and `¿Borrar?` once that was tapped.
+const DELETE_W: f32 = 1.2;
+/// The ▶ of a preset, in U.
+const PLAY_W: f32 = 1.2;
+const SURE_W: f32 = 2.8;
+/// A mapped plugin's card, header included, and one of its ring knobs, in U.
+pub(super) const MAPPED_H: f32 = 11.5;
+const KNOB_W: f32 = 2.2;
+const KNOB_H: f32 = 2.7;
 
 /// A plugin card's own state: its page of params, and its list of presets.
 #[derive(Debug, Default)]
@@ -57,6 +64,23 @@ pub(super) struct Done {
 pub(super) fn presets(module: &ModuleInstance) -> Vec<(&'static str, String)> {
     let plugin = module.file.plugin.as_deref();
     plugin.map_or_else(Vec::new, |p| plugins::cloud::of(&p.name))
+}
+
+/// Whether `module`'s card is a mapped plugin's: its presets listed and its knobs round.
+pub(super) fn mapped(module: &ModuleInstance) -> bool {
+    plugins::maps::has(module) || !presets(module).is_empty()
+}
+
+/// A word to tap, in the text colour.
+fn word(ui: &mut Ui, cx: &UiCtx, id: egui::Id, rect: Rect, label: &str) -> bool {
+    let colors = &cx.theme.colors;
+    let b = Button {
+        fill_off: Color32::TRANSPARENT,
+        text_off: Some(colors.text.to_color32()),
+        font: FontSize::Pt10,
+        ..Button::new(id, rect, label, false, colors)
+    };
+    widgets::button(ui, cx, &b, false).clicked()
 }
 
 /// The rows of [`PluginCard`]'s list in `area`: a page of `presets`, then `+ Guardar preset`.
@@ -86,16 +110,10 @@ fn list(
         .shrink2(vec2(0.3 * u, 0.08 * u))
     };
     let label = |rect: Rect, name: &str, color: Color32, painter: &egui::Painter| {
-        let font = m.font_id(FontSize::Pt14);
+        let font = m.font_id(FontSize::Pt10);
         widgets::truncated(painter, rect, Align2::LEFT_CENTER, name, font, color, 5);
     };
-    let word = |ui: &mut Ui, key: &str, rect: Rect, label: &str| {
-        let c = Control {
-            label_font: FontSize::Pt10,
-            ..Control::new(id.with(key), rect, label, ink, 0.0)
-        };
-        widgets::text_button(ui, cx, &c).clicked()
-    };
+    let word = |ui: &mut Ui, key: &str, rect, label| word(ui, cx, id.with(key), rect, label);
     let page = presets.iter().skip(card.list_page * rows).take(rows);
     for (k, (uid, name)) in page.enumerate() {
         let rect = row(k);
@@ -105,19 +123,21 @@ fn list(
         }
         let mut left = rect.left() + 0.4 * u;
         if module.type_id == PLUGIN_INSTRUMENT {
-            let play = rect.with_max_x(rect.left() + SLIDER * u);
+            let play = rect.with_max_x(rect.left() + PLAY_W * u);
             let b = Button {
                 icon: Some(IconId::Play),
                 fill_on: Color32::TRANSPARENT,
                 fill_off: Color32::TRANSPARENT,
+                text_off: Some(text),
                 ..Button::new(id.with(("play", uid)), play, "", false, colors)
             };
-            if widgets::button(ui, cx, &b, true).clicked() {
+            if widgets::button(ui, cx, &b, false).clicked() {
                 done.ask = Some(PresetAsk::Hear(uid));
             }
-            left = play.right() + 0.2 * u;
+            left = play.right() + 0.1 * u;
         }
-        let end = rect.right() - DELETE_W * u;
+        let sure = card.deleting == Some(*uid);
+        let end = rect.right() - if sure { SURE_W } else { DELETE_W } * u;
         let name_rect = rect.with_min_x(left).with_max_x(end);
         let tap = ui.interact(name_rect, id.with(("load", uid)), egui::Sense::click());
         tap.widget_info(|| {
@@ -142,8 +162,7 @@ fn list(
                 0,
             );
         } else {
-            let sure = card.deleting == Some(*uid);
-            let ask = if sure { "¿Borrar?" } else { "Borrar" };
+            let ask = if sure { "¿Borrar?" } else { "×" };
             if word(ui, &format!("delete {uid}"), last, ask) {
                 card.deleting = (!sure).then_some(*uid);
                 if sure {
@@ -197,8 +216,8 @@ pub(super) fn show(
     let presets = presets(module);
     let mut done = Done::default();
     let mut content = content;
-    if !presets.is_empty() && (card.list || content.width() >= WIDE * u) {
-        let wide = content.width() >= WIDE * u;
+    let wide = content.width() >= WIDE * u;
+    if !presets.is_empty() && (card.list || wide) {
         let area = match wide {
             true => content.with_max_x(content.left() + LIST_W * u),
             false => content,
@@ -227,30 +246,28 @@ pub(super) fn show(
         Some(knobs) => knobs.len(),
         None => module.params.len().saturating_sub(1),
     };
-    let per_page = (((content.height() - ROW * u) / (SLIDER * u)).floor() as usize).max(1);
+    let round = mapped.is_some() || !presets.is_empty();
+    let columns = match round {
+        true => ((content.width() / (KNOB_W * u)).floor() as usize).max(1),
+        false => 1,
+    };
+    let tall = if round { KNOB_H } else { SLIDER };
+    let per_page = columns * (((content.height() - ROW * u) / (tall * u)).floor() as usize).max(1);
     let pages = count.div_ceil(per_page).max(1);
     card.page = card.page.min(pages - 1);
     if pages > 1 {
         for (k, (label, step)) in [("<", -1isize), (">", 1)].into_iter().enumerate() {
             let left = right - (2 - k) as f32 * PAGE_W * u;
             let rect = Rect::from_min_size(pos2(left, row.top()), vec2(PAGE_W * u, ROW * u));
-            let c = Control {
-                label_font: FontSize::Pt10,
-                ..Control::new(id.with(("page", k)), rect, label, ink, 0.0)
-            };
-            if widgets::text_button(ui, cx, &c).clicked() {
+            if word(ui, cx, id.with(("page", k)), rect, label) {
                 card.page = (card.page as isize + step).rem_euclid(pages as isize) as usize;
             }
         }
         right -= 2.0 * PAGE_W * u;
     }
-    if !presets.is_empty() && content.width() < (WIDE - LIST_W) * u {
+    if !presets.is_empty() && !wide {
         let rect = row.with_min_x(right - 4.0 * u).with_max_x(right);
-        let c = Control {
-            label_font: FontSize::Pt10,
-            ..Control::new(id.with("list"), rect, "Presets", ink, 0.0)
-        };
-        card.list |= widgets::text_button(ui, cx, &c).clicked();
+        card.list |= word(ui, cx, id.with("list"), rect, "Presets");
         right = rect.left();
     }
     let plugin = module.file.plugin.as_deref();
@@ -302,13 +319,19 @@ pub(super) fn show(
     for (k, index) in (first..count.min(first + per_page)).enumerate() {
         let knob = mapped.as_ref().map(|knobs| &knobs[index]);
         let param = knob.map_or(index + 1, |k| k.param);
-        let top = row.bottom() + k as f32 * SLIDER * u;
+        let size = vec2(content.width() / columns as f32, tall * u);
+        let at = vec2((k % columns) as f32 * size.x, (k / columns) as f32 * size.y);
+        let margin = if round {
+            vec2(0.1, 0.1)
+        } else {
+            vec2(0.3, 0.0)
+        };
         let rect =
-            Rect::from_min_size(pos2(content.left(), top), vec2(content.width(), SLIDER * u))
-                .shrink2(vec2(0.3 * u, 0.0));
+            Rect::from_min_size(pos2(content.left(), row.bottom()) + at, size).shrink2(margin * u);
         let (name, default) = names.get(param - 1).cloned().unwrap_or_default();
         let c = Control {
-            value_text: true,
+            value_text: !round,
+            ring_text: round,
             disabled: live.is_none() && knob.is_none(),
             ..Control::new(id.with(("param", param)), rect, &name, ink, default)
         };
@@ -323,7 +346,10 @@ pub(super) fn show(
         let Some(value) = module.params.get_mut(param) else {
             continue;
         };
-        let response = widgets::h_slider(ui, cx, &c, value, display);
+        let response = match round {
+            true => widgets::knob(ui, cx, &c, value, display),
+            false => widgets::h_slider(ui, cx, &c, value, display),
+        };
         if response.changed() {
             done.moved.push(param as i32);
         }
