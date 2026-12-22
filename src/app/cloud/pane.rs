@@ -138,6 +138,12 @@ impl HoneydewApp {
             true => Some(screen.with_min_x(screen.right() - COLUMN.min(screen.width()))),
             false => at,
         };
+        // The page is over all that the app draws: a question, or a menu over the song, goes before it.
+        let asks = match cloud.pane.over {
+            true => !self.nav.overlays.is_empty(),
+            false => matches!(self.nav.overlays.last(), Some(Overlay::Message { .. })),
+        };
+        let at = at.filter(|_| !asks);
         let pane = &mut cloud.pane;
         let Some(at) = at else {
             if let Some(page) = &mut pane.page {
