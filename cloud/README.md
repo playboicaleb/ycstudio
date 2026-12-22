@@ -13,8 +13,11 @@ The start screen (Biblioteca), accounts and cloud saving, on Cloudflare Pages wi
   API against an SQLite database and a stand-in for Google.
 - `import-cron/worker.js`: a Worker of its own, run every minute, that goes on with Google Drive imports while no page is
   open. Without it an import goes on only while the library is open (`BACKGROUND_IMPORTS` in `site/index.html`).
+- `site/beats.js`: the library's "Beats" tab and the editor's `Beats` sheet, inlined in both pages; `site/drums/` holds the
+  built-in drums it plays (`cargo run -p honeydew-audio --example drum_wavs -- cloud/site/drums`).
 - `schema.sql`: the D1 tables. Everything is private to its owner; a row in `shares` opens one song or one folder
-  (and all inside it) to one user, to read or to edit.
+  (and all inside it) to one user, to read or to edit,
+  and one in `beat_shares` a page of beats. Until that user accepts, it is a row of `share_requests` and opens nothing.
 
 Build and publish: `tools/web-dist.sh` (or `trunk build --release` + `wasm-opt`), then
 `tools/cloud-site.sh dist <gh-pages checkout>` and push the gh-pages branch: the Pages project builds from it with no

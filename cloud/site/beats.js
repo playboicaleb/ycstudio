@@ -1219,6 +1219,8 @@ globalThis.ycBeats = (() => {
         if (!q && folder === null) {
           item(list, "⬆️  Subir un sonido", () => pickFile(async (file) => {
             const sound = await uploadSound(file);
+            // Among the user's sounds too, for the next beat.
+            await api("sounds", "POST", { ...sound, folder: null });
             close();
             onpick(sound, null);
           }));

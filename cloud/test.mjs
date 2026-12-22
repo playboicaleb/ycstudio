@@ -479,3 +479,20 @@ test("everything shared waits for a yes", async () => {
   await ok(await ana("DELETE", `shares/${(await ok(await ana("GET", `shares?type=song&id=${song.id}`))).shares[0].id}`));
   assert.equal((await list()).length, 0);
 });
+
+test("a song's drums become the beat they came from", () => {
+  const site = (name) => readFileSync(new URL(`./site/${name}.js`, import.meta.url), "utf8");
+  const page = { matches: false, addEventListener() {} };
+  const beats = new Function("document", "matchMedia", `${site("yc-lib")};${site("beats")}; return globalThis.ycBeats;`)(page, () => page);
+  for (const [id, beat] of Object.entries(beats.BASE)) {
+    // As src/app/beats.rs tells them: a step's hits as a roll, odd ones late by the swing.
+    const hits = (steps) => steps.flatMap((v, s) => {
+      const n = v ? Math.floor((v - 1) / 3) + 1 : 0;
+      return Array.from({ length: n }, (_, k) => [s + k / n + (s % 2 ? beat.swing / 2 : 0), [0.45, 0.72, 1][(v - 1) % 3]]).filter(([at]) => at < 32);
+    });
+    const rows = beat.rows.map((r) => ({ name: r.name, sample: "", builtin: r.builtin, level: r.level, tone: 0, hits: hits(r.steps) }));
+    const back = beats.fromSong({ name: "Drums", swing: beat.swing, rows }, beat.bpm);
+    // A roll on a late step can end in the next one, which then is not empty; the built-in beats have none.
+    assert.deepEqual(back.rows.map((r) => r.steps), beat.rows.map((r) => r.steps), id);
+  }
+});
