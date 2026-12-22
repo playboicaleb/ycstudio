@@ -140,6 +140,12 @@ Update this file after each task (DONE + commit hash). The full task description
 6t. Sources that start silent. On the real Hybrid 3 (Caleb's Mac, 2908577) reaching "13 Soft Sine Pad" by knobs gives 10%:
     the type and wavetable of oscillators at zero volume are dropped as not heard. Knobs have to be listened to again
     with the silent sources turned up.
+6u. DONE Beats (2026-12-22). Library tab and editor sheet: `cloud/site/beats.js`; API "Beats" and "Requests" in
+    `cloud/functions/api`; the editor's side: `src/app/beats.rs` (a pick comes in as a dropped `.ycbeat`, tried over the
+    song before it is kept) and the channel rack's `Beats` button, on the web only. Whatever is shared, songs and folders
+    too, now waits in `share_requests` until the other accepts it (the bell). Needs the new tables of `cloud/schema.sql`.
+    The producers' beats are approximations labelled "Estilo": the owner puts the exact files in Editor mode.
+    Next: the same section inside the Mac app (`src/app/cloud.rs`), its requests too.
 
 ## Task details
 
