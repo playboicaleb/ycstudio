@@ -1007,6 +1007,12 @@ impl Build<'_> {
                 // A third-party plugin that is installed here plays itself, from its saved state.
                 _ if (ch.wrapped()).is_some_and(|p| crate::plugins::installed(&p)) => {
                     let plugin = ch.wrapped().expect("checked");
+                    // Alone: the instrument a new channel comes with would play along.
+                    let rack = &mut self.song.channels[i].rack;
+                    rack.modules.retain(|m| {
+                        crate::params::module_spec(m.type_id)
+                            .is_none_or(|spec| spec.role != crate::params::Role::Instrument)
+                    });
                     plugin_module(self.song, i, PLUGIN_INSTRUMENT, plugin);
                 }
                 _ => {
