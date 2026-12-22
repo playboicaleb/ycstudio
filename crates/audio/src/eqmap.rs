@@ -838,6 +838,17 @@ impl Bench<'_, '_> {
         Ok(Some(alike))
     }
 
+    /// The first of `some` that `knobs` are heard without.
+    fn spared(&mut self, knobs: &[usize], some: &[usize]) -> Option<Option<usize>> {
+        for &one in some {
+            let rest: Vec<usize> = knobs.iter().copied().filter(|k| *k != one).collect();
+            if self.wake(&rest)?.is_some() {
+                return Some(Some(one));
+            }
+        }
+        Some(None)
+    }
+
     /// Where the most of `knobs` are heard, if it is not `awake`: in another place of its list of shapes.
     fn full(&mut self, knobs: &[usize], awake: &Moved) -> Option<Option<Moved>> {
         let lists = |k: &usize| (3..=MOST_STEPS).contains(&self.steps[*k].len());
@@ -1136,7 +1147,7 @@ pub fn make(
     if let Some(first) = firsts.first() {
         let mut first = first.clone();
         // One that wakes the band by doing something else is one of them: it is woken again, without it.
-        for _ in 0..6 {
+        for _ in 0..10 {
             awake = (bench.wake(&first))
                 .ok_or_else(String::new)?
                 .unwrap_or_default();
@@ -1145,9 +1156,13 @@ pub fn make(
                 Err(Fail::Skip) => 0.0,
                 Err(Fail::Stop) => return Err(String::new()),
             };
-            let foreign: Vec<usize> = match awake.last().filter(|_| alike < 0.85) {
-                Some(&(last, _)) => vec![last],
-                None => {
+            let own: Vec<usize> = awake.iter().rev().map(|m| m.0).collect();
+            let foreign: Vec<usize> = match alike < 0.85 && !own.is_empty() {
+                true => match bench.spared(&first, &own).ok_or_else(String::new)? {
+                    Some(knob) => vec![knob],
+                    None => own[..1].to_vec(),
+                },
+                false => {
                     let other = match firsts.get(1) {
                         Some(other) => {
                             let other: Vec<usize> = (other.iter().copied())
@@ -1174,9 +1189,10 @@ pub fn make(
                     let own: Vec<usize> = (awake.iter().map(|m| m.0))
                         .filter(|k| listed[*k].steps == 1 && foreign.contains(k))
                         .collect();
-                    match own.is_empty() {
-                        true => foreign,
-                        false => own,
+                    // Where one lets the other be heard, the one the band is not heard without is its own switch.
+                    match bench.spared(&first, &own).ok_or_else(String::new)? {
+                        Some(knob) => vec![knob],
+                        None => foreign.into_iter().filter(|k| !own.contains(k)).collect(),
                     }
                 }
             };
@@ -1531,6 +1547,11 @@ mod tests {
             .filter(|b| !solo || b[5] >= 0.5)
         {
             let v = |i: usize| f64::from(band[i]);
+            // Alone, a band is heard by what it works on.
+            if v(5) >= 0.5 {
+                let at = 40.0 * 300f64.powf(v(2));
+                sides.iter_mut().for_each(|x| cut(x, 0.5 * at));
+            }
             let level = sides[0].iter().map(|x| x * x).sum::<f32>() / sides[0].len() as f32;
             // Its gain follows the level, and only on the left where it is told so.
             let squeeze = 200.0 * v(6) * f64::from(level.sqrt().min(0.1));
