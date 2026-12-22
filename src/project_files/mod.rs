@@ -52,7 +52,16 @@ pub use presets::{
 #[cfg(target_arch = "wasm32")]
 mod web;
 #[cfg(target_arch = "wasm32")]
-pub(crate) use web::{cloud_beats, cloud_drop_plugin, cloud_has_beats, cloud_keep_plugin, cloud_lift, download};
+pub(crate) use web::{
+    cloud_beats, cloud_drop_plugin, cloud_has_beats, cloud_keep_plugin, cloud_lift, download,
+};
+/// The ready-made beats are the web page's; no other build has them yet.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn cloud_has_beats() -> bool {
+    false
+}
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn cloud_beats(_state: &str, _samples: &[(String, Vec<u8>)]) {}
 mod soundfonts;
 mod themes;
 pub use soundfonts::{SF2_EXT, SFZ_EXT, SOUNDFONT_EXTS, SOUNDFONTS_FOLDER};
@@ -78,6 +87,7 @@ mod copies;
 pub(crate) use copies::{Swap, is_preset as is_knob_path};
 mod cloud_missing;
 mod flp;
+pub(crate) use flp::load_sample;
 pub use flp::{LOCATE, LOCATE_TAG};
 mod archive;
 pub mod export;

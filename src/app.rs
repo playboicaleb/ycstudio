@@ -3193,6 +3193,7 @@ mod tests {
     // A song load on the web waits for its bundled sounds.
     mod bundle_wait;
     // Audio files dropped on the app.
+    mod beats;
     mod file_drop;
     // A finger's tap in the web build.
     mod web_touch;

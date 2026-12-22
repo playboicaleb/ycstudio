@@ -182,3 +182,81 @@ CREATE TABLE IF NOT EXISTS plugin_requests (
   created INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS plugin_requests_to ON plugin_requests(to_id, state);
+
+-- What someone wants to share and the other has not answered yet: accepted, it becomes a row of `shares` or
+-- `beat_shares`. Nothing shared shows anywhere else until then.
+CREATE TABLE IF NOT EXISTS share_requests (
+  id TEXT PRIMARY KEY,
+  from_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  to_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  item_type TEXT NOT NULL, -- those of `shares`, or 'beat_page'
+  item_id TEXT NOT NULL,
+  can INTEGER NOT NULL DEFAULT 0, -- `can_edit` or `can` of the row it becomes
+  created INTEGER NOT NULL,
+  UNIQUE (from_id, to_id, item_type, item_id)
+);
+CREATE INDEX IF NOT EXISTS share_requests_to ON share_requests(to_id);
+
+-- "Beats": each user's pages of ready-made beats and melodies (cloud/site/beats.js). A beat is JSON: what everyone the
+-- page is shared with sees is `data`, `draft` is only its owner's until it is published. A row with neither is a
+-- built-in beat as it comes. A removed one keeps all, and comes back with `removed` cleared.
+CREATE TABLE IF NOT EXISTS beats (
+  owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  id TEXT NOT NULL,
+  page TEXT NOT NULL,
+  data TEXT,
+  draft TEXT,
+  removed INTEGER,
+  by TEXT, -- username of who last changed or removed it
+  updated INTEGER NOT NULL,
+  PRIMARY KEY (owner_id, id)
+);
+-- What a beat was before each change, the last 20.
+CREATE TABLE IF NOT EXISTS beat_history (
+  id TEXT PRIMARY KEY,
+  owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  beat_id TEXT NOT NULL,
+  data TEXT NOT NULL,
+  by TEXT,
+  created INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS beat_history_beat ON beat_history(owner_id, beat_id, created);
+CREATE TABLE IF NOT EXISTS beat_pages (
+  owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  id TEXT NOT NULL,
+  data TEXT NOT NULL, -- JSON: { name, kind: "steps" | "notes", genres: [name] }
+  created INTEGER NOT NULL,
+  PRIMARY KEY (owner_id, id)
+);
+-- Who sees a page besides its owner, and what else they may do there: `can` adds up 1 add, 2 change, 4 remove,
+-- 8 hear and use its exact sounds.
+CREATE TABLE IF NOT EXISTS beat_shares (
+  owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  page TEXT NOT NULL,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  can INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (owner_id, page, user_id)
+);
+CREATE INDEX IF NOT EXISTS beat_shares_user ON beat_shares(user_id);
+CREATE TABLE IF NOT EXISTS beat_copies (
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  id TEXT NOT NULL,
+  data TEXT NOT NULL,
+  updated INTEGER NOT NULL,
+  PRIMARY KEY (user_id, id)
+);
+-- Examples to teach a future assistant with, only from users who said yes: steps, notes, tempo and tips, never audio.
+-- Saying no again deletes theirs.
+CREATE TABLE IF NOT EXISTS beat_learners (
+  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  since INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS beat_examples (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL, -- page, copy, studio (put in a song), song (kept from one)
+  source TEXT, -- the beat it came from
+  data TEXT NOT NULL,
+  created INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS beat_examples_user ON beat_examples(user_id, created);

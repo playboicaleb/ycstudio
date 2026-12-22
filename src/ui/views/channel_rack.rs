@@ -916,7 +916,10 @@ fn show_footer(state: &mut State, ui: &mut Ui, app: &mut AppCtx, rect: Rect) {
     }
     // The library's ready-made beats, between the page's button and `Agregar sonido`.
     if crate::project_files::cloud_has_beats() && rect.width() >= m.u(10.0) {
-        let beats = Rect::from_x_y_ranges(hit.left() - m.u(2.9)..=hit.left() - m.u(0.3), rect.y_range());
+        let beats = Rect::from_x_y_ranges(
+            hit.left() - m.u(2.9)..=hit.left() - m.u(0.3),
+            rect.y_range(),
+        );
         let look = (
             colors.accent.to_color32(),
             colors.text_on_accent.to_color32(),

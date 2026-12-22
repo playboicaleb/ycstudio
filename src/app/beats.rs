@@ -112,7 +112,10 @@ fn sample(file: &str) -> Option<ContentPath> {
 }
 
 fn keep_samples(files: &mut ProjectFiles, entries: &[crate::zip::Entry]) {
-    let Some(dir) = files.user_dir().map(|u| u.join(SAMPLES_FOLDER).join("Beats")) else {
+    let Some(dir) = files
+        .user_dir()
+        .map(|u| u.join(SAMPLES_FOLDER).join("Beats"))
+    else {
         return;
     };
     for entry in entries {
@@ -120,7 +123,7 @@ fn keep_samples(files: &mut ProjectFiles, entries: &[crate::zip::Entry]) {
         if let Some(name) = name.filter(|_| crate::project_files::is_audio(Path::new(&entry.path)))
             && let Err(err) = files.write_user_file(&dir.join(name), entry.data.to_vec())
         {
-            log::warn!("beat sample {}: {err}", entry.path);
+            eprintln!("beat sample {}: {err}", entry.path);
         }
     }
 }
@@ -183,7 +186,9 @@ fn insert(song: &mut Song, beat: &Beat, files: &ProjectFiles) -> Option<usize> {
         0 => ((end - f64::from(start)) / f64::from(bar)).ceil().max(0.0) as u32,
         len => len,
     };
-    let bars = bars.clamp(1, 9_999).max(if beat.len == 0 { content } else { 1 });
+    let bars = bars
+        .clamp(1, 9_999)
+        .max(if beat.len == 0 { content } else { 1 });
     let loop_beats = f64::from(content) * STEPS / 4.0;
     if beat.replace {
         clear_drums(song, start, start + bars * bar);
@@ -194,7 +199,11 @@ fn insert(song: &mut Song, beat: &Beat, files: &ProjectFiles) -> Option<usize> {
         false => ChannelKind::Drums,
     };
     let index = song.insert_channel(song.channels.len(), kind)?;
-    let name = song.free_name(if beat.name.is_empty() { "Beat" } else { &beat.name });
+    let name = song.free_name(if beat.name.is_empty() {
+        "Beat"
+    } else {
+        &beat.name
+    });
     let last = f64::from(content) * STEPS;
     let mut events = Vec::new();
     if melody {
@@ -279,9 +288,16 @@ fn insert(song: &mut Song, beat: &Beat, files: &ProjectFiles) -> Option<usize> {
 
 /// What the song plays in the [`BARS`] bars from `bar` on, channel by channel, for the page to keep as a beat, and the
 /// samples in it (path in the user folder, bytes).
-pub(super) fn export(song: &Song, files: &ProjectFiles, bar: u32) -> (Value, Vec<(String, Vec<u8>)>) {
+pub(super) fn export(
+    song: &Song,
+    files: &ProjectFiles,
+    bar: u32,
+) -> (Value, Vec<(String, Vec<u8>)>) {
     let from = bar.min(9_999) * song.time_sig.bar_beats() * PPQ;
-    let span = (u64::from(from), u64::from(from) + (f64::from(BARS) * STEPS * STEP) as u64);
+    let span = (
+        u64::from(from),
+        u64::from(from) + (f64::from(BARS) * STEPS * STEP) as u64,
+    );
     let mut samples: Vec<(String, Vec<u8>)> = Vec::new();
     let mut keep = |path: Option<&ContentPath>| -> Option<String> {
         let ContentPath::Shorthand {
@@ -292,7 +308,9 @@ pub(super) fn export(song: &Song, files: &ProjectFiles, bar: u32) -> (Value, Vec
             return None;
         };
         if !samples.iter().any(|(p, _)| p == relative) {
-            let bytes = files.read_user_file(&files.user_dir()?.join(relative)).ok()?;
+            let bytes = files
+                .read_user_file(&files.user_dir()?.join(relative))
+                .ok()?;
             samples.push((relative.clone(), bytes));
         }
         Some(relative.clone())
@@ -428,7 +446,7 @@ impl HoneydewApp {
         let mut song = (*before).clone();
         let Some(channel) = insert(&mut song, beat, &self.files) else {
             self.trial = trying.then_some(Trial { before });
-            return self.files.flash("La canción ya no acepta más canales".into());
+            return self.files.flash("La canción ya no acepta más canales");
         };
         self.song = song;
         // A sampler's program loads as a song's does when it opens.
@@ -461,7 +479,8 @@ impl HoneydewApp {
         if self.main_screen.playing {
             self.main_screen.playing = false;
             self.audio.send(AudioCommand::Stop);
-            self.audio.send(AudioCommand::Seek(self.main_screen.play_start));
+            self.audio
+                .send(AudioCommand::Seek(self.main_screen.play_start));
         }
     }
 }

@@ -362,3 +362,120 @@ test("a .zip with an SFZ installs: its includes read in, its samples in one fold
   assert.doesNotMatch(sfz, /default_path|include/);
   await assert.rejects(lib.instruments(new File([zip], "Serum.vst3")), /Mac/);
 });
+
+test("beats: a page's owner says who sees it and what they may do", async () => {
+  const [ana, bob, eve] = [await signUp("beats_ana"), await signUp("beats_bob"), await signUp("beats_eve")];
+  const hash = "a".repeat(64);
+  const row = { name: "808 Kick", sound: { hash, name: "kick 1.wav" }, steps: [3, 0, 7], tip: { text: "llénalo de hats", bar: 1 } };
+  const beat = (name, more) => ({ name, genre: "Trap", type: "replica", bpm: 120, bars: 2, rows: [row], evil: 1, ...more });
+  const get = async (call) => ok(await call("GET", "beats"));
+  const put = (call, id, body) => call("PUT", `beats/${id}`, { page: "beats", ...body });
+  const status = async (res) => (await res).status;
+
+  assert.equal(await status(put(ana, "tk", { beat: beat("  ") })), 400);
+  await ok(await put(ana, "tk", { beat: beat("Tay Keith") }));
+  await ok(await put(ana, "tk", { beat: beat("Tay Keith 2"), draft: true }));
+  await ok(await put(ana, "new", { beat: beat("Secreto"), draft: true }));
+  await ok(await put(ana, "open", { beat: beat("Abierto", { open: true }) }));
+  await ok(await ana("PUT", "beats/pages/mis", { name: "Mis drums", kind: "steps", genres: ["Trap"] }));
+  await ok(await ana("PUT", "beats/mio", { page: "mis", beat: beat("Mío") }));
+  let mine = (await get(ana)).libraries[0];
+  const of = (lib, id) => lib.beats.find((b) => b.id === id);
+  const tk = of(mine, "tk");
+  assert.deepEqual([tk.data.name, tk.draft.name, tk.data.evil, tk.data.rows[0].steps.length], ["Tay Keith", "Tay Keith 2", undefined, 32]);
+  assert.equal(tk.data.rows[0].tip.text, "llénalo de hats");
+  assert.equal(mine.pages[0].name, "Mis drums");
+
+  // Shared, it waits in the other's requests, and shows only once they say yes.
+  assert.equal(await status(ana("POST", "beats/shares", { page: "beats", username: "nadie_asi", can: 0 })), 404);
+  await ok(await ana("POST", "beats/shares", { page: "beats", username: "@beats_bob", can: 0 }));
+  assert.deepEqual([(await get(bob)).libraries.length, (await get(bob)).requests], [1, 1]);
+  assert.equal(await status(put(bob, "tk", { owner: "beats_ana", beat: beat("Hack") })), 403);
+  let [asked] = (await ok(await bob("GET", "requests"))).requests;
+  assert.deepEqual([asked.from, asked.name, asked.type], ["beats_ana", "Beats", "beat_page"]);
+  assert.equal(await status(eve("POST", `requests/${asked.id}`)), 404);
+  await ok(await bob("POST", `requests/${asked.id}`));
+
+  // A guest gets that page only: no drafts, and no exact sounds that are not opened.
+  const seen = (await get(bob)).libraries[1];
+  assert.deepEqual(seen.beats.map((b) => b.id).sort(), ["open", "tk"]);
+  assert.deepEqual([of(seen, "tk").data.rows[0].sound, of(seen, "tk").data.rows[0].kept, "draft" in of(seen, "tk")], [null, true, false]);
+  assert.equal(of(seen, "open").data.rows[0].sound.hash, hash);
+  assert.ok(!JSON.stringify(seen).includes("Secreto"));
+
+  // Only seeing it, they change nothing of it.
+  const theirs = { owner: "beats_ana" };
+  assert.equal(await status(put(bob, "tk", { ...theirs, beat: beat("Hack") })), 403);
+  assert.equal(await status(put(bob, "otro", { ...theirs, beat: beat("Hack") })), 403);
+  assert.equal(await status(bob("POST", "beats/tk/remove", { ...theirs, page: "beats" })), 403);
+  await ok(await put(bob, "tk", { beat: beat("De Bob") })); // on their own page
+  await ok(await bob("PUT", "beats/copies/c1", { source: "tk", beat: beat("Mi copia") }));
+  mine = (await get(ana)).libraries[0];
+  assert.equal(of(mine, "tk").data.name, "Tay Keith");
+  assert.equal((await get(ana)).copies.length, 0);
+  assert.equal((await get(bob)).copies[0].name, "Mi copia");
+
+  // Allowed to change: the sounds they were not shown stay the owner's.
+  await ok(await ana("POST", "beats/shares", { page: "beats", username: "beats_bob", can: 2 }));
+  const edited = of((await get(bob)).libraries[1], "tk").data;
+  edited.rows[0].steps[1] = 3;
+  await ok(await put(bob, "tk", { ...theirs, beat: edited }));
+  mine = (await get(ana)).libraries[0];
+  assert.deepEqual([of(mine, "tk").data.rows[0].steps[1], of(mine, "tk").data.rows[0].sound.hash, of(mine, "tk").by], [3, hash, "beats_bob"]);
+  assert.equal(await status(put(bob, "otro", { ...theirs, beat: beat("Nuevo") })), 403);
+  assert.equal(await status(bob("PUT", "beats/mio", { ...theirs, page: "beats", beat: beat("Hack") })), 403); // of another page
+  assert.equal(await status(put(bob, "tk", { ...theirs, beat: beat("x"), draft: true })), 403);
+  const { versions } = await ok(await ana("GET", "beats/tk/history"));
+  assert.deepEqual([versions.length, versions[0].beat.rows[0].steps[1], versions[0].by], [1, 0, "beats_ana"]);
+
+  // Allowed to add and remove: what they remove is still the owner's, one call away.
+  await ok(await ana("POST", "beats/shares", { page: "beats", username: "beats_bob", can: 5 }));
+  await ok(await put(bob, "otro", { ...theirs, beat: beat("Nuevo") }));
+  await ok(await bob("POST", "beats/tk/remove", { ...theirs, page: "beats" }));
+  await ok(await bob("POST", "beats/base-trap/remove", { ...theirs, page: "beats" }));
+  assert.equal(await status(bob("POST", "beats/mio/remove", { ...theirs, page: "beats" })), 404);
+  mine = (await get(ana)).libraries[0];
+  assert.ok(of(mine, "tk").removed && of(mine, "tk").by === "beats_bob" && of(mine, "base-trap").removed && of(mine, "otro").data);
+  await ok(await ana("POST", "beats/tk/restore", { page: "beats" }));
+  mine = (await get(ana)).libraries[0];
+  assert.deepEqual([of(mine, "tk").removed, of(mine, "tk").data.rows[0].sound.hash], [undefined, hash]);
+
+  // Examples only from who said yes, without pointing at files; no again deletes them.
+  const examples = () => env.DB.db.prepare("SELECT kind, data FROM beat_examples").all();
+  assert.equal(examples().length, 0);
+  await ok(await bob("PUT", "beats/learn", { on: true }));
+  await ok(await bob("POST", "beats/used", { source: "tk", beat: beat("Usado") }));
+  assert.deepEqual([examples().length, examples()[0].kind, examples()[0].data.includes(hash), examples()[0].data.includes("kick 1.wav")], [1, "studio", false, true]);
+  await ok(await bob("PUT", "beats/learn", { on: false }));
+  assert.equal(examples().length, 0);
+
+  await ok(await ana("DELETE", "beats/shares", { page: "beats", username: "beats_bob" }));
+  assert.equal((await get(bob)).libraries.length, 1);
+  assert.equal(await status(ana("DELETE", "beats/pages/mis")), 409);
+});
+
+test("everything shared waits for a yes", async () => {
+  const [ana, bob] = [await signUp("req_ana"), await signUp("req_bob")];
+  const { song } = await ok(await ana("POST", "songs", { name: "Tema", folder: null }));
+  const share = (canEdit) => ana("POST", "shares", { type: "song", id: song.id, username: "req_bob", canEdit });
+  const list = async () => (await ok(await bob("GET", "requests"))).requests;
+  await ok(await share(true));
+  await ok(await share(true));
+  assert.equal((await bob("GET", `songs/${song.id}`)).status, 404);
+  const [asked, ...more] = await list();
+  assert.deepEqual([asked.name, asked.from, asked.can, more.length], ["Tema", "req_ana", 1, 0]);
+  assert.equal((await ok(await ana("GET", `shares?type=song&id=${song.id}`))).shares[0].waiting, 1);
+  // No, then asked again and yes.
+  await ok(await bob("DELETE", `requests/${asked.id}`));
+  await ok(await share(true));
+  await ok(await bob("POST", `requests/${(await list())[0].id}`));
+  assert.equal((await ok(await bob("GET", `songs/${song.id}`))).song.access, "edit");
+  // What they may do changes without asking again.
+  await ok(await share(false));
+  assert.deepEqual([(await list()).length, (await ok(await bob("GET", `songs/${song.id}`))).song.access], [0, "read"]);
+  // Taken back before the answer.
+  await ok(await ana("DELETE", `shares/${(await ok(await ana("GET", `shares?type=song&id=${song.id}`))).shares[0].id}`));
+  await ok(await share(false));
+  await ok(await ana("DELETE", `shares/${(await ok(await ana("GET", `shares?type=song&id=${song.id}`))).shares[0].id}`));
+  assert.equal((await list()).length, 0);
+});
