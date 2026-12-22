@@ -22,6 +22,7 @@ pub mod autotune_fit;
 pub mod input;
 pub mod instrument;
 pub mod lemon;
+pub mod mapped;
 pub mod metronome;
 pub mod minisynth;
 pub mod mixer;

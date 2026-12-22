@@ -17,6 +17,7 @@ use honeydew_audio::dw_sampler::{DwSampler, DwZone};
 use honeydew_audio::dwp::Cstm;
 use honeydew_audio::gmsynth::{self, GmSynth};
 use honeydew_audio::instrument::{Instrument, InstrumentModule};
+use honeydew_audio::mapped::{MAGIC, MAPPED, Mapped};
 use honeydew_audio::minisynth::MiniSynth;
 use honeydew_audio::soundfont::SoundFontPlayer;
 use honeydew_audio::stream::Rings;
@@ -68,6 +69,14 @@ fn instrument(
             samples,
             origin,
         ))),
+        MAPPED => {
+            module.file.custom_data.hash(origin);
+            let data = module.file.custom_data.as_deref();
+            let sound = data
+                .and_then(|data| data.strip_prefix(MAGIC))
+                .and_then(|json| serde_json::from_slice(json).ok());
+            Some(Box::new(Mapped::new(sample_rate, sound)))
+        }
         // A hosted plugin (desktop only); its instance outlives engines, so the build is by which plugin it is.
         PLUGIN_INSTRUMENT => {
             module.file.plugin.as_ref().map(|p| p.uid()).hash(origin);
@@ -275,6 +284,70 @@ mod tests {
             assert_eq!(v, k as f32 / 9.0, "param {index}");
             assert_eq!((9.0 * v) as usize, k, "param {index}");
         }
+    }
+
+    /// A mapped plugin of one oscillator: every wave a plain sine.
+    fn mapped() -> ModuleInstance {
+        let sine = r#"[[[0,1]],[[0,1]]]"#;
+        let filter = r#"{"on":false,"response":"Low","stages":1,"q":0.7,"spread":0,"envelope":0}"#;
+        let json = format!(
+            r#"{{"waves":[{sine},{sine},{sine},{sine}],"oscs":[{{"wave":3,"octave":0,"detune":0,"sync":0,
+            "level":1,"amplitude":0.2,"pan":0,"attack":null}}],"unison_spread":0,"filters":[{filter},{filter}],
+            "routing":"Serial","envelope_2":0,"delay_ratio":1,"repeat_right":0,"tone_2":0,"cross":[0,0],
+            "delay_peak":[0,0],"delay_band":false,"delay_parallel":false,"delay_drive":0,"steps":[],
+            "motion":[0,0]}}"#
+        );
+        let mut module = ModuleInstance::new(MAPPED, 1);
+        module.file.custom_data = Some([MAGIC, json.as_bytes()].concat());
+        module
+    }
+
+    #[test]
+    fn a_mapped_plugin_plays_its_sound_with_its_knobs() {
+        let build = |module: &ModuleInstance| {
+            let song = crate::song::Song::default();
+            let samples = SampleCache::default();
+            let origin = &mut DefaultHasher::new();
+            let (channel, sig) = (&song.channels[0], Default::default());
+            instrument(channel, module, 48_000.0, &samples, sig, origin).unwrap()
+        };
+        let peak = |module: &ModuleInstance, params: &[(usize, f32)]| {
+            let mut synth = build(module);
+            for &(i, v) in params {
+                synth.set_parameter(i, v);
+            }
+            synth.note_on(81, 100.0 / 127.0, 0.5);
+            let (mut l, mut r) = (vec![0.0; 9600], vec![0.0; 9600]);
+            let context = ProcessContext {
+                sample_rate: 48_000.0,
+                tempo_bpm: 120.0,
+                start_beat: 0.0,
+                playing: false,
+            };
+            synth.process(&mut l, &mut r, context);
+            l[4800..].iter().fold(0.0f32, |a, v| a.max(v.abs()))
+        };
+        use honeydew_audio::mapped::{FREQ_1, LEVEL_1};
+        let module = mapped();
+        let open = peak(&module, &[]);
+        assert!((0.1..0.4).contains(&open), "{open}");
+        assert!(peak(&module, &[(FREQ_1, 0.2)]) < open * 0.3, "filtered");
+        assert_eq!(peak(&module, &[(LEVEL_1, 0.0)]), 0.0);
+        assert_eq!(peak(&ModuleInstance::new(MAPPED, 1), &[]), 0.0, "no data");
+        // Its preset and its `Default` keep the sound.
+        let bytes = crate::flm::write_preset(&module).unwrap();
+        let mut back = crate::flm::read_preset(&bytes, None).unwrap();
+        assert_eq!(back.type_id, MAPPED);
+        assert_eq!(peak(&back, &[]), open);
+        back.load_default();
+        assert_eq!(peak(&back, &[]), open);
+    }
+
+    #[test]
+    fn mapped_defaults_match_the_registry() {
+        let registry = module_spec(MAPPED).unwrap().params;
+        let defaults: Vec<f32> = registry.iter().map(|p| p.default).collect();
+        assert_eq!(defaults, honeydew_audio::mapped::DEFAULTS);
     }
 
     #[test]

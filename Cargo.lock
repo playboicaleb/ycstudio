@@ -2108,6 +2108,7 @@ dependencies = [
  "ogg",
  "os-engine",
  "rusty_mp3",
+ "serde",
  "signalsmith-stretch",
  "skato_core",
  "skato_engine",

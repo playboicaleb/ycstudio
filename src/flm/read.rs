@@ -34,6 +34,7 @@ use crate::song::{
     PPQ, Raw, RawChunk, SamplerSlot, SendState, Song, SynthKind, TimeSig,
 };
 use honeydew_audio::dwp::Cstm;
+use honeydew_audio::mapped::MAPPED;
 
 /// The memory every file may use whatever its size.
 pub const BUDGET_BASE: usize = 64 << 20;
@@ -220,8 +221,9 @@ pub fn read_rack(
 /// magic and ZONE sizes). The writer checks the same.
 pub(super) fn check_cstm(type_id: u16, payload: &[u8], path: &str) -> Result<(), FlmError> {
     let known = matches!(type_id, 1 | 2 | 16 | 24 | 25 | 26 | 33 | 39 | 45 | 52);
-    // A plugin's: the copy recorded from it.
-    if !known && type_id != plugin::PLUGIN_INSTRUMENT {
+    // A plugin's: the copy recorded from it; a mapped one's: its sound.
+    let recorded = matches!(type_id, plugin::PLUGIN_INSTRUMENT | MAPPED);
+    if !known && !recorded {
         return Err(FlmError::new(path, FlmErrorKind::BadValue));
     }
     let minimum = match type_id {

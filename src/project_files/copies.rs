@@ -90,6 +90,10 @@ impl ProjectFiles {
 /// is another preset of it, whose sound is not the song's.
 fn best<'a>(recorded: &'a [Recorded], plugin: &str, name: &str) -> Option<&'a Path> {
     let same = |r: &&Recorded| {
+        // A preset (a mapped plugin's knobs) is no recording, which is all a SoundFont Player plays.
+        if r.path.extension().is_some_and(|e| e == "flmpst") {
+            return false;
+        }
         let stem = r.path.file_stem().unwrap_or_default().to_string_lossy();
         same_plugin(&r.source, plugin) && words(&stem) == words(name)
     };
@@ -132,6 +136,7 @@ mod tests {
         };
         let all = [
             copy("Twin 2", "a/Bass.sfz"),
+            copy("Twin 2", "a/Sine Lead.flmpst"),
             copy("Twin 2", "a/Sine Lead.sfz"),
             copy("Serum", "a/Pluck.sfz"),
         ];

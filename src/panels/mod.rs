@@ -475,6 +475,7 @@ pub fn panel_for(type_id: u16) -> Option<&'static Panel> {
             (honeydew_audio::denoise::DENOISE, fx::denoise::panel()),
             (honeydew_audio::half_time::HALF_TIME, fx::half_time::panel()),
             (honeydew_audio::autotune::AUTOTUNE, fx::autotune::panel()),
+            (honeydew_audio::mapped::MAPPED, inst::mapped::panel()),
         ];
         fx.chain(inst).chain(lemon).collect()
     });

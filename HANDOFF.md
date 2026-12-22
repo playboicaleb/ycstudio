@@ -59,6 +59,11 @@ Update this file after each task (DONE + commit hash). The full task description
    `own_state`. So published copies recorded from an .flp are of a stand-in or of the plugin's default preset.
    Open: an .flp exported after that keeps our `.vstpreset` state, unwrapped, in FL's record 53.
 8. TODO Merge `mac-build` into `cloud-library`, deploy the web, check the site and the Mac download.
+6k. TEST, branch `perillas` only, publish when the owner says so: "Plugin Knobs" (`crates/audio/src/mapped.rs`, module
+   1010), an instrument that plays a mapped plugin's recorded one-cycle waves through laws measured from its knobs. The
+   sound is JSON in the module's `CSTM` (`KNOB` + `mapped::Sound`), so it travels in a `.flmpst` and in songs; never
+   commit a commercial plugin's. It comes from the Plugins section (`use_cloud_plugin`), not from the add menus. Twin 2
+   against the real plugin: Sine Lead 60%, Whistle 75%, Pad 69%. The laws are Twin 2's; another plugin needs its own.
 
 ## Task details
 

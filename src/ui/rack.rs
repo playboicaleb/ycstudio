@@ -174,6 +174,7 @@ pub fn ui_height(type_id: u16) -> Option<f32> {
         honeydew_audio::de_esser::DE_ESSER | honeydew_audio::denoise::DENOISE => 7.5,
         honeydew_audio::half_time::HALF_TIME => 6.0,
         honeydew_audio::autotune::AUTOTUNE => 9.5,
+        honeydew_audio::mapped::MAPPED => 13.0,
         _ => return None,
     })
 }
@@ -194,7 +195,7 @@ pub(crate) fn instrument(type_id: u16) -> Option<SynthKind> {
 /// The keys instrument module `module` plays, `None` for an effect. A plugin instrument plays every key.
 pub(crate) fn key_range(module: &ModuleInstance) -> Option<(i8, i8)> {
     match module.type_id {
-        crate::song::plugin::PLUGIN_INSTRUMENT => Some((0, 127)),
+        crate::song::plugin::PLUGIN_INSTRUMENT | honeydew_audio::mapped::MAPPED => Some((0, 127)),
         t => instrument(t).map(|_| (module.file.key_low, module.file.key_high)),
     }
 }

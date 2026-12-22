@@ -13,6 +13,7 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use eframe::egui;
 use honeydew_audio::autotune::AUTOTUNE;
+use honeydew_audio::mapped::MAPPED;
 use honeydew_audio::multisample::{self, Note, Slots, instrument, likeness};
 use honeydew_audio::sample::{SampleData, decode_with_limit};
 
@@ -290,7 +291,7 @@ impl HoneydewApp {
         };
         let preset = path.extension().is_some_and(|e| e == "flmpst");
         let added = match preset {
-            true => add_voice(&mut self.song, &self.files, &path),
+            true => add_preset(&mut self.song, &self.files, &path),
             false => add_player(&mut self.song, &self.files, &path),
         };
         let Some(channel) = added else { return };
@@ -394,13 +395,20 @@ fn add_player(song: &mut Song, files: &ProjectFiles, path: &Path) -> Option<usiz
     Some(index)
 }
 
-/// Adds an Audio Clip channel, for a voice, with the module of the preset at `path` in its rack to `song`.
-fn add_voice(song: &mut Song, files: &ProjectFiles, path: &Path) -> Option<usize> {
+/// Adds a channel with the module of the preset at `path` in its rack to `song`: an Autotune's, for a voice, is an Audio
+/// Clip channel; a mapped plugin's an instrument channel.
+fn add_preset(song: &mut Song, files: &ProjectFiles, path: &Path) -> Option<usize> {
     let bytes = files.read_user_file(path).ok()?;
-    let preset = crate::flm::read_preset(&bytes, Some(AUTOTUNE)).ok()?;
-    let index = song.insert_channel(song.channels.len(), ChannelKind::AudioClip)?;
+    let preset = crate::flm::read_preset(&bytes, None).ok()?;
+    let type_id = preset.type_id;
+    let kind = match type_id {
+        AUTOTUNE => ChannelKind::AudioClip,
+        MAPPED => ChannelKind::Instrument,
+        _ => return None,
+    };
+    let index = song.insert_channel(song.channels.len(), kind)?;
     let rack = &mut song.channels[index].rack;
-    rack.add(AUTOTUNE);
+    rack.add(type_id);
     rack.modules.last_mut()?.load_preset(preset);
     Some(index)
 }

@@ -19,6 +19,7 @@ mod inst_rows;
 mod inst_tests;
 mod instruments;
 mod lemon;
+mod mapped;
 mod modulator;
 #[cfg(test)]
 mod spec_rows;
@@ -45,6 +46,8 @@ pub use half_time::MODULE as HALF_TIME;
 pub(crate) use instruments::GMSYNTH_WAVESHAPES;
 /// Lemon Studio's reverb and limiter, Honeydew's own effects (`honeydew_audio::lemon`).
 pub use lemon::MODULES as LEMON_MODULES;
+/// A plugin's sound with its knobs, YC Studio's own instrument (`honeydew_audio::mapped`).
+pub use mapped::MODULE as MAPPED;
 /// The Modulator, Honeydew's own effect (`honeydew_audio::modulator`).
 pub use modulator::MODULE as MODULATOR;
 
@@ -315,7 +318,7 @@ pub fn instruments() -> impl Iterator<Item = &'static ModuleSpec> {
 }
 
 /// The module with type id `id` (effect, note effect, instrument, a plugin module, one of Lemon Studio's effects, the
-/// Dynamic EQ, the Modulator, the De-esser, Denoise, Half Time or Autotune), or `None` for ids that are not registered.
+/// Dynamic EQ, the Modulator, the De-esser, Denoise, Half Time, Autotune or a mapped plugin), or `None` for ids that are not registered.
 pub fn module_spec(id: u16) -> Option<&'static ModuleSpec> {
     modules()
         .chain(instruments())
@@ -328,6 +331,7 @@ pub fn module_spec(id: u16) -> Option<&'static ModuleSpec> {
             &DENOISE,
             &HALF_TIME,
             &AUTOTUNE,
+            &MAPPED,
         ])
         .find(|m| m.id == id)
 }
