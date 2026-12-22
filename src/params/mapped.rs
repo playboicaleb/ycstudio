@@ -13,6 +13,8 @@ const TONE: Display = Display::Custom(|v| hz(knob::tone(v)));
 
 fn hz(v: f64) -> String {
     match knob::hz(v) {
+        // Past hearing: the filter lets everything through.
+        f if f > 22_000.0 => "Open".to_owned(),
         f if f < 1000.0 => Fmt::new(0, " Hz").apply(f),
         f => Fmt::new(1, " kHz").apply(f / 1000.0),
     }
@@ -94,4 +96,4 @@ static PARAM_SPECS: [P; PARAMS] = {
 /// The module. Not in [`super::instruments`]: those are FL Studio Mobile's, and this one is silent without a plugin's
 /// recorded sound, so it comes with one.
 pub static MODULE: ModuleSpec =
-    ModuleSpec::instrument(m::MAPPED, "Plugin Knobs", "Plugin Knobs", &PARAM_SPECS, &[]);
+    ModuleSpec::instrument(m::MAPPED, "Knobs", "Plugin Knobs", &PARAM_SPECS, &[]);

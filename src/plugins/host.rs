@@ -406,6 +406,7 @@ fn windows_id(id: &str) -> Option<String> {
 
 /// `state` as plugin `desc` takes it: FL Studio wraps a VST3's in records of its own, 3 the component's state and 2 the
 /// controller's. Any other state stays as it is.
+#[cfg(plugin_host)]
 fn own_state<'a>(desc: &Descriptor, state: &'a [u8]) -> Cow<'a, [u8]> {
     let records = (desc.format == Format::Vst3 && state.starts_with(&1u32.to_le_bytes()))
         .then(|| crate::flp::wrapper::Records::parse(state))
@@ -419,6 +420,12 @@ fn own_state<'a>(desc: &Descriptor, state: &'a [u8]) -> Cow<'a, [u8]> {
         controller: records.get(2).unwrap_or_default().to_vec(),
     };
     preset.to_bytes().into()
+}
+
+/// No plugin runs here.
+#[cfg(not(plugin_host))]
+fn own_state<'a>(_: &Descriptor, state: &'a [u8]) -> Cow<'a, [u8]> {
+    state.into()
 }
 
 /// Creates plugin `desc` of `file`, restores `state`, activates it at `rate`.
