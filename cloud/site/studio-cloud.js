@@ -25,6 +25,14 @@
   document.addEventListener("dblclick", (e) => e.preventDefault(), { passive: false });
   document.documentElement.style.touchAction = "none";
 
+  // ---- A lighter canvas ----
+  // The editor smooths its own edges, but its WebGL canvas asks for none of the browser's options, whose default is 4
+  // samples for each pixel, and a depth buffer: a phone fills several times what it shows, each frame.
+  const getContext = HTMLCanvasElement.prototype.getContext;
+  HTMLCanvasElement.prototype.getContext = function (type, options) {
+    return getContext.call(this, type, /^webgl/.test(type) ? { antialias: false, depth: false, ...options } : options);
+  };
+
   // ---- Status pill and the way back to the library ----
   const bar = document.createElement("div");
   bar.id = "yc-bar";

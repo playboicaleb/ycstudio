@@ -7,6 +7,7 @@
 //! Rendering runs in ticks of [`TICK`] frames: cutoffs, tables and the envelope's line update once per tick.
 
 use std::f64::consts::{PI, TAU};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -268,11 +269,16 @@ const QUIET: Voice = Voice {
     on: false,
 };
 
-pub struct Mapped {
-    rate: f64,
-    sound: Option<Sound>,
+/// A [`Sound`] with its waves' tables, which take a while to add up: made once and shared by every engine that plays it.
+pub struct Loaded {
+    sound: Sound,
     /// Per wave, recorded key and level, `TABLE + 1` samples.
     tables: Vec<f32>,
+}
+
+pub struct Mapped {
+    rate: f64,
+    sound: Option<Arc<Loaded>>,
     p: [f32; PARAMS],
     voices: [Voice; VOICES],
     ring: [Vec<f32>; 2],
@@ -300,32 +306,35 @@ fn stage(s: &mut Stage, x: f64, g: f64, k: f64, r: Response) -> f64 {
     }
 }
 
-impl Mapped {
-    /// `sound` is [`Mapped::silent`] without data. At most three oscillators and four stages are played.
-    pub fn new(sample_rate: f32, sound: Option<Sound>) -> Self {
+impl Loaded {
+    pub fn new(sound: Sound) -> Self {
         let mut tables = Vec::new();
-        if let Some(sound) = &sound {
-            tables.reserve_exact(WAVES * 2 * LEVELS * (TABLE + 1));
-            for harmonics in sound.waves.iter().flatten() {
-                for level in 0..LEVELS {
-                    let mut t = [0.0f64; TABLE];
-                    for (h, &[re, im]) in harmonics.iter().take(256 >> level).enumerate() {
-                        let (s, c) = (TAU * (h + 1) as f64 / TABLE as f64).sin_cos();
-                        let (mut x, mut y) = (1.0, 0.0);
-                        for out in &mut t {
-                            *out += re * x - im * y;
-                            (x, y) = (x * c - y * s, x * s + y * c);
-                        }
+        tables.reserve_exact(WAVES * 2 * LEVELS * (TABLE + 1));
+        for harmonics in sound.waves.iter().flatten() {
+            for level in 0..LEVELS {
+                let mut t = [0.0f64; TABLE];
+                for (h, &[re, im]) in harmonics.iter().take(256 >> level).enumerate() {
+                    let (s, c) = (TAU * (h + 1) as f64 / TABLE as f64).sin_cos();
+                    let (mut x, mut y) = (1.0, 0.0);
+                    for out in &mut t {
+                        *out += re * x - im * y;
+                        (x, y) = (x * c - y * s, x * s + y * c);
                     }
-                    tables.extend(t.iter().chain([&t[0]]).map(|&v| v as f32));
                 }
+                tables.extend(t.iter().chain([&t[0]]).map(|&v| v as f32));
             }
         }
+        Self { sound, tables }
+    }
+}
+
+impl Mapped {
+    /// Silent without a `sound`. At most three oscillators and four stages are played.
+    pub fn new(sample_rate: f32, sound: Option<Arc<Loaded>>) -> Self {
         let ring = if sound.is_some() { RING } else { 0 };
         Self {
             rate: f64::from(sample_rate),
             sound,
-            tables,
             p: DEFAULTS,
             voices: [QUIET; VOICES],
             ring: [vec![0.0; ring], vec![0.0; ring]],
@@ -360,16 +369,17 @@ impl Mapped {
     }
 
     fn tick(&mut self, left: &mut [f32], right: &mut [f32]) {
-        let Some(sound) = self.sound.take() else {
+        let Some(loaded) = self.sound.take() else {
             return;
         };
+        let sound = &loaded.sound;
         let n = left.len();
         let mut out = [[0.0f64; TICK]; 2];
         let mut played = false;
         for i in 0..VOICES {
             if self.voices[i].on {
                 let mut voice = self.voices[i];
-                self.voice(&sound, &mut voice, n, &mut out);
+                self.voice(&loaded, &mut voice, n, &mut out);
                 self.voices[i] = voice;
                 played = true;
             }
@@ -380,7 +390,7 @@ impl Mapped {
         let dry = f64::from(self.p[DRY]).powi(2);
         let wet = f64::from(self.p[DELAY_LEVEL]);
         if wet > 0.0 && self.silent < self.rate as usize * 2 {
-            self.echo(&sound, dry, wet, n, &mut out);
+            self.echo(sound, dry, wet, n, &mut out);
         } else {
             out.iter_mut().flatten().for_each(|v| *v *= dry);
         }
@@ -391,10 +401,11 @@ impl Mapped {
         }
         self.cycle += n as f64 / self.rate / knob::log(knob::TIME, self.p[CYCLE]);
         self.cycle -= self.cycle.floor();
-        self.sound = Some(sound);
+        self.sound = Some(loaded);
     }
 
-    fn voice(&self, sound: &Sound, voice: &mut Voice, n: usize, out: &mut [[f64; TICK]; 2]) {
+    fn voice(&self, loaded: &Loaded, voice: &mut Voice, n: usize, out: &mut [[f64; TICK]; 2]) {
+        let Loaded { sound, tables } = loaded;
         let (p, rate) = (&self.p, self.rate);
         let t = voice.at as f64 / rate;
         let attack = knob::attack(f64::from(p[ATTACK]) * knob::EG_MAX);
@@ -440,7 +451,7 @@ impl Mapped {
                     level += 1;
                 }
                 let table = ((wave * 2 + usize::from(f >= 185.0)) * LEVELS + level) * (TABLE + 1);
-                let table = &self.tables[table..table + TABLE + 1];
+                let table = &tables[table..table + TABLE + 1];
                 let mut phase = voice.phase[j][u];
                 let [l_out, r_out] = &mut *to;
                 for (l_out, r_out) in l_out.iter_mut().zip(r_out).take(n) {

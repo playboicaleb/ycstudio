@@ -2448,7 +2448,9 @@ fn paint_track_rows(
     let UiCtx { theme, m } = *cx;
     let c = &theme.colors;
     let bg = c.background.to_color32();
-    painter.rect_filled(rect, 0.0, bg);
+    if !crate::app::CLEARED {
+        painter.rect_filled(rect, 0.0, bg);
+    }
     let grid = rect.with_min_x(grid_left);
     let px = 1.0 / m.ppp();
     let (t0, t1) = (axis.tick(grid.left()), axis.tick(grid.right()));

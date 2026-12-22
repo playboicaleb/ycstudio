@@ -141,6 +141,9 @@ pub(crate) const TAP_GATE: f64 = 0.05;
 /// user gesture only on the release, but eframe runs a frame on the press too (egui cannot tell a touch from a
 /// mouse there), and a start on that press "succeeds" with a suspended audio context that never resumes.
 const START_ON_RELEASE: bool = cfg!(target_arch = "wasm32");
+/// Each frame starts as the theme's background already ([`eframe::App::clear_color`]) and is not filled with it again:
+/// on the web, where filling a phone's whole screen a second and a third time took half of its drawing.
+pub(crate) const CLEARED: bool = cfg!(target_arch = "wasm32");
 
 /// This frame has the click that may start or reopen the audio: its release when `on_release`, else its press.
 /// One attempt per click.
@@ -2420,7 +2423,11 @@ impl HoneydewApp {
         );
         let chords = (!piano).then(|| self.chord_input(&chord_set, key_input.enabled));
         let (mut actions, mut navs, overlay_navs, edit) = egui::CentralPanel::default()
-            .frame(egui::Frame::NONE.fill(self.theme.colors.background.to_color32()))
+            .frame(if CLEARED {
+                egui::Frame::NONE
+            } else {
+                egui::Frame::NONE.fill(self.theme.colors.background.to_color32())
+            })
             .show(ctx, |ui| {
                 // The keyboard panel animates to its preferred height (`preferredKbdSize`).
                 let screen = ui.max_rect();

@@ -18,7 +18,7 @@ use honeydew_audio::dw_sampler::{DwSampler, DwZone};
 use honeydew_audio::dwp::Cstm;
 use honeydew_audio::gmsynth::{self, GmSynth};
 use honeydew_audio::instrument::{Instrument, InstrumentModule};
-use honeydew_audio::mapped::{MAGIC, MAPPED, Mapped};
+use honeydew_audio::mapped::{Loaded, MAGIC, MAPPED, Mapped};
 use honeydew_audio::minisynth::MiniSynth;
 use honeydew_audio::soundfont::SoundFontPlayer;
 use honeydew_audio::stream::Rings;
@@ -73,10 +73,7 @@ fn instrument(
         MAPPED => {
             module.file.custom_data.hash(origin);
             let data = module.file.custom_data.as_deref();
-            let sound = data
-                .and_then(|data| data.strip_prefix(MAGIC))
-                .and_then(|json| serde_json::from_slice(json).ok());
-            Some(Box::new(Mapped::new(sample_rate, sound)))
+            Some(Box::new(Mapped::new(sample_rate, data.and_then(knobs))))
         }
         // A hosted plugin (desktop only); its instance outlives engines, so the build is by which plugin it is.
         PLUGIN_INSTRUMENT => {
@@ -151,6 +148,25 @@ fn soundfont_player(
     player
 }
 
+/// The Knobs' sound in `data`, read once for as long as an engine plays it: every edit of the song builds a new engine,
+/// and adding up its waves' tables each time held the page long enough for the web's audio to break up.
+fn knobs(data: &[u8]) -> Option<Arc<Loaded>> {
+    static READ: Mutex<Vec<(u64, Arc<Loaded>)>> = Mutex::new(Vec::new());
+    let json = data.strip_prefix(MAGIC)?;
+    let mut hasher = DefaultHasher::new();
+    json.hash(&mut hasher);
+    let key = hasher.finish();
+    let mut read = READ.lock().unwrap_or_else(PoisonError::into_inner);
+    // Let go of the ones no engine plays any more.
+    read.retain(|(k, sound)| *k == key || Arc::strong_count(sound) > 1);
+    if let Some((_, sound)) = read.iter().find(|(k, _)| *k == key) {
+        return Some(sound.clone());
+    }
+    let sound = Arc::new(Loaded::new(serde_json::from_slice(json).ok()?));
+    read.push((key, sound.clone()));
+    Some(sound)
+}
+
 /// The plugin map in `data`, read once for as long as an engine plays it: its recordings take a while to decode.
 fn read_map(data: &[u8]) -> Option<automap::Map> {
     static READ: Mutex<Vec<(u64, automap::Map)>> = Mutex::new(Vec::new());
@@ -185,8 +201,8 @@ fn recorded(
     if let Some(preset) = data.strip_prefix(KNOBS) {
         data.hash(origin);
         let preset = crate::flm::read_preset(preset, None).ok()?;
-        let json = preset.file.custom_data.as_deref()?.strip_prefix(MAGIC)?;
-        let mut knobs = Mapped::new(sample_rate, serde_json::from_slice(json).ok());
+        let sound = knobs(preset.file.custom_data.as_deref()?);
+        let mut knobs = Mapped::new(sample_rate, sound);
         for (i, &value) in preset.params.iter().enumerate() {
             knobs.set_parameter(i, value);
         }
@@ -337,6 +353,19 @@ mod tests {
         let mut module = ModuleInstance::new(MAPPED, 1);
         module.file.custom_data = Some([MAGIC, json.as_bytes()].concat());
         module
+    }
+
+    /// An edit builds a new engine: the sound the old one plays is not read again, and other data is another sound.
+    #[test]
+    fn a_mapped_plugins_sound_is_read_once_while_it_plays() {
+        let mut data = mapped().file.custom_data.unwrap();
+        // This test's own sound: the others run beside it.
+        data.push(b' ');
+        let playing = knobs(&data).unwrap();
+        assert!(Arc::ptr_eq(&playing, &knobs(&data).unwrap()));
+        data.push(b' ');
+        assert!(!Arc::ptr_eq(&playing, &knobs(&data).unwrap()));
+        assert!(knobs(b"KNOB{}").is_none());
     }
 
     #[test]

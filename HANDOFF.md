@@ -104,6 +104,11 @@ Update this file after each task (DONE + commit hash). The full task description
     - Blind, before and after: Nekobi 21% to 90%, ZynAddSubFX 76% to 88%, Kars 58% to 67% (76% alike to itself),
       amsynth 69% to 72%. Surge XT 72%, Dexed 61%. An effect that is no pitch corrector is refused with its reason.
     Next: training (practice where the copy is least alike, knobs together, presets, the songs' settings), Pro-Q.
+6p. The web editor's lag (2026-12-22). Picture: on the web a frame starts cleared to the theme's background and nothing
+    fills it again (`app::CLEARED`), and `studio-cloud.js` asks for a WebGL canvas without antialiasing or depth. Sound: it
+    is rendered on the page's own thread, 46 ms at a time, so keep an edit short: `generators::knobs` keeps the Knobs'
+    wave tables between engines, `sample_cache::builtin` the code-made drums, and the vendored cpal schedules ahead of the
+    clock again after a late buffer (before, one hitch made every later buffer overlap).
 
 ## Task details
 
