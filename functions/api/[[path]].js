@@ -774,7 +774,8 @@ async function driveStep(request, env, user, id) {
   if (!item) return reply({ wait: true });
   const mine = [id, item.idx];
   const drive = await storesInDrive(env, job.owner_id);
-  if (!drive && claimed.meta?.size_after > STORE_LIMIT) {
+  const moves = id.startsWith(MOVE);
+  if (!moves && !drive && claimed.meta?.size_after > STORE_LIMIT) {
     await env.DB.batch([
       env.DB.prepare("UPDATE drive_imports SET state = 'full' WHERE id = ?").bind(id),
       env.DB.prepare("UPDATE drive_import_items SET lease = 0 WHERE import_id = ? AND idx = ?").bind(...mine),
@@ -799,6 +800,17 @@ async function driveStep(request, env, user, id) {
         .run();
     return reply({ wait: true });
   };
+
+  if (moves) {
+    const part = [item.drive_id, item.part];
+    const kept = await env.DB.prepare("SELECT data FROM blob_chunks WHERE hash = ? AND idx = ?").bind(...part).first();
+    // It goes from the database only once Google holds the same bytes.
+    const stored = kept && (await storePart(env, drive, ...part, new Uint8Array(kept.data), false));
+    if (kept && !stored) return again();
+    const moved = kept ? [stored, env.DB.prepare("DELETE FROM blob_chunks WHERE hash = ? AND idx = ?").bind(...part)] : [];
+    await env.DB.batch([...moved, ...end(1)]);
+    return reply();
+  }
 
   const url = driveUrl("https://drive.usercontent.google.com/download", request, item.drive_id);
   if (item.resource_key) url.searchParams.set("resourcekey", item.resource_key);
@@ -899,17 +911,30 @@ async function switchGoogle(request, env, user) {
 const MINE = `hash IN (SELECT hash FROM blobs WHERE ready = 1) AND hash IN
   (SELECT hash FROM sounds WHERE owner_id = ?1 UNION SELECT hash FROM song_sounds WHERE song_id IN (SELECT id FROM songs WHERE owner_id = ?1))`;
 
-// Moves one part of the user's sounds from the database to their Drive, which the page asks for until none is left. It
-// goes from the database only once Google holds the same bytes.
+// Moves the user's sounds from the database to their Drive: a job like an import's, one item a part, so that the page
+// may be closed (`driveStep`, which knows it by its id).
+const MOVE = "move-";
+
 async function moveToDrive(env, user) {
-  const drive = await storesInDrive(env, user.id);
-  if (!drive) fail(409, "Conecta tu Google Drive primero");
-  const part = await env.DB.prepare(`SELECT hash, idx, data FROM blob_chunks WHERE ${MINE} LIMIT 1`).bind(user.id).first();
-  if (!part) return json({ done: true });
-  const stored = await storePart(env, drive, part.hash, part.idx, new Uint8Array(part.data), false);
-  if (!stored) fail(503, "Google Drive no aceptó un sonido. Inténtalo en un momento.");
-  await env.DB.batch([stored, env.DB.prepare("DELETE FROM blob_chunks WHERE hash = ? AND idx = ?").bind(part.hash, part.idx)]);
-  return json({ done: false, moved: part.data.byteLength ?? part.data.length });
+  if (!(await storesInDrive(env, user.id))) fail(409, "Conecta tu Google Drive primero");
+  const id = MOVE + user.id;
+  const job = () => env.DB.prepare(`SELECT ${IMPORT_COLUMNS} FROM drive_imports WHERE id = ?`).bind(id).first();
+  const under = await job();
+  if (under?.state === "running") return json({ done: false, import: under });
+  const left = await env.DB.prepare(`SELECT count(*) AS n FROM blob_chunks WHERE ${MINE}`).bind(user.id).first();
+  if (!left.n) return json({ done: true });
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM drive_imports WHERE id = ?").bind(id),
+    env.DB.prepare(
+      `INSERT INTO drive_imports (id, owner_id, token, name, total, created)
+       SELECT ?2, ?1, ?3, 'Mover al Drive', count(*), ?4 FROM blob_chunks WHERE ${MINE}`,
+    ).bind(user.id, id, bytesToHex(crypto.getRandomValues(new Uint8Array(32))), now()),
+    env.DB.prepare(
+      `INSERT INTO drive_import_items (import_id, idx, drive_id, folder_id, name, part)
+       SELECT ?2, row_number() OVER (ORDER BY hash, idx) - 1, hash, '', '', idx FROM blob_chunks WHERE ${MINE}`,
+    ).bind(user.id, id),
+  ]);
+  return json({ done: false, import: await job() });
 }
 
 // ---- Sound files (blobs) ----
