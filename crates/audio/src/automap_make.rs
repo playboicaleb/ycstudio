@@ -77,6 +77,13 @@ const MISS: f32 = 0.06;
 /// The range of a band that counts, dB under the loudest.
 const RANGE: f32 = 70.0;
 const CHECKS: usize = 24;
+/// The least a knob changes the sound to be measured.
+const HEARD: f32 = 0.015;
+/// Two takes of one note less alike than this: the plugin moves by itself, and what a knob does is the mean of several.
+const RESTLESS: f32 = 0.93;
+const RESTLESS_TAKES: usize = 8;
+const POSITION_TAKES: usize = 4;
+const SURE_TAKES: usize = 3;
 
 const CONTEXT: ProcessContext = ProcessContext {
     sample_rate: RATE as f32,
@@ -102,6 +109,87 @@ fn alike(a: &Audio, b: &Audio) -> f32 {
     likeness([&a[0], &a[1]], [&b[0], &b[1]], RATE)
 }
 
+/// How much the plugin changes from one take to the next with nothing touched.
+#[derive(Default)]
+struct Chance {
+    /// The takes of a knob's position, 0 for a steady plugin (one then).
+    takes: usize,
+    /// Per key, how alike the first take is to each other one.
+    selves: Vec<Vec<f32>>,
+    /// Per key, the variance of each level over the takes, dB².
+    spread: Vec<Levels>,
+}
+
+impl Chance {
+    fn steady(&self) -> f32 {
+        let of = |x: &Vec<f32>| match self.takes {
+            0 => x.iter().copied().fold(1.0, f32::min),
+            _ => mean(x),
+        };
+        self.selves.iter().map(of).fold(1.0, f32::min)
+    }
+
+    /// The deviation of how alike two takes are.
+    fn wobble(&self) -> f32 {
+        let Some(x) = self.selves.first().filter(|x| x.len() > 2) else {
+            return 0.0;
+        };
+        let middle = mean(x);
+        let sum: f32 = x.iter().map(|x| (x - middle) * (x - middle)).sum();
+        (sum / (x.len() - 1) as f32).sqrt()
+    }
+
+    /// `change` of key `k` without what `takes` takes of it, against [`RESTLESS_TAKES`] of the anchor, vary by chance:
+    /// a level's difference counts with its neighbours' in time, and as far as it stands out of the noise.
+    fn settle(&self, k: usize, change: &mut [i8]) {
+        if self.takes == 0 {
+            return;
+        }
+        const NEAR: usize = 3;
+        let noise = 1.0 / self.takes as f32 + 1.0 / RESTLESS_TAKES as f32;
+        let raw: Vec<f32> = change.iter().map(|&x| f32::from(x) * STEP_DB).collect();
+        for moment in 0..MOMENTS {
+            // Held moments and the release's apart.
+            let part = if moment < HELD {
+                0..HELD
+            } else {
+                HELD..MOMENTS
+            };
+            let from = moment.saturating_sub(NEAR).max(part.start);
+            let to = (moment + NEAR + 1).min(part.end);
+            for band in 0..BANDS {
+                let at = |m: usize| m * BANDS + band;
+                let n = (to - from) as f32;
+                let d = (from..to).map(|m| raw[at(m)]).sum::<f32>() / n;
+                // Moments this near are not independent: about two of them are.
+                let var = (from..to).map(|m| self.spread[k][at(m)]).sum::<f32>() / n;
+                let var = var * noise / 2.0;
+                let counts = (1.0 - var / (d * d).max(1e-6)).max(0.0);
+                change[at(moment)] = (d * counts / STEP_DB).round().clamp(-127.0, 127.0) as i8;
+            }
+        }
+    }
+}
+
+/// The mean power of several takes' levels.
+fn together(all: &[Levels]) -> Levels {
+    (0..all[0].len())
+        .map(|i| {
+            let sum: f32 = all.iter().map(|x| 10f32.powf(x[i] / 10.0)).sum();
+            10.0 * (sum / all.len() as f32).log10()
+        })
+        .collect()
+}
+
+fn spread(all: &[Levels], mean: &Levels) -> Levels {
+    (0..mean.len())
+        .map(|i| {
+            let sum: f32 = all.iter().map(|x| (x[i] - mean[i]).powi(2)).sum();
+            sum / (all.len() - 1).max(1) as f32
+        })
+        .collect()
+}
+
 /// The map of the plugin `play` plays, whose knobs are `listed`. `None` when it is silent or `play` gave up.
 pub fn make(
     plugin: &str,
@@ -111,18 +199,24 @@ pub fn make(
 ) -> Option<(Map, Report)> {
     // The untouched sound on the keys knobs are measured on, and how far it is from itself.
     let mut anchor = Vec::new();
-    let mut steady = 1.0f32;
+    let mut chance = Chance::default();
     for key in KNOB_KEYS {
-        let takes = [play(ask(Vec::new(), key))?, play(ask(Vec::new(), key))?];
-        steady = steady.min(alike(&takes[0], &takes[1]));
-        let levels = takes.each_ref().map(levels);
-        // Two takes' mean says better what does not change by chance.
-        let mean: Levels = (levels[0].iter().zip(&levels[1]))
-            .map(|(a, b)| 10.0 * (0.5 * (10f32.powf(a / 10.0) + 10f32.powf(b / 10.0))).log10())
-            .collect();
-        let [first, _] = takes;
-        anchor.push((first, mean));
+        let mut takes = vec![play(ask(Vec::new(), key))?, play(ask(Vec::new(), key))?];
+        // One that moves by itself (free LFOs, oscillators that start anywhere) is heard until its mean settles.
+        if alike(&takes[0], &takes[1]) < RESTLESS {
+            for _ in takes.len()..RESTLESS_TAKES {
+                takes.push(play(ask(Vec::new(), key))?);
+            }
+            chance.takes = POSITION_TAKES;
+        }
+        let selves = takes[1..].iter().map(|take| alike(&takes[0], take));
+        chance.selves.push(selves.collect());
+        let all: Vec<Levels> = takes.iter().map(levels).collect();
+        let mean = together(&all);
+        chance.spread.push(spread(&all, &mean));
+        anchor.push((takes.swap_remove(0), mean));
     }
+    let steady = chance.steady();
     if (anchor.iter().flat_map(|(a, _)| a.iter().flatten())).all(|x| x.abs() < 1e-4) {
         return None;
     }
@@ -143,7 +237,20 @@ pub fn make(
             .filter(|e| (e - f64::from(knob.value)).abs() > 0.3)
         {
             let take = play(ask(vec![(i, end)], KNOB_KEYS[0]))?;
-            most = most.max(steady - alike(&anchor[0].0, &take));
+            let mut off = steady - alike(&anchor[0].0, &take);
+            // Told from what the plugin does by itself.
+            if off > HEARD && off < 5.0 * chance.wobble() {
+                let mut sum = off;
+                for _ in 1..SURE_TAKES {
+                    let take = play(ask(vec![(i, end)], KNOB_KEYS[0]))?;
+                    sum += steady - alike(&anchor[0].0, &take);
+                }
+                off = sum / SURE_TAKES as f32;
+                if off < 2.5 * chance.wobble() / (SURE_TAKES as f32).sqrt() {
+                    off = 0.0;
+                }
+            }
+            most = most.max(off);
             // Well heard: the rest of its turn is listened to later.
             if most > 0.2 {
                 break;
@@ -160,7 +267,7 @@ pub fn make(
             }
             continue;
         }
-        if most > 0.015 {
+        if most > HEARD {
             heard.push((most, i));
         }
     }
@@ -208,24 +315,34 @@ pub fn make(
             true => (v * f64::from(knob.steps)).round() / f64::from(knob.steps),
             false => v,
         };
-        let mut takes: Vec<(f64, [Audio; 2])> = Vec::new();
-        let mut hear = |takes: &mut Vec<(f64, [Audio; 2])>, value: f64| -> Option<bool> {
-            let value = fit(value);
-            if takes.iter().any(|t| (t.0 - value).abs() < 1e-4) {
-                return Some(false);
-            }
-            let audio = [
-                play(ask(vec![(i, value)], KNOB_KEYS[0]))?,
-                play(ask(vec![(i, value)], KNOB_KEYS[1]))?,
-            ];
-            let at = takes
-                .iter()
-                .position(|t| t.0 > value)
-                .unwrap_or(takes.len());
-            takes.insert(at, (value, audio));
-            Some(true)
-        };
-        takes.push((stands, [anchor[0].0.clone(), anchor[1].0.clone()]));
+        let mut takes: Vec<(f64, [Audio; 2], [Levels; 2])> = Vec::new();
+        let mut hear =
+            |takes: &mut Vec<(f64, [Audio; 2], [Levels; 2])>, value: f64| -> Option<bool> {
+                let value = fit(value);
+                if takes.iter().any(|t| (t.0 - value).abs() < 1e-4) {
+                    return Some(false);
+                }
+                let mut takes_of = |key: u8| -> Option<(Audio, Levels)> {
+                    let first = play(ask(vec![(i, value)], key))?;
+                    let mut all = vec![levels(&first)];
+                    for _ in 1..chance.takes {
+                        all.push(levels(&play(ask(vec![(i, value)], key))?));
+                    }
+                    Some((first, together(&all)))
+                };
+                let [low, high] = [takes_of(KNOB_KEYS[0])?, takes_of(KNOB_KEYS[1])?];
+                let at = takes
+                    .iter()
+                    .position(|t| t.0 > value)
+                    .unwrap_or(takes.len());
+                takes.insert(at, (value, [low.0, high.0], [low.1, high.1]));
+                Some(true)
+            };
+        takes.push((
+            stands,
+            [anchor[0].0.clone(), anchor[1].0.clone()],
+            [anchor[0].1.clone(), anchor[1].1.clone()],
+        ));
         let first = match stepped {
             true => (knob.steps as usize + 1).min(MOST_POSITIONS),
             false => 5,
@@ -238,7 +355,9 @@ pub fn make(
             let gap = (takes.windows(2))
                 .map(|w| (1.0 - alike(&w[0].1[0], &w[1].1[0]), w[0].0, w[1].0))
                 .filter(|(off, a, b)| {
-                    *off > 0.12 && b - a > 0.03 && !tried.contains(&(a.to_bits(), b.to_bits()))
+                    *off > 1.0 - steady + 0.12
+                        && b - a > 0.03
+                        && !tried.contains(&(a.to_bits(), b.to_bits()))
                 })
                 .max_by(|a, b| a.0.total_cmp(&b.0));
             let Some((_, a, b)) = gap else { break };
@@ -246,7 +365,7 @@ pub fn make(
             hear(&mut takes, 0.5 * (a + b))?;
         }
         let mut positions: Vec<Position> = (takes.iter())
-            .map(|(value, audio)| match *value == stands {
+            .map(|(value, audio, levels)| match *value == stands {
                 true => Position {
                     value: *value as f32,
                     pitch: 0.0,
@@ -254,7 +373,14 @@ pub fn make(
                     miss: 0.0,
                     change: [vec![0; MOMENTS * BANDS], vec![0; MOMENTS * BANDS]],
                 },
-                false => position(*value as f32, &anchor, &scale, audio, true),
+                false => position(
+                    *value as f32,
+                    &anchor,
+                    &scale,
+                    (audio, levels),
+                    &chance,
+                    true,
+                ),
             })
             .collect();
         // What filtering the anchor does not reach.
@@ -286,14 +412,21 @@ pub fn make(
             // What repeats an octave off may be another timbre at the same pitch: the nearer one counts.
             if positions[at].pitch != 0.0 {
                 let mut still = positions.clone();
-                still[at] = position(still[at].value, &anchor, &scale, &takes[at].1, false);
+                still[at] = position(
+                    still[at].value,
+                    &anchor,
+                    &scale,
+                    (&takes[at].1, &takes[at].2),
+                    &chance,
+                    false,
+                );
                 still[at].miss = miss(&still);
                 if still[at].miss < positions[at].miss {
                     positions = still;
                 }
             }
         }
-        for (at, (value, _)) in takes.iter().enumerate() {
+        for (at, (value, ..)) in takes.iter().enumerate() {
             if positions[at].miss > MISS {
                 spare.push((positions[at].miss, (n as u16, at as u16), (i, *value)));
             }
@@ -445,7 +578,8 @@ fn position(
     value: f32,
     anchor: &[(Audio, Levels)],
     scale: &[(u8, Levels)],
-    takes: &[Audio; 2],
+    (takes, heard): (&[Audio; 2], &[Levels; 2]),
+    chance: &Chance,
     moves: bool,
 ) -> Position {
     let mut moved = Vec::new();
@@ -474,7 +608,9 @@ fn position(
             Some((key, levels)) => (levels, note - f32::from(*key)),
             None => (&anchor[k].1, pitch),
         };
-        change(base, &levels(&takes[k]), off)
+        let mut change = change(base, &heard[k], off);
+        chance.settle(k, &mut change);
+        change
     });
     Position {
         value,
