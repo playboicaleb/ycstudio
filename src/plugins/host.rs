@@ -6,6 +6,7 @@
 //! Threading follows Lemon Studio's hosts: everything here runs on the app thread, the audio thread only `try_lock`s an
 //! instance, and an instance is destroyed on the app thread once no engine holds it.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
@@ -394,6 +395,32 @@ pub fn add(rack: &mut Rack, channel_id: i32, uid: &str, index: usize) -> Result<
     Ok(id)
 }
 
+/// A VST3 class id with its first three numbers in the other byte order (Windows' and the other systems').
+fn windows_id(id: &str) -> Option<String> {
+    let bytes: Vec<&str> = (0..16)
+        .map(|i| id.get(2 * i..2 * i + 2))
+        .collect::<Option<_>>()?;
+    let order = [3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15];
+    Some(order.iter().map(|&i| bytes[i]).collect())
+}
+
+/// `state` as plugin `desc` takes it: FL Studio wraps a VST3's in records of its own, 3 the component's state and 2 the
+/// controller's. Any other state stays as it is.
+fn own_state<'a>(desc: &Descriptor, state: &'a [u8]) -> Cow<'a, [u8]> {
+    let records = (desc.format == Format::Vst3 && state.starts_with(&1u32.to_le_bytes()))
+        .then(|| crate::flp::wrapper::Records::parse(state))
+        .flatten();
+    let Some((records, component)) = records.as_ref().and_then(|r| Some((r, r.get(3)?))) else {
+        return state.into();
+    };
+    let preset = os_vst3::preset::Preset {
+        class_id: desc.id.clone(),
+        component: component.to_vec(),
+        controller: records.get(2).unwrap_or_default().to_vec(),
+    };
+    preset.to_bytes().into()
+}
+
 /// Creates plugin `desc` of `file`, restores `state`, activates it at `rate`.
 fn start_instance(
     file: &FileLib,
@@ -409,7 +436,7 @@ fn start_instance(
             .lock()
             .map_err(|_| format!("{} stopped", desc.name))?;
         if let Some(state) = state.filter(|s| !s.is_empty())
-            && !p.load_state(state)
+            && !p.load_state(&own_state(desc, state))
         {
             eprintln!("plugins: {} did not take its saved state", desc.name);
         }
@@ -506,7 +533,14 @@ impl Host {
         let same = |e: &&Entry| e.desc.format == format;
         let file = |p: &str| p.rsplit(['/', '\\']).next().unwrap_or(p).to_lowercase();
         let entries = || self.entries.iter().filter(same);
-        (entries().find(|e| !plugin.id.is_empty() && e.desc.id.eq_ignore_ascii_case(&plugin.id)))
+        // YC Studio change: FL Studio on Windows keeps a VST3's class id in that system's byte order.
+        let swapped = (format == Format::Vst3)
+            .then(|| windows_id(&plugin.id))
+            .flatten();
+        let id =
+            |id: &str| entries().find(|e| !id.is_empty() && e.desc.id.eq_ignore_ascii_case(id));
+        (id(&plugin.id))
+            .or_else(|| id(swapped.as_deref()?))
             .or_else(|| {
                 entries().find(|e| {
                     !plugin.path.is_empty()
@@ -515,6 +549,15 @@ impl Host {
                 })
             })
             .or_else(|| entries().find(|e| e.desc.name == plugin.name))
+            // FL Studio may put the maker's name in front (`FabFilter Twin 2`, which calls itself `Twin 2`).
+            .or_else(|| {
+                entries().find(|e| {
+                    !e.desc.vendor.is_empty()
+                        && plugin
+                            .name
+                            .eq_ignore_ascii_case(&format!("{} {}", e.desc.vendor, e.desc.name))
+                })
+            })
     }
 
     /// Starts the instance of a module read from a song (or another person's): its state restored, and its params set
@@ -897,7 +940,8 @@ pub fn load_preset_state(channel_id: i32, module: &ModuleInstance) {
             return;
         };
         if let Ok(mut p) = hosted.plugin.lock() {
-            if !plugin_ref.state.is_empty() && !p.load_state(&plugin_ref.state) {
+            let state = own_state(p.desc(), &plugin_ref.state).into_owned();
+            if !plugin_ref.state.is_empty() && !p.load_state(&state) {
                 eprintln!("plugins: {} did not take the preset's state", hosted.name);
             }
             for (i, &id) in hosted.ids.iter().enumerate() {
@@ -1244,5 +1288,44 @@ mod card_tests {
         with(|host| {
             host.live.remove(&(channel_id, instance_id));
         });
+    }
+}
+
+#[cfg(test)]
+mod fl_tests {
+    use super::*;
+
+    #[test]
+    fn fl_studios_vst3_id_and_state_are_told() {
+        assert_eq!(
+            windows_id("EA5B72997B83DF4BB778CC6848C61F5A").as_deref(),
+            Some("99725BEA837B4BDFB778CC6848C61F5A")
+        );
+        assert_eq!(windows_id("34465450"), None);
+        let desc = Descriptor {
+            format: Format::Vst3,
+            id: "99725BEA837B4BDFB778CC6848C61F5A".into(),
+            name: "Twin 2".into(),
+            vendor: "FabFilter".into(),
+            version: String::new(),
+            features: Vec::new(),
+            kind: Kind::Instrument,
+            path: PathBuf::new(),
+        };
+        let wrapped = crate::flp::wrapper::Records {
+            kind: 1,
+            records: vec![
+                (1, vec![0; 64]),
+                (3, b"FabF sound".to_vec()),
+                (2, b"FFed".to_vec()),
+            ],
+        };
+        let own = own_state(&desc, &wrapped.to_bytes()).into_owned();
+        let preset = os_vst3::preset::Preset::parse(&own).expect("a .vstpreset");
+        assert_eq!(preset.class_id, desc.id);
+        assert_eq!(preset.component, b"FabF sound");
+        assert_eq!(preset.controller, b"FFed");
+        assert_eq!(&*own_state(&desc, b"FabF sound"), b"FabF sound");
+        assert_eq!(&*own_state(&desc, &own), own);
     }
 }

@@ -53,6 +53,11 @@ Update this file after each task (DONE + commit hash). The full task description
 6j. TEST, branch `perillas` only: "Mapear perillas (prueba)" in a third-party instrument's card menu
    (`src/plugins/map.rs`) records what each knob does into `Mapas/<plugin>.zip`. Its Mac build goes to the release
    `mac-perillas`, never to `mac-latest`. Next: build the sound on the phone from a map and the song's settings.
+   Found while mapping on Caleb's Mac (2026-12-21), fixed on `perillas`, NOT published: an .flp's VST3 plugin was never
+   found on a Mac (FL keeps the class id in Windows' byte order and names it `FabFilter Twin 2`, it calls itself
+   `Twin 2`), and its state never loaded (FL wraps it in records: 3 component, 2 controller). `host.rs` `windows_id`,
+   `own_state`. So published copies recorded from an .flp are of a stand-in or of the plugin's default preset.
+   Open: an .flp exported after that keeps our `.vstpreset` state, unwrapped, in FL's record 53.
 8. TODO Merge `mac-build` into `cloud-library`, deploy the web, check the site and the Mac download.
 
 ## Task details
