@@ -1235,13 +1235,27 @@ pub fn make(
                     let foreign = bench.foreign(&first, &awake, other.as_ref());
                     let mut foreign = foreign.ok_or_else(String::new)?;
                     // The loudest shape may leave some of them nothing to do: the one with the most to say has its go.
-                    let full = bench.full(&first, &awake).ok_or_else(String::new)?;
-                    if let Some(full) = full {
+                    for _ in 0..4 {
                         let rest: Vec<usize> = (first.iter().copied())
                             .filter(|k| !foreign.contains(k))
                             .collect();
+                        let Some(full) = bench.full(&rest, &awake).ok_or_else(String::new)? else {
+                            break;
+                        };
+                        let alike = match bench.equalizes(&full) {
+                            Ok(alike) => alike.unwrap_or(1.0),
+                            Err(Fail::Skip) => 0.0,
+                            Err(Fail::Stop) => return Err(String::new()),
+                        };
+                        // Got there by one that does something else, it says nothing of the rest.
+                        let by = full.iter().rev().find(|m| !awake.contains(m));
+                        if let Some(&(by, _)) = by.filter(|_| alike < 0.85) {
+                            foreign.push(by);
+                            continue;
+                        }
                         let more = bench.foreign(&rest, &full, None);
                         foreign.extend(more.ok_or_else(String::new)?);
+                        break;
                     }
                     // What was heard with it on is nothing to judge the others by.
                     let own: Vec<usize> = (awake.iter().map(|m| m.0))

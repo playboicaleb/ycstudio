@@ -171,7 +171,7 @@ impl Target<'_> {
 }
 
 /// The voice `dry` through our Autotune at `params`, on time.
-pub(crate) fn corrected(dry: [&[f32]; 2], params: &[f32; PARAMS], rate: u32) -> [Vec<f32>; 2] {
+pub fn corrected(dry: [&[f32]; 2], params: &[f32; PARAMS], rate: u32) -> [Vec<f32>; 2] {
     let mut state = AutotuneState::new(params, rate as f32);
     let late = state.latency();
     let [l, r] = dry;
@@ -204,7 +204,7 @@ fn levels(x: &[f32], hz: f64) -> Vec<f64> {
 }
 
 /// How many frames `wet` lags `dry`: where their levels go together the most, to a millisecond.
-pub(crate) fn lag(dry: &[f32], wet: &[f32], hz: f64) -> usize {
+pub fn lag(dry: &[f32], wet: &[f32], hz: f64) -> usize {
     let (dry, wet) = (levels(dry, hz), levels(wet, hz));
     let centred = |x: &[f64]| -> Vec<f64> {
         let mean = x.iter().sum::<f64>() / x.len().max(1) as f64;
@@ -255,7 +255,7 @@ pub(crate) fn apart(a: &[f32], b: &[f32]) -> f32 {
 }
 
 /// The pitch each [`HOP`], in semitones (69 is A at 440 Hz), where there is one: YIN's.
-pub(crate) fn pitches([l, r]: [&[f32]; 2], hz: f64) -> Vec<Option<f64>> {
+pub fn pitches([l, r]: [&[f32]; 2], hz: f64) -> Vec<Option<f64>> {
     let by = (hz / PITCH_RATE).round().max(1.0) as usize;
     let rate = hz / by as f64;
     let x: Vec<f32> = (l.chunks_exact(by).zip(r.chunks_exact(by)))
