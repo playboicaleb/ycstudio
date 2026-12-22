@@ -91,6 +91,10 @@ Update this file after each task (DONE + commit hash). The full task description
     instruments and effects, and a map measured more alike replaces the song's own) and `link_copies` (recordings and
     Knobs presets, kept in the plugin module's custom data so the plugin and its state stay in the song). A plugin that
     moves by itself is measured by several takes (`automap_make::Chance`).
+6o. DONE, NOT PUBLISHED (5b32989, branch `channel-rack`) Channel rack (`src/ui/views/channel_rack.rs`): one window with
+   every channel, opened by the grid button of the transport bar. Drum pads are steps, instruments are small notes that
+   open the piano roll; mute, volume, mixer number, swing, one or two bars. Checked on an iPhone-sized browser, not on a
+   real iPhone or Mac. To publish: merge into `cloud-library`, then step 8. Later: patterns ("Patrón 1").
 
 ## Task details
 
