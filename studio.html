@@ -616,6 +616,33 @@ const ycLib = (() => {
     },
     library,
     fetchSound,
+    // A mapped plugin's preset saved on its card, and one deleted there.
+    async keepPlugin({ source, name, percent, file, bytes }) {
+      try {
+        const data = bytes.slice();
+        const hash = await ycLib.sha256(data);
+        await ycLib.uploadBlobs([{ path: file, bytes: data, hash }], () => {});
+        await api("plugins", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ source, name, percent, files: [{ path: file, hash }] }),
+        });
+        setStatus(`Preset «${name}» guardado en tu cuenta ✓`);
+      } catch (err) {
+        setStatus(`No se guardó el preset: ${err.message}`, true);
+      }
+    },
+    async dropPlugin({ source, name }) {
+      try {
+        await api("plugins", {
+          method: "DELETE",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ source, name }),
+        });
+      } catch (err) {
+        setStatus(`No se borró el preset: ${err.message}`, true);
+      }
+    },
     // Edits once they settle.
     autosave({ name, bytes }) {
       if (readOnly) return setStatus("Solo lectura: guarda para tener tu copia", true);
@@ -816,8 +843,8 @@ const ycLib = (() => {
     <!-- wasm-opt off here: tools/web-dist.sh runs `wasm-opt -O3` itself after Trunk, as OpenPlayground's build does. -->
     
 <script type="module">
-import init, * as bindings from './honeydew-64aba0deacee979e.js';
-const wasm = await init({ module_or_path: './honeydew-64aba0deacee979e_bg.wasm' });
+import init, * as bindings from './honeydew-9f65b76913a54b26.js';
+const wasm = await init({ module_or_path: './honeydew-9f65b76913a54b26_bg.wasm' });
 
 
 window.wasmBindings = bindings;
@@ -896,7 +923,7 @@ dispatchEvent(new CustomEvent("TrunkApplicationStarted", {detail: {wasm}}));
         display: none;
       }
     </style>
-  <link rel="modulepreload" href="./honeydew-64aba0deacee979e.js" crossorigin="anonymous"><link rel="preload" href="./honeydew-64aba0deacee979e_bg.wasm.gz" as="fetch" crossorigin="anonymous"></head>
+  <link rel="modulepreload" href="./honeydew-9f65b76913a54b26.js" crossorigin="anonymous"><link rel="preload" href="./honeydew-9f65b76913a54b26_bg.wasm.gz" as="fetch" crossorigin="anonymous"></head>
   <body>
     <canvas id="the_canvas_id"></canvas>
     <p id="unsupported">Honeydew needs a newer browser: Chrome 96, Firefox 113 or Safari 16.4, or later.</p>
