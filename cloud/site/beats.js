@@ -416,7 +416,7 @@ globalThis.ycBeats = (() => {
     // A guest who has nothing of their own yet starts on what was shared with them.
     const empty = !data.libraries[0].beats.length && !data.libraries[0].pages.length;
     const last = localStorage.ycBeatPlace;
-    S.place = places.find((p) => p.key === (S.place?.key ?? last)) ?? (empty && places.find((p) => !p.own)) ?? places[0];
+    S.place = places.find((p) => p.key === (S.place?.key ?? last)) ?? (empty ? places.find((p) => !p.own) : undefined) ?? places[0];
   }
   const placeName = (p) => (p.own ? p.page.name : `@${p.owner} · ${p.page.name}`);
   // What a row shows: its owner, editing or before publishing it, their draft.
