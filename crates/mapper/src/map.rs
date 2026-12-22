@@ -198,9 +198,11 @@ fn equalizer(
     let (map, report) = eqmap::make(name, listed, &mut through, &mut |what, done| {
         tell(what, done)
     })?;
-    let log = (report.notes.iter().zip(&report.map).zip(&report.untouched)).map(
-        |((note, ours), still)| format!("{ours:.2} (itself 1.00, untouched {still:.2}) {note}"),
-    );
+    let log = (report.notes.iter().zip(&report.map).zip(&report.untouched))
+        .map(|((note, ours), still)| {
+            format!("{ours:.2} (itself 1.00, untouched {still:.2}) {note}")
+        })
+        .chain(report.left.iter().map(|why| format!("left out: {why}")));
     Ok(Mapped {
         likeness: map.likeness,
         itself: 1.0,

@@ -425,6 +425,8 @@ pub struct Report {
     pub map: Vec<f32>,
     pub untouched: Vec<f32>,
     pub notes: Vec<String>,
+    /// Why knobs were left out, for who works on this.
+    pub left: Vec<String>,
 }
 
 pub type Play<'a> = dyn FnMut(&[(usize, f32)], Feed) -> Result<Audio, Fail> + 'a;
@@ -524,6 +526,8 @@ struct Bench<'a, 'b> {
     /// Where the knobs that jump stand at each step; empty for one that turns freely.
     steps: Vec<Vec<f32>>,
     melody: Vec<f32>,
+    /// Why each knob was left out, for who works on this.
+    why: Vec<String>,
     /// The last voice [`Self::equalizes`] heard.
     voice: Audio,
     /// What comes in on the left comes out on both sides, untouched.
@@ -847,6 +851,11 @@ impl Bench<'_, '_> {
         if energy(&voice[0]) + energy(&voice[1]) < 2e-3 * energy(&self.melody) {
             return Ok(None);
         }
+        // One that still rings where the click ends (a narrow band down low) is not all there to compare with.
+        let end = click[0].len() * 3 / 4;
+        if energy(&click[0][end..]) > 1e-5 * energy(&click[0]) {
+            return Ok(None);
+        }
         // Each side the same, and nothing of one in the other.
         let sides = [0, 1].map(|i| respond(&[click[i].clone(), click[i].clone()], 0.5));
         if apart(&sides[0], &sides[1]) > 1.0
@@ -926,6 +935,7 @@ impl Bench<'_, '_> {
             }
             // One extreme may be more than a voice, or a click, says well: it is told by half of its turns.
             let (mut odd, mut all) = (0, 0);
+            let mut heard_as = Vec::new();
             for value in values {
                 let moved = Self::with(awake, knob, value);
                 let now = curve(self, &moved)?;
@@ -949,13 +959,27 @@ impl Bench<'_, '_> {
                 }
                 if other_too {
                     (odd, all) = (1, 1);
+                    heard_as.push(format!("{value:.2} as a solo"));
                     break;
                 }
-                odd += usize::from(score(self, &moved)?.is_some_and(|s| s < least));
+                let alike = score(self, &moved)?;
+                odd += usize::from(alike.is_some_and(|s| s < least));
+                heard_as.push(format!("{value:.2} {:.2}", alike.unwrap_or(f32::NAN)));
                 let turned = [&self.voice[0][..], &self.voice[1]];
                 let heard = still[0].len() != turned[0].len()
                     || likeness(turned, [&still[0], &still[1]], RATE) < 0.98;
                 all += usize::from(heard);
+            }
+            if odd > 0 {
+                let from: Vec<String> = (awake.iter())
+                    .map(|(k, v)| format!("{} {v:.2}", self.listed[*k].name))
+                    .collect();
+                self.why.push(format!(
+                    "{}: {odd} of {all}, {} (from {}, {least:.2})",
+                    self.listed[knob].name,
+                    heard_as.join(", "),
+                    from.join(", ")
+                ));
             }
             if odd > 0 && 2 * odd >= all {
                 out.push(knob);
@@ -1146,6 +1170,7 @@ pub fn make(
         without: base.clone(),
         melody: crate::autotune_map::melody(),
         voice: Audio::default(),
+        why: Vec::new(),
         mono,
         steps: (listed.iter())
             .map(|k| match k.steps {
@@ -1441,6 +1466,7 @@ pub fn make(
             .map(|(k, v)| format!("{} {v:.2}", listed[*k].name));
         report.notes.push(names.collect::<Vec<_>>().join(", "));
     }
+    report.left = std::mem::take(&mut bench.why);
     map.likeness = mean(&report.map);
     if map.likeness < LEAST {
         return Err(format!(
