@@ -33,6 +33,8 @@ const FAILED: &str = "No se pudo imitar el plugin";
 pub(super) struct Fitting {
     /// The plugin's name.
     pub name: String,
+    /// The name the copy's preset takes ([`preset_name`]).
+    kept: String,
     step: Step,
 }
 
@@ -80,12 +82,27 @@ impl HoneydewApp {
         let [Some(before), Some(after)] = songs else {
             return;
         };
+        let kept = (channel.and_then(|c| c.rack.get(module))).map_or_else(
+            || preset_name(&name, "", &[]),
+            |m| {
+                let plugin = m.file.plugin.as_deref();
+                let settings: Vec<(&str, String)> = (plugin.iter())
+                    .flat_map(|p| p.params.iter().enumerate())
+                    .filter_map(|(i, param)| {
+                        let value = *m.params.get(1 + i)?;
+                        let text = crate::plugins::param_text(source, module, 1 + i, value)?;
+                        Some((param.name.as_str(), text))
+                    })
+                    .collect();
+                preset_name(&name, plugin.map_or("", |p| &p.vendor), &settings)
+            },
+        );
         match self.voice_job(&before) {
             Ok(job) => {
                 self.files
                     .flash(format!("Imitando «{name}». Puedes seguir trabajando."));
                 let step = Step::Before(job, Box::new(after));
-                self.recording = Some(Recording::Fitting(Box::new(Fitting { name, step })));
+                self.recording = Some(Recording::Fitting(Box::new(Fitting { name, kept, step })));
             }
             Err(error) => self.fitting_failed(&error),
         }
@@ -216,7 +233,7 @@ impl HoneydewApp {
                     self.recording = Some(Recording::Fitting(fitting));
                     return;
                 }
-                Ok(Some(found)) => return self.fitted(&fitting.name, &found),
+                Ok(Some(found)) => return self.fitted(&fitting.name, &fitting.kept, &found),
                 Ok(None) => {
                     self.files.message = Some(vec![NO_VOICE.into()]);
                     return;
@@ -247,10 +264,10 @@ impl HoneydewApp {
         self.recording = Some(Recording::Fitting(Box::new(Fitting { step, ..*fitting })));
     }
 
-    /// Keeps what was found as a preset of our Autotune named after the plugin, and sends it to the account.
-    fn fitted(&mut self, plugin: &str, found: &Fit) {
+    /// Keeps what was found as a preset of our Autotune, `kept` ([`preset_name`]), and sends it to the account.
+    fn fitted(&mut self, plugin: &str, kept: &str, found: &Fit) {
         let bad = |c: char| FORBIDDEN.contains(c) || c.is_control();
-        let name = plugin.replace(bad, "_");
+        let name = kept.replace(bad, "_");
         let name = match name.trim_start_matches('.').trim() {
             "" => "Autotune",
             name => name,
@@ -276,7 +293,8 @@ impl HoneydewApp {
         let percent = (100.0 * found.likeness).round() as u8;
         let uploads = self.cloud.upload_captured(Captured {
             name: name.clone(),
-            source: plugin.to_owned(),
+            // Listed as a preset of our autotune, by its engine's name.
+            source: "Skatotune".into(),
             percent: Some(percent),
             files: vec![(file(&name), bytes)],
             request: None,
@@ -289,6 +307,45 @@ impl HoneydewApp {
                 false => "Inicia sesión en la Biblioteca para tenerlo en el celular".into(),
             },
         ]);
+    }
+}
+
+/// The name of the preset that copies `plugin`: whose copy it is, and the settings it had, so that it is told apart
+/// from any other preset.
+fn preset_name(plugin: &str, vendor: &str, settings: &[(&str, String)]) -> String {
+    let mut name = format!("Copia de mi {plugin}");
+    if vendor.contains("Antares") {
+        name.push_str(" de Antares");
+    }
+    let had: Vec<String> = (["key", "scale", "retune", "humanize"].iter())
+        .filter_map(|wanted| {
+            let (param, text) =
+                (settings.iter()).find(|(param, _)| param.to_lowercase().starts_with(wanted))?;
+            Some(format!("{param} {}", text.trim()))
+        })
+        .collect();
+    if !had.is_empty() {
+        name = format!("{name} ({})", had.join(", "));
+    }
+    name
+}
+
+#[cfg(test)]
+mod tests {
+    use super::preset_name;
+
+    #[test]
+    fn the_copy_preset_says_whose_it_is_and_what_it_had() {
+        let had = [
+            ("Retune Speed", "20 ms".to_owned()),
+            ("Mix", "100 %".to_owned()),
+            ("Key", "A".to_owned()),
+        ];
+        assert_eq!(
+            preset_name("Auto-Tune Artist", "Antares", &had),
+            "Copia de mi Auto-Tune Artist de Antares (Key A, Retune Speed 20 ms)"
+        );
+        assert_eq!(preset_name("Tuner", "", &[]), "Copia de mi Tuner");
     }
 }
 

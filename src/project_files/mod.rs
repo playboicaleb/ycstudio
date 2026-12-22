@@ -929,8 +929,12 @@ impl ProjectFiles {
         let preset = self.presets.get(&target).cloned();
         let kept = bytes.and_then(|bytes| {
             if let Some(name) = preset
-                && let Ok(module) = crate::flm::read_preset(&bytes, None)
+                && let Ok(mut module) = crate::flm::read_preset(&bytes, None)
             {
+                // Its card says which preset it is.
+                if let Some(folder) = path.rsplit('/').nth(1) {
+                    module.file.preset_name = folder.to_owned();
+                }
                 let instrument = crate::params::module_spec(module.type_id)
                     .is_some_and(|s| s.role == crate::params::Role::Instrument);
                 let kind = crate::plugins::cloud::Kind::Preset(Box::new(module));
