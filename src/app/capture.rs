@@ -71,6 +71,9 @@ pub(super) enum Recording {
     /// `Imitar autotune` ([`super::imitate`]).
     #[cfg(desktop)]
     Fitting(Box<super::imitate::Fitting>),
+    /// `Mapear perillas` ([`crate::plugins::map`]): the plugin's name.
+    #[cfg(desktop)]
+    Mapping(String, Box<crate::plugins::map::Mapper>),
 }
 
 /// The instrument cut from the render, and how it plays the notes it is checked by.
@@ -177,6 +180,7 @@ impl HoneydewApp {
             Recording::Rendering(what, job) => Some((&what.name, job.progress().done)),
             Recording::Cutting(what, _) => Some((&what.name, 1.0)),
             Recording::Fitting(fitting) => Some((&fitting.name, fitting.done())),
+            Recording::Mapping(name, mapper) => Some((name, mapper.progress())),
         }
     }
 
@@ -197,6 +201,8 @@ impl HoneydewApp {
             None => return,
             #[cfg(desktop)]
             Some(Recording::Fitting(_)) => return self.fitting_frame(ctx),
+            #[cfg(desktop)]
+            Some(Recording::Mapping(..)) => return self.mapping_frame(ctx),
             Some(Recording::Rendering(what, job)) => {
                 let done = job.poll(ctx);
                 ctx.request_repaint_after(std::time::Duration::from_millis(100));

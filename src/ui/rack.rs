@@ -517,7 +517,8 @@ pub enum CardAction {
     ClearTarget,
     /// A DW Sampler's `New from samples…`: the instrument builder ([`builder_item`]).
     NewFromSamples,
-    /// `Imitar autotune`, on a third-party effect: our Autotune is fitted to it, for where it cannot run.
+    /// `Imitar autotune`, on a third-party effect: our Autotune is fitted to it, for where it cannot run. On an
+    /// instrument, `Mapear perillas`: what each of its knobs does is recorded ([`crate::plugins::map`]).
     Imitate,
 }
 
@@ -2771,11 +2772,12 @@ impl RackPanel {
             if instrument(module.type_id) == Some(SynthKind::DwSampler) {
                 items.extend(builder_item(full_range(module)));
             }
-            if cfg!(plugin_host)
-                && !is_instrument(module.type_id)
-                && crate::song::freeze::third_party(module)
-            {
-                items.push(PopupItem::new(CardAction::Imitate, 1, 5, "Imitar autotune"));
+            if cfg!(plugin_host) && crate::song::freeze::third_party(module) {
+                let label = match is_instrument(module.type_id) {
+                    true => "Mapear perillas (prueba)",
+                    false => "Imitar autotune",
+                };
+                items.push(PopupItem::new(CardAction::Imitate, 1, 5, label));
             }
             let menu_id = ui.id().with(("rack card menu", id));
             let r = popup::show(ctx, menu_id, at, screen, &items, cx);

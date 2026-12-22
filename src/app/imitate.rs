@@ -14,15 +14,19 @@ use honeydew_audio::sample::decode_with_limit;
 
 use super::HoneydewApp;
 use super::capture::{BUSY, Captured, Recording};
+use crate::plugins::map::Mapper;
 use crate::project_files::export::{Done, Export, Exporting, Job, NO_AUDIO_RATE, Split};
 use crate::render::{Remainder, RenderError};
 use crate::sample_cache::reader;
+use crate::song::plugin::PLUGIN_INSTRUMENT;
 use crate::song::{ModuleInstance, Song, capture};
 use crate::ui::main_menu::library::FORBIDDEN;
 use crate::ui::save_dialog::{ExportFormat, RenderPage};
 
 const SILENT: &str = "Esta pista no suena. Pon una voz antes de imitar.";
 const NO_VOICE: &str = "No se oye una voz cantando en esta pista. Pon una voz sola, sin beat.";
+const FAILED_MAP: &str = "No se pudo mapear el plugin";
+const MAP_RATE: u32 = 48_000;
 const FAILED: &str = "No se pudo imitar el plugin";
 
 /// A fit under way. The song plays on: the renders have plugin instances of their own.
@@ -66,6 +70,11 @@ impl HoneydewApp {
         let Some(name) = channel.and_then(|c| Some(c.rack.get(module)?.title().to_owned())) else {
             return;
         };
+        if (channel.and_then(|c| c.rack.get(module)))
+            .is_some_and(|m| m.type_id == PLUGIN_INSTRUMENT)
+        {
+            return self.map_knobs(source, module, &name);
+        }
         let songs =
             [false, true].map(|through| capture::up_to(&self.song, source, module, through));
         let [Some(before), Some(after)] = songs else {
@@ -80,6 +89,80 @@ impl HoneydewApp {
             }
             Err(error) => self.fitting_failed(&error),
         }
+    }
+
+    /// `Mapear perillas`: the plugin's knobs, with the presets of it the song plays.
+    fn map_knobs(&mut self, source: i32, module: i32, name: &str) {
+        let mut song = self.song.clone();
+        crate::plugins::store_states(&mut song);
+        let channel = song.channels.iter().find(|c| c.id == source);
+        let plugin = channel.and_then(|c| c.rack.get(module)?.file.plugin.as_deref());
+        let Some(plugin) = plugin else { return };
+        let modules =
+            (song.channels.iter()).flat_map(|c| c.rack.modules.iter().map(move |m| (c, m)));
+        let presets = modules
+            .filter_map(|(c, m)| Some((c, m.file.plugin.as_deref()?)))
+            .filter(|(_, p)| p.name == plugin.name && p.format == plugin.format)
+            .map(|(c, p)| (c.name.clone(), p.state.to_vec()))
+            .collect();
+        let mapper = crate::plugins::fresh(plugin, MAP_RATE).map(|p| Mapper::new(p, name, presets));
+        match mapper {
+            Ok(Some(mapper)) => {
+                (self.files).flash(format!("Mapeando «{name}». Deja la app abierta."));
+                self.recording = Some(Recording::Mapping(name.into(), Box::new(mapper)));
+            }
+            Ok(None) => self.files.message = Some(vec![FAILED_MAP.into()]),
+            Err(error) => self.files.message = Some(vec![FAILED_MAP.into(), error]),
+        }
+    }
+
+    /// Each frame of a map under way: a slice of it, and at the end its file, shown in the Finder.
+    pub(super) fn mapping_frame(&mut self, ctx: &egui::Context) {
+        let Some(Recording::Mapping(name, mapper)) = &mut self.recording else {
+            return;
+        };
+        ctx.request_repaint();
+        let before = (mapper.progress() * 20.0) as u32;
+        let done = mapper.work(std::time::Duration::from_millis(40));
+        let now = (mapper.progress() * 20.0) as u32;
+        if now != before {
+            self.files.flash(format!("Mapeando «{name}»: {}%", 5 * now));
+        }
+        if !done {
+            return;
+        }
+        let Some(Recording::Mapping(name, mapper)) = self.recording.take() else {
+            return;
+        };
+        let file: String = (name.chars())
+            .map(|c| {
+                if FORBIDDEN.contains(c) || c.is_control() {
+                    '_'
+                } else {
+                    c
+                }
+            })
+            .collect();
+        let folder = self
+            .files
+            .soundfonts_dir()
+            .and_then(|d| Some(d.parent()?.join("Mapas")));
+        let path = folder.map(|folder| folder.join(format!("{file}.zip")));
+        let zip = crate::zip::write(&mapper.finish()).ok();
+        let kept = path.zip(zip).and_then(|(path, zip)| {
+            self.files.write_user_file(&path, zip).ok()?;
+            Some(path)
+        });
+        self.files.message = Some(match kept {
+            Some(path) => {
+                let _ = crate::ui::main_menu::reveal(&path);
+                vec![
+                    format!("«{name}» quedó mapeado"),
+                    "Arrastra el archivo que se abrió en Finder al chat con Claude".into(),
+                ]
+            }
+            None => vec![FAILED_MAP.into()],
+        });
     }
 
     fn voice_job(&mut self, song: &Song) -> Result<Box<Exporting>, RenderError> {

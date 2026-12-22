@@ -50,6 +50,9 @@ Update this file after each task (DONE + commit hash). The full task description
 6f. TODO, next update: harmonies and doubler (Quackapella's `quack-dsp`, GPL-3), a copy made of several effects (EQ,
    saturation, doubler in the search), "Buscar parecido": the recorded sound most like an audio, for a .flp whose plugin
    is missing.
+6j. TEST, branch `perillas` only: "Mapear perillas (prueba)" in a third-party instrument's card menu
+   (`src/plugins/map.rs`) records what each knob does into `Mapas/<plugin>.zip`. Its Mac build goes to the release
+   `mac-perillas`, never to `mac-latest`. Next: build the sound on the phone from a map and the song's settings.
 8. TODO Merge `mac-build` into `cloud-library`, deploy the web, check the site and the Mac download.
 
 ## Task details

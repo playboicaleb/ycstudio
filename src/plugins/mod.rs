@@ -18,6 +18,8 @@ pub mod scan;
 mod window;
 pub use host::*;
 pub mod files;
+#[cfg(plugin_host)]
+pub mod map;
 
 /// The settings store's key for the scan results.
 pub const CACHE_KEY: &str = "honeydew.pluginCache";

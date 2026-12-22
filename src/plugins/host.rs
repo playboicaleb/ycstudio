@@ -959,6 +959,16 @@ pub fn state(channel_id: i32, instance_id: i32) -> Option<State> {
     })
 }
 
+/// A fresh instance of `plugin` at its defaults, active at `rate`, for the caller alone.
+#[cfg(plugin_host)]
+pub fn fresh(plugin: &PluginRef, rate: u32) -> Result<SharedPlugin, String> {
+    with(|host| {
+        let entry =
+            (host.find(plugin)).ok_or_else(|| format!("{} no está instalado", plugin.name))?;
+        start_instance(&entry.file, &entry.desc, None, rate)
+    })
+}
+
 /// The plugin's text for param `param` (module index, ≥ 1) at `value`. A busy callback keeps
 /// its last text only if the normalized parameter value is unchanged.
 pub fn param_text(channel_id: i32, instance_id: i32, param: usize, value: f32) -> Option<String> {
