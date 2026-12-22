@@ -109,6 +109,10 @@ Update this file after each task (DONE + commit hash). The full task description
     is rendered on the page's own thread, 46 ms at a time, so keep an edit short: `generators::knobs` keeps the Knobs'
     wave tables between engines, `sample_cache::builtin` the code-made drums, and the vendored cpal schedules ahead of the
     clock again after a late buffer (before, one hitch made every later buffer overlap).
+6q. DONE (5b32989) Channel rack (`src/ui/views/channel_rack.rs`): one window with
+   every channel, opened by the grid button of the transport bar. Drum pads are steps, instruments are small notes that
+   open the piano roll; mute, volume, mixer number, swing, one or two bars. Checked on an iPhone-sized browser, not on a
+   real iPhone or Mac. Later: patterns ("Patrón 1").
 
 ## Task details
 

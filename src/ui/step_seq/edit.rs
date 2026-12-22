@@ -119,6 +119,39 @@ pub fn toggle(
     cell_of(&e, sig)
 }
 
+/// Adds a hit of `pad`, `len_beats` long at the default velocity and pan, at `pos` (a step's start) moved by the lane's
+/// Swing as [`toggle`] moves it: the channel rack's, whose steps are the song's.
+pub fn add_hit(clip: &mut Clip, pad: u8, pos: u32, len_beats: f64, (sig, amount): (TimeSig, f64)) {
+    let e = Event::Drum {
+        pos: swung(pos, sig, amount),
+        len_beats,
+        pad,
+        velocity: u8::MAX,
+        pan: Event::DEFAULT_PAN,
+        value: Event::DEFAULT_PITCH,
+        repeat: 0,
+    };
+    insert(&mut clip.events, e);
+}
+
+/// Moves the hits on a step, or where Swing `before` puts it, to where Swing `amount` does. The others stay.
+pub fn reswing(clip: &mut Clip, sig: TimeSig, before: f64, amount: f64) {
+    for e in &mut clip.events {
+        if let Event::Drum { pos, .. } = e {
+            // A full Swing leaves a hit half a step late, which reads as the next step.
+            let step = step_of(*pos, sig);
+            let start = [step, step.saturating_sub(1)]
+                .map(|s| sig.step_start(s))
+                .into_iter()
+                .find(|&start| *pos == start || *pos == swung(start, sig, before));
+            if let Some(start) = start {
+                *pos = swung(start, sig, amount);
+            }
+        }
+    }
+    clip.events.sort_by_key(Event::pos);
+}
+
 /// `Clear`: removes the row's hits.
 pub fn clear(clip: &mut Clip, pad: u8) {
     clip.events.retain(|e| pad_of(e) != Some(pad));

@@ -248,6 +248,10 @@
       setStatus("Guardado en la nube ✓");
       return { name };
     },
+    // The channel rack has the transport bar at the bottom: the button goes up beside `Agregar sonido`.
+    lift(points) {
+      bar.style.transform = points ? `translateY(-${points}px)` : "";
+    },
     // The user files the song plays (paths) and those new since the last call ({ path, bytes }).
     sounds(request) {
       takeSounds(request);

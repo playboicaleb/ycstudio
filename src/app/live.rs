@@ -1362,7 +1362,7 @@ impl HoneydewApp {
         let view = self.nav.view;
         let id = |channel: usize| Some(self.song.channels.get(channel)?.id);
         let clip = |r: ClipRef| Some((id(r.channel)?, r.lane, r.id));
-        let editor = !matches!(view, View::Playlist | View::Mixer);
+        let editor = !matches!(view, View::Playlist | View::Mixer | View::ChannelRack);
         let audio = matches!(view, View::AudioEditor(_));
         let screen = &self.main_screen.clips;
         let show = self.settings.show_hidden_tracks;
@@ -1384,6 +1384,7 @@ impl HoneydewApp {
                 View::PianoRoll(_) => "piano",
                 View::DrumEditor(_) => "drums",
                 View::Mixer => "mixer",
+                View::ChannelRack => "rack",
                 View::AutomationEditor(_) => "automation",
                 View::AudioEditor(_) => "audio",
             }
@@ -1393,7 +1394,7 @@ impl HoneydewApp {
                 .and_then(clip),
             pointer: live.mine.pointer,
             clips: match view {
-                View::Mixer => Vec::new(),
+                View::Mixer | View::ChannelRack => Vec::new(),
                 _ => (selected.into_iter().map(found))
                     .filter_map(clip)
                     .take(MAX_SELECTED)
