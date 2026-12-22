@@ -109,6 +109,9 @@ impl Cloud {
 impl HoneydewApp {
     /// Each frame, after the library's own: what the page said, and where it goes now.
     pub(in crate::app) fn pane_ui(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        if ctx.input(|i| i.time) < 40.0 {
+            self.nav.overlays.clear();
+        }
         self.check_step(ctx);
         let heard: Vec<String> = (self.cloud.pane.heard.iter())
             .flat_map(|h| h.try_iter())

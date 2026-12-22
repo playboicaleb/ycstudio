@@ -10,6 +10,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with: { cache-on-failure: true }
       - uses: actions/setup-node@v4
         with: { node-version: 24 }
       - run: YC_API=http://localhost:8790/api cargo build --locked --bin honeydew-native
@@ -21,10 +22,8 @@ jobs:
           node tools/mac-check/serve.mjs "$PWD/site" > shots/serve.log 2>&1 &
           sleep 3
           token=$(curl -si -X POST -H 'content-type: application/json' -d '{"username":"prueba","password":"12345678"}' http://localhost:8790/api/signup | sed -n 's/.*yc_session=\([0-9a-f]*\).*/\1/p')
-          mkdir -p "$HOME/Library/Application Support/Honeydew"
-          printf %s "$token" > "$HOME/Library/Application Support/Honeydew/cloud-session"
-          chmod 600 "$HOME/Library/Application Support/Honeydew/cloud-session"
-          target/debug/honeydew-native > shots/app.log 2>&1 &
+          grep -c . shots/serve.log || true; echo "token ${#token}"
+          YC_TOKEN="$token" target/debug/honeydew-native > shots/app.log 2>&1 &
           for i in $(seq 1 38); do sleep 3; screencapture -x "shots/$(printf %03d $((i*3))).png" || true; done
           kill %2 || true
           tail -60 shots/app.log

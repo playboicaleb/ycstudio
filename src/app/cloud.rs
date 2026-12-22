@@ -156,6 +156,9 @@ fn session_path() -> Option<std::path::PathBuf> {
 }
 
 fn load_session() -> Option<String> {
+    if let Ok(token) = std::env::var("YC_TOKEN") {
+        return Some(token);
+    }
     let token = std::fs::read_to_string(session_path()?).ok()?;
     Some(token.trim().to_owned()).filter(|t| !t.is_empty())
 }
