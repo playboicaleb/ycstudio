@@ -507,6 +507,46 @@ fn a_songs_plugin_takes_its_map_and_a_better_one() {
     assert_eq!(of(&song).0, better);
 }
 
+/// An equalizer that is not here plays by its map, its card shows its knobs, and a song keeps it.
+#[test]
+fn a_mapped_equalizer_plays_without_the_plugin() {
+    use crate::plugins::maps;
+    use crate::song::plugin::{PLUGIN_EFFECT, PluginRef};
+    use honeydew_audio::eqmap::{Knob, Map, POINTS};
+    let map = Map {
+        plugin: "Eq Test".into(),
+        stands: vec![0.5, 0.25],
+        base: vec![0.0; POINTS],
+        knobs: vec![Knob {
+            param: 1,
+            name: "Gain".into(),
+            texts: vec!["-18 dB".into(), "0 dB".into(), "18 dB".into()],
+        }],
+        likeness: 0.9,
+        ..Map::default()
+    };
+    let mut song = Song::default();
+    let rack = &mut song.channels[0].rack;
+    rack.modules.clear();
+    let id = rack.add(PLUGIN_EFFECT);
+    let module = rack.get_mut(id).unwrap();
+    module.params = vec![1.0, 0.5, 1.0];
+    module.file.custom_data = map.write();
+    module.file.plugin = Some(Box::new(PluginRef {
+        name: "Eq Test".into(),
+        ..PluginRef::default()
+    }));
+    assert!(maps::has(module) && maps::corrector(module).is_none());
+    let knobs = maps::knobs(module).unwrap();
+    assert_eq!((knobs.len(), knobs[0].param), (1, 2));
+    assert_eq!(knobs[0].text(1.0), "18 dB");
+    assert!(crate::audio_bridge::SongAudioBridge::new(&song, 48_000.0).is_ok());
+
+    let read = crate::flm::read(&crate::flm::write(&song).unwrap()).unwrap();
+    let kept = maps::equalizer(&read.channels[0].rack.modules[0]).unwrap();
+    assert_eq!(kept, map);
+}
+
 /// A map is in a song's file once, whatever number of its modules play it, and in its plugin's general preset once.
 #[test]
 fn a_map_is_kept_once() {

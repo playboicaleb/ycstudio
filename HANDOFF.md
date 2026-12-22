@@ -126,6 +126,20 @@ Update this file after each task (DONE + commit hash). The full task description
     - A map is once in a song's file and once among a plugin's presets (`plugins::maps::SHARED`).
     - `ycmap --presets N` tries it. `crates/mapper` has to build on Windows too: `cargo check -p honeydew-mapper --target
       x86_64-pc-windows-gnu` with `g++-mingw-w64-x86-64`.
+6s. DONE Equalizers are mapped (`crates/audio/src/eqmap.rs`, 2026-12-22). `make` sends a click through the plugin: an
+    equalizer is its curve in dB, and bands add up. Per band (knobs with the same number in their names; the others by
+    what they do together): how it is woken (a switch, then pairs of knobs), its switches, the list of its shapes, and a
+    table of curves over the rest; a frequency knob slides the curve. A band that does what an earlier one does shares
+    its tables (`like`). Solos are left out (`across`). It refuses what is no equalizer: level-dependent, a tail, other
+    knobs that change a voice, or under 70% on blind settings. `Equalized` plays it (minimum phase, 128 frames late).
+    Bench (`ycmap`, blind): MultiEQ 93%, LSP graphic x16 97%, ZamGEQ31 99%, ZamPhono 99%, 3BandEQ 83%; LSP parametric x8
+    63%, so refused (7 modes x 4 slopes per shape). Pro-Q itself is not tested: it needs Caleb's Mac.
+    Also: a VST2 plugin only tells the text of where a knob stands, so `mapper::Player::new` turns each to read its
+    list. Before that no VST2 plugin's lists were known.
+    Next: 6t.
+6t. Sources that start silent. On the real Hybrid 3 (Caleb's Mac, 2908577) reaching "13 Soft Sine Pad" by knobs gives 10%:
+    the type and wavetable of oscillators at zero volume are dropped as not heard. Knobs have to be listened to again
+    with the silent sources turned up.
 
 ## Task details
 

@@ -22,6 +22,7 @@ pub mod automap_make;
 pub mod autotune;
 pub mod autotune_fit;
 pub mod autotune_map;
+pub mod eqmap;
 pub mod input;
 pub mod instrument;
 pub mod lemon;

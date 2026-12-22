@@ -9,6 +9,7 @@ cpal = { version = "0.18.2", features = ["wasm-bindgen"] }
 crossbeam-channel = "0.5.17"
 # The data of a mapped sound (`mapped::Sound`), which the app keeps in its module as JSON.
 serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.152"
 # MPL-2.0, pure Rust, wasm-clean. FLAC: bundled `.wav` assets are mostly FLAC streams. MP3 and Vorbis
 # for user samples; Ogg pages are read by `sample.rs`, so symphonia's `ogg` reader is not built. AAC in an MP4 container
 # (`.m4a`) for the tracks BandLab exports (its iPhone app exports M4A or WAV).

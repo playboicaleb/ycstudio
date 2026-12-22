@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use honeydew_audio::{automap, autotune_map};
+use honeydew_audio::{automap, autotune_map, eqmap};
 
 use crate::song::plugin::{PLUGIN_EFFECT, PLUGIN_INSTRUMENT};
 use crate::song::{ModuleInstance, Song};
@@ -39,6 +39,11 @@ pub fn corrector(module: &ModuleInstance) -> Option<autotune_map::Map> {
     let json = data.strip_prefix(autotune_map::MAGIC)?;
     let map: autotune_map::Map = serde_json::from_slice(json).ok()?;
     map.sound().then_some(map)
+}
+
+/// The equalizer's map `module` carries.
+pub fn equalizer(module: &ModuleInstance) -> Option<eqmap::Map> {
+    eqmap::Map::read(module.file.custom_data.as_deref()?)
 }
 
 /// Whether `module` is an instrument plugin with its map.
@@ -134,7 +139,9 @@ fn data(module: &ModuleInstance) -> Option<&[u8]> {
     let data = module.file.custom_data.as_deref()?;
     let map = match module.type_id {
         PLUGIN_INSTRUMENT => data.starts_with(automap::MAGIC),
-        PLUGIN_EFFECT => data.starts_with(autotune_map::MAGIC),
+        PLUGIN_EFFECT => [autotune_map::MAGIC, eqmap::MAGIC]
+            .iter()
+            .any(|m| data.starts_with(m)),
         _ => false,
     };
     map.then_some(data)
@@ -158,6 +165,12 @@ pub fn knobs(module: &ModuleInstance) -> Option<Rc<Vec<Knob>>> {
             PLUGIN_INSTRUMENT => (automap::Map::read(data)?.knobs.into_iter())
                 .map(|k| Knob {
                     param: 1 + k.param as usize,
+                    texts: k.texts,
+                })
+                .collect(),
+            _ if data.starts_with(eqmap::MAGIC) => (eqmap::Map::head(data)?.0.knobs.into_iter())
+                .map(|k| Knob {
+                    param: 1 + k.param,
                     texts: k.texts,
                 })
                 .collect(),
@@ -189,6 +202,7 @@ fn likeness(module: &ModuleInstance) -> Option<f32> {
     let data = data(module)?;
     match module.type_id {
         PLUGIN_INSTRUMENT => automap::likeness(data),
+        _ if data.starts_with(eqmap::MAGIC) => eqmap::Map::head(data).map(|(m, _)| m.likeness),
         _ => corrector(module).map(|m| m.likeness),
     }
 }
