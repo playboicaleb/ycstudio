@@ -49,7 +49,9 @@
     #yc-keep { color: #fff; background: #3a424c; border: 0; padding: 6px 10px; border-radius: 999px; font: inherit; font-weight: 600; }
     #yc-status { padding-right: 6px; max-width: 60vw; overflow: hidden; text-overflow: ellipsis; }
     #yc-status:empty { display: none; }
-    #yc-status.err { color: #ff9a9a; }`;
+    #yc-status.err { color: #ff9a9a; }
+    /* On a phone the rack's Beats button is right beside it. */
+    @media (max-width: 600px) { #yc-bar.up #yc-status:not(.err) { display: none; } }`;
   let statusTimer = 0;
   const setStatus = (text, err = false) => {
     const el = document.getElementById("yc-status");
@@ -251,6 +253,7 @@
     // The channel rack has the transport bar at the bottom: the button goes up beside `Agregar sonido`.
     lift(points) {
       bar.style.transform = points ? `translateY(-${points}px)` : "";
+      bar.classList.toggle("up", points > 0);
     },
     // The user files the song plays (paths) and those new since the last call ({ path, bytes }).
     sounds(request) {

@@ -39,6 +39,7 @@ const MAX_BYTES: u64 = 64 << 20;
 /// The song before a beat was tried on it.
 pub(super) struct Trial {
     before: Box<Song>,
+    selected: usize,
 }
 
 #[derive(Deserialize)]
@@ -198,7 +199,10 @@ fn insert(song: &mut Song, beat: &Beat, files: &ProjectFiles) -> Option<usize> {
         true => ChannelKind::Synth(SynthKind::MiniSynth),
         false => ChannelKind::Drums,
     };
-    let index = song.insert_channel(song.channels.len(), kind)?;
+    // In another's place its rows come first, above those left empty.
+    let place = song.channels.iter().position(|c| c.kind == kind);
+    let at = place.filter(|_| beat.replace && !melody);
+    let index = song.insert_channel(at.unwrap_or(song.channels.len()), kind)?;
     let name = song.free_name(if beat.name.is_empty() {
         "Beat"
     } else {
@@ -396,6 +400,8 @@ impl HoneydewApp {
     /// Each frame: the beats dropped on the editor, and the channel rack's `Beats` button.
     pub(super) fn beats(&mut self, ctx: &egui::Context, tick: u64) {
         if let Some(bar) = self.slots.channel_rack.beats.take() {
+            // The rack follows the song as it plays: a beat's bars go in twos from the first.
+            let bar = bar - bar % BARS;
             let (state, samples) = export(&self.song, &self.files, bar);
             crate::project_files::cloud_beats(&state.to_string(), &samples);
         }
@@ -429,6 +435,7 @@ impl HoneydewApp {
             "cancel" => {
                 if let Some(trial) = self.trial.take() {
                     self.song = *trial.before;
+                    self.selected_channel = trial.selected;
                     self.stop_beat();
                     self.song_edited(SongEdit::Final, tick);
                 }
@@ -445,13 +452,13 @@ impl HoneydewApp {
         }
         keep_samples(&mut self.files, entries);
         let trying = beat.mode == "try";
-        let before = match self.trial.take() {
-            Some(trial) => trial.before,
-            None => Box::new(self.song.clone()),
+        let (before, selected) = match self.trial.take() {
+            Some(trial) => (trial.before, trial.selected),
+            None => (Box::new(self.song.clone()), self.selected_channel),
         };
         let mut song = (*before).clone();
         let Some(channel) = insert(&mut song, beat, &self.files) else {
-            self.trial = trying.then_some(Trial { before });
+            self.trial = trying.then_some(Trial { before, selected });
             return self.files.flash("La canción ya no acepta más canales");
         };
         self.song = song;
@@ -468,7 +475,7 @@ impl HoneydewApp {
             self.nav.view = crate::ui::views::View::ChannelRack;
             return;
         }
-        self.trial = Some(Trial { before });
+        self.trial = Some(Trial { before, selected });
         self.song_edited(SongEdit::Audition, tick);
         // It is heard from its first bar.
         if !self.main_screen.playing {

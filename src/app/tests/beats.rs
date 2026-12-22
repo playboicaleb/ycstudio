@@ -90,7 +90,10 @@ fn a_beat_in_the_place_of_others_leaves_what_they_play_around_it() {
         None,
     );
     assert_eq!(drums(&rig), count + 2);
-    let first = &rig.app.song.channels[rig.app.song.channels.len() - 2];
+    let mut ours = (rig.app.song.channels.iter()).filter(|c| c.name.starts_with("Trap general"));
+    // The new one's rows are over those of the one it stands in for.
+    assert_eq!(ours.next().unwrap().lanes[0].clips.len(), 1);
+    let first = ours.next().unwrap();
     let mut spans: Vec<_> = (first.lanes[0].clips.iter())
         .map(|c| {
             (

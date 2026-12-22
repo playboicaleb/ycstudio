@@ -1654,6 +1654,7 @@ globalThis.ycBeats = (() => {
     let genre = genresOf(place)[0] ?? null;
     let on = null; // { group, index }
     let len = 8;
+    let from = song.bar;
     let replace = Boolean(song.drums);
     let trying = false;
     let turn = 0;
@@ -1667,7 +1668,7 @@ globalThis.ycBeats = (() => {
       const mine = ++turn;
       const beat = shown(on.group[on.index], false);
       try {
-        const file = await pack(beat, { mode: "try", at: song.bar, len, replace: replace && !melody(beat) });
+        const file = await pack(beat, { mode: "try", at: from, len, replace: replace && !melody(beat) });
         if (mine !== turn) return;
         drop(file);
         trying = true;
@@ -1725,7 +1726,14 @@ globalThis.ycBeats = (() => {
         }
       }
       if (!list.children.length) list.append(el("p", "bt-dim", "Aquí no hay nada todavía."));
-      parts.push(list, el("p", "bt-label", `¿Cuánto dura? Empieza en el compás ${song.bar + 1}`), pills([[4, "4 compases"], [8, "8 compases"], [0, "Toda"]], len, (n) => { len = n; draw(); if (on) start(); }));
+      const where = el("div", "bt-from");
+      const move = (by) => {
+        from = Math.max(0, from + by);
+        draw();
+        if (on) start();
+      };
+      where.append(el("span", "", "Empieza en el compás"), el("button", "", "−", () => move(-1)), el("b", "", String(from + 1)), el("button", "", "+", () => move(1)));
+      parts.push(list, where, pills([[4, "4 compases"], [8, "8 compases"], [0, "Toda"]], len, (n) => { len = n; draw(); if (on) start(); }));
       if (song.drums) parts.push(el("p", "bt-label", "Tu canción ya tiene drums"), pills([[true, "Reemplazar"], [false, "Sumar"]], replace, (v) => { replace = v; draw(); if (on) start(); }));
       box.replaceChildren(...parts);
       const put = primary(box, "Poner en la canción", async () => {
@@ -1972,6 +1980,7 @@ globalThis.ycBeats = (() => {
   .bt-pick.on { box-shadow: inset 0 0 0 1.5px var(--pink); }
   .bt-check { width: 24px; height: 24px; border-radius: 7px; border: 2px solid #4a505c; display: grid; place-items: center; font: 900 13px/1 system-ui; flex: none; } .on > .bt-check { background: var(--pink); border-color: var(--pink); }
   .bt-note { background: #2b3039; border-radius: 10px; padding: 9px 12px; margin: 0 0 8px; font-size: 14px; }
+  .bt-from { display: flex; align-items: center; gap: 12px; color: var(--dim); font-size: 14px; padding: 6px 0 2px; flex: none; } .bt-from span { flex: 1; } .bt-from b { color: #fff; min-width: 20px; text-align: center; } .bt .bt-from button { width: 34px; height: 34px; border-radius: 50%; background: #2d323b; color: #fff; text-align: center; font-size: 18px; }
   .bt-line { display: flex; align-items: center; gap: 14px; padding: 8px 2px; border-bottom: 1px solid #2b3039; } .bt-line > div { flex: 1; min-width: 0; } .bt .bt-line button { font-size: 14px; font-weight: 600; }
   .bt .bt-switch { display: flex; width: 100%; align-items: center; justify-content: space-between; padding: 9px 2px; }
   .bt-switch i { width: 44px; height: 26px; border-radius: 13px; background: #3a3f49; position: relative; flex: none; } .bt-switch i::after { content: ""; position: absolute; left: 3px; top: 3px; width: 20px; height: 20px; border-radius: 50%; background: #fff; transition: left .15s; } .bt-switch i.on { background: #30d158; } .bt-switch i.on::after { left: 21px; }
