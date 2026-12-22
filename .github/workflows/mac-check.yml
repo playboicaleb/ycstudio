@@ -1,8 +1,9 @@
 name: Mac check
 on: { push: { branches: [mac-check] } }
+permissions: { contents: write }
 jobs:
   check:
-    strategy: { fail-fast: false, matrix: { os: [macos-15, macos-26] } }
+    strategy: { fail-fast: false, matrix: { os: [macos-26] } }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
@@ -27,6 +28,11 @@ jobs:
           for i in $(seq 1 38); do sleep 3; screencapture -x "shots/$(printf %03d $((i*3))).png" || true; done
           kill %2 || true
           tail -60 shots/app.log
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with: { name: "shots-${{ matrix.os }}", path: shots }
+      - if: always()
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          cd shots
+          sips -Z 1400 -s format jpeg *.png --out . >/dev/null; rm -f *.png
+          git init -q -b mac-check-shots && git add -A
+          git -c user.name=ci -c user.email=ci@localhost commit -qm shots
+          git push -qf "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY" mac-check-shots
