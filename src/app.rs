@@ -2958,6 +2958,7 @@ impl HoneydewApp {
         self.capture_frame(ctx);
         self.use_cloud_plugin(tick);
         self.use_copies(tick);
+        self.use_picked(tick);
         self.quit(ctx);
         self.flash(ctx, &metrics);
         if self.current_channel() != was_current {

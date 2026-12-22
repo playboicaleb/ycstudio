@@ -635,7 +635,8 @@ impl HoneydewApp {
                 (crate::plugins::builtin::all().iter())
                     .find(|p| p.uid == uid && p.instrument())
                     .map(|p| p.name.to_owned())
-            });
+            })
+            .or_else(|| crate::plugins::cloud::get(uid).map(|p| p.name.to_owned()));
         let Some(plugin_name) = name else {
             return self.navigate(Nav::Open(Overlay::Message {
                 tag: MESSAGE_TAG,
@@ -653,7 +654,12 @@ impl HoneydewApp {
             return self.navigate(Nav::Open(views::preset_picker::channel_limit_message()));
         };
         let channel = &mut self.song.channels[at];
-        if let Err(why) = crate::plugins::add(&mut channel.rack, channel.id, uid, 0) {
+        if let Err(why) = crate::ui::modules_browser::add_plugin(
+            &mut channel.rack,
+            channel.id,
+            uid,
+            crate::ui::modules_browser::InsertAt::End,
+        ) {
             self.song = before;
             return self.navigate(Nav::Open(Overlay::Message {
                 tag: MESSAGE_TAG,

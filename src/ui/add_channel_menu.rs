@@ -39,19 +39,19 @@ pub fn add_channel_menu() -> Vec<PopupItem<AddChannelPick>> {
         .into_iter()
         .filter(|p| p.kind == PluginKind::Instrument)
         .map(|p| (p.uid, p.name, p.format));
-    items.extend(
-        bundled
-            .chain(installed)
-            .enumerate()
-            .map(|(row, (uid, name, format))| {
-                PopupItem::new(
-                    AddChannelPick::Plugin(intern(&uid)),
-                    2,
-                    row + 1,
-                    format!("{name} ({format})"),
-                )
-            }),
-    );
+    let cloud = (plugins::cloud::list().into_iter())
+        .filter(|p| p.instrument)
+        .map(|p| (p.uid.to_owned(), p.name.to_owned(), "copia"));
+    items.extend(bundled.chain(installed).chain(cloud).enumerate().map(
+        |(row, (uid, name, format))| {
+            PopupItem::new(
+                AddChannelPick::Plugin(intern(&uid)),
+                2,
+                row + 1,
+                format!("{name} ({format})"),
+            )
+        },
+    ));
     items
 }
 

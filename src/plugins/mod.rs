@@ -10,6 +10,7 @@
 //! they load like any Linux plugin.
 
 pub mod builtin;
+pub mod cloud;
 mod engine;
 pub(crate) use engine::{begin_callback, lock_stats};
 mod host;

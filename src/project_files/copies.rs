@@ -90,14 +90,25 @@ impl ProjectFiles {
 /// is another preset of it, whose sound is not the song's.
 fn best<'a>(recorded: &'a [Recorded], plugin: &str, name: &str) -> Option<&'a Path> {
     let same = |r: &&Recorded| {
-        // A preset (a mapped plugin's knobs) is no recording, which is all a SoundFont Player plays.
-        if r.path.extension().is_some_and(|e| e == "flmpst") {
-            return false;
-        }
         let stem = r.path.file_stem().unwrap_or_default().to_string_lossy();
         same_plugin(&r.source, plugin) && words(&stem) == words(name)
     };
-    recorded.iter().find(same).map(|r| r.path.as_path())
+    // A recording of the preset sounds nearer than its mapped knobs.
+    let exact = (recorded.iter().filter(|r| same(r))).min_by_key(|r| is_preset(&r.path));
+    let found = exact.or_else(|| {
+        // A mapped plugin's knobs also serve a second channel of the preset (`Sine Lead 2`): they can be turned.
+        let base = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == ' ');
+        recorded.iter().find(|r| {
+            let stem = r.path.file_stem().unwrap_or_default().to_string_lossy();
+            is_preset(&r.path) && same_plugin(&r.source, plugin) && words(&stem) == words(base)
+        })
+    });
+    found.map(|r| r.path.as_path())
+}
+
+/// A module preset (a mapped plugin's knobs), not a recording.
+pub(crate) fn is_preset(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e == "flmpst")
 }
 
 /// `name`'s words, lower case.
@@ -136,7 +147,6 @@ mod tests {
         };
         let all = [
             copy("Twin 2", "a/Bass.sfz"),
-            copy("Twin 2", "a/Sine Lead.flmpst"),
             copy("Twin 2", "a/Sine Lead.sfz"),
             copy("Serum", "a/Pluck.sfz"),
         ];
@@ -151,5 +161,8 @@ mod tests {
             "another preset"
         );
         assert_eq!(best("Sylenth1", "Pluck"), None);
+        let knobs = [copy("FabFilter Twin 2", "a/Sine Lead.flmpst")];
+        let best = |name| super::best(&knobs, "Twin 2", name).is_some();
+        assert!(best("Sine Lead") && best("Sine Lead 2") && !best("Pad"));
     }
 }

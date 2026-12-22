@@ -74,6 +74,7 @@ pub use picks::{DWP_EXT, SPECTRA_EXT, WAVESHAPES_FOLDER, fits, is_audio, load_pi
 pub(crate) mod fst;
 pub use fst::{FST_EXT, FstImport, import_fst};
 mod copies;
+pub(crate) use copies::{Swap, is_preset as is_knob_path};
 mod flp;
 pub use flp::{LOCATE, LOCATE_TAG};
 mod archive;
@@ -446,6 +447,8 @@ pub struct ProjectFiles {
     use_plugin: Option<PathBuf>,
     /// The recorded instruments the cloud library lists, by the plugin each was recorded from ([`CLOUD_SOURCE`]).
     recorded: Vec<copies::Recorded>,
+    /// The cloud Plugins' presets and their names in the plugin lists, by where each is kept.
+    presets: std::collections::HashMap<PathBuf, String>,
     /// The channels of the last FLP opened that play a stand-in for a plugin ([`Self::take_copy`]).
     wanted: Vec<copies::Wanted>,
     /// The export waiting for the [`OVERWRITE_TAG`] question.
@@ -598,6 +601,7 @@ impl ProjectFiles {
             remote: BTreeMap::new(),
             use_plugin: None,
             recorded: Vec::new(),
+            presets: Default::default(),
             wanted: Vec::new(),
             export_asked: None,
             exported: None,
@@ -790,10 +794,21 @@ impl ProjectFiles {
             if let Some((source, main)) = (path.strip_prefix(CLOUD_SOURCE))
                 .and_then(|rest| rest.split_at_checked(rest.find('\u{1}')?))
             {
-                // A preset fits a voice, no instrument's channel.
-                if let Some(path) = self.cloud_target(main).filter(|_| !is_preset(main)) {
+                // A preset is listed among the plugins once its bytes come ([`Self::cloud_fetched`]); a copy now.
+                // Either may take a stand-in's place ([`Self::take_copy`]).
+                if let Some(target) = self.cloud_target(main) {
+                    let name = cloud_title(source, main);
+                    if is_preset(main) {
+                        self.presets.insert(target.clone(), name);
+                    } else {
+                        let kind = crate::plugins::cloud::Kind::Copy(target.clone());
+                        crate::plugins::cloud::register(main, &name, true, kind);
+                    }
                     let source = source.to_owned();
-                    self.recorded.push(copies::Recorded { source, path });
+                    self.recorded.push(copies::Recorded {
+                        source,
+                        path: target,
+                    });
                 }
                 continue;
             }
@@ -911,7 +926,16 @@ impl ProjectFiles {
             return;
         };
         *asked = false;
+        let preset = self.presets.get(&target).cloned();
         let kept = bytes.and_then(|bytes| {
+            if let Some(name) = preset
+                && let Ok(module) = crate::flm::read_preset(&bytes, None)
+            {
+                let instrument = crate::params::module_spec(module.type_id)
+                    .is_some_and(|s| s.role == crate::params::Role::Instrument);
+                let kind = crate::plugins::cloud::Kind::Preset(Box::new(module));
+                crate::plugins::cloud::register(path, &name, instrument, kind);
+            }
             self.write_user_file(&target, bytes)
                 .map_err(|err| err.to_string())
         });
@@ -1890,6 +1914,13 @@ fn cloud_autosaves() -> bool {
 pub const CLOUD_FOLDER: &str = "Mis sonidos";
 
 /// Whether the cloud library's file `path` is a module preset.
+/// A cloud plugin's name in the plugin lists, from its source and its main file's listed path
+/// (`…/<source>/<folder>/<file>`).
+fn cloud_title(source: &str, main: &str) -> String {
+    let folder = main.rsplit('/').nth(1).unwrap_or(main);
+    crate::plugins::cloud::title(source, folder)
+}
+
 fn is_preset(path: &str) -> bool {
     path.ends_with(&format!(".{PRESET_EXT}"))
 }

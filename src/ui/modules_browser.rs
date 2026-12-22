@@ -108,6 +108,19 @@ fn plugin_sections() -> [(&'static str, Vec<Entry>); 2] {
         }
         .push(entry);
     }
+    for plugin in crate::plugins::cloud::list() {
+        let entry = Entry::Plugin(PluginEntry {
+            uid: plugin.uid,
+            name: plugin.name,
+            instrument: plugin.instrument,
+        });
+        if plugin.instrument {
+            &mut instruments
+        } else {
+            &mut effects
+        }
+        .push(entry);
+    }
     [
         ("PLUGIN INSTRUMENTS", instruments),
         ("PLUGIN EFFECTS", effects),
@@ -375,11 +388,37 @@ pub fn add_plugin(
         InsertAt::Below(id) => (rack.index_of(id).map_or(end, |i| i + 1), None),
         InsertAt::Replace(id) => (rack.index_of(id).unwrap_or(end), Some(id)),
     };
-    let added = crate::plugins::add(rack, channel_id, uid, index)?;
+    let added = match crate::plugins::cloud::get(uid) {
+        Some(plugin) => add_cloud(rack, channel_id, plugin, index),
+        None => crate::plugins::add(rack, channel_id, uid, index)?,
+    };
     if let Some(id) = replaced {
         rack.remove(id);
     }
     Ok(added)
+}
+
+/// Adds cloud plugin `plugin` at chain position `index`; its instance id. A recorded copy's sound comes later.
+fn add_cloud(
+    rack: &mut Rack,
+    channel_id: i32,
+    plugin: crate::plugins::cloud::Plugin,
+    index: usize,
+) -> i32 {
+    use crate::plugins::cloud::{Kind, wait};
+    match plugin.kind {
+        Kind::Preset(preset) => {
+            let id = rack.insert(index, preset.type_id);
+            let module = rack.get_mut(id).expect("just added");
+            module.load_preset(*preset);
+            id
+        }
+        Kind::Copy(path) => {
+            let id = rack.insert(index, SynthKind::SoundFontPlayer.type_id());
+            wait(channel_id, id, path);
+            id
+        }
+    }
 }
 
 /// Adds a copy of `module` (a clipboard or rack preset module) at `at`, where [`add_module`] would add its type, with a

@@ -304,6 +304,10 @@ impl HoneydewApp {
     /// The channels of an `.flp` that play a stand-in for a plugin the user has recorded play that copy.
     pub(super) fn use_copies(&mut self, tick: u64) {
         while let Some(swap) = self.files.take_copy(&self.song) {
+            if crate::project_files::is_knob_path(&swap.path) {
+                self.use_knobs(swap, tick);
+                continue;
+            }
             let Some(data) = player_data(&self.files, &swap.path) else {
                 continue;
             };
@@ -330,6 +334,27 @@ impl HoneydewApp {
             (self.files).flash(format!("{name}: suena con tu copia de {plugin}"));
             self.song_edited(SongEdit::Final, tick);
         }
+    }
+
+    /// A stand-in's channel takes the mapped plugin's knobs at `swap.path`; any other preset (an effect's) is left.
+    fn use_knobs(&mut self, swap: crate::project_files::Swap, tick: u64) {
+        let preset = (self.files.read_user_file(&swap.path).ok())
+            .and_then(|bytes| crate::flm::read_preset(&bytes, None).ok())
+            .filter(|preset| preset.type_id == MAPPED);
+        let Some(preset) = preset else {
+            return;
+        };
+        let channel = &mut self.song.channels[swap.channel];
+        if channel.kind == ChannelKind::Drums {
+            channel.lanes = swap.before.lanes;
+            channel.drum_kit = None;
+        }
+        channel.kind = ChannelKind::Instrument;
+        channel.file.names = Default::default();
+        gm::instrument(&mut channel.rack, SynthKind::SoundFontPlayer).load_preset(preset);
+        let (name, plugin) = (&channel.name, &swap.plugin);
+        (self.files).flash(format!("{name}: suena con tu copia de {plugin}"));
+        self.song_edited(SongEdit::Final, tick);
     }
 
     /// How alike the instrument at `path` plays the check notes to how the original did.
@@ -372,6 +397,26 @@ impl HoneydewApp {
             [&played[0][b..], &played[1][b..]],
             what.slots.rate,
         ))
+    }
+}
+
+impl HoneydewApp {
+    /// The recorded copies added from the plugin lists ([`crate::plugins::cloud`]) get their sound once it is here.
+    pub(super) fn use_picked(&mut self, tick: u64) {
+        while let Some((channel, instance, path)) =
+            crate::plugins::cloud::take_ready(|p| !self.files.fetch(p))
+        {
+            let data = player_data(&self.files, &path);
+            let module = (self.song.channels.iter_mut())
+                .find(|c| c.id == channel)
+                .and_then(|c| c.rack.get_mut(instance));
+            let (Some(module), Some(data)) = (module, data) else {
+                continue;
+            };
+            module.file.custom_data = Some(data);
+            self.files.name_module(module, &path);
+            self.song_edited(SongEdit::Final, tick);
+        }
     }
 }
 
