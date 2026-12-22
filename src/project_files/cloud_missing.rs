@@ -3,6 +3,8 @@
 //! ([`crate::app`]'s window). On the web the library is listed in the user folder ([`ProjectFiles::remote`]); on the
 //! desktop the app hands its list over ([`ProjectFiles::set_cloud_sounds`]) and brings the bytes.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use super::ProjectFiles;
 use crate::song::Song;
 
@@ -72,10 +74,7 @@ fn sure<'a>(files: &'a [String], name: &str, project: &str) -> Option<&'a String
             return Some(one);
         }
         let project = plain(project);
-        let inside = |f: &&&String| {
-            let folder = f.rsplit_once('/').map_or("", |(folder, _)| folder);
-            !project.is_empty() && plain(folder).contains(&project)
-        };
+        let inside = |f: &&&String| !project.is_empty() && plain(folder(f)).contains(&project);
         let inside: Vec<_> = found.iter().filter(inside).collect();
         match inside[..] {
             [one] => Some(*one),
@@ -94,6 +93,27 @@ fn sure<'a>(files: &'a [String], name: &str, project: &str) -> Option<&'a String
             .filter(|f| !wanted.is_empty() && plain(stem(base(f))) == wanted)
             .collect(),
     )
+}
+
+/// `f`'s folder, empty at the top.
+fn folder(f: &str) -> &str {
+    f.rsplit_once('/').map_or("", |(folder, _)| folder)
+}
+
+/// The folder of `files` that holds the most of `names` (two at least), if no other holds as many: where a song's
+/// samples are together, whatever the song is called now.
+fn together<'a>(files: &'a [String], names: &[String]) -> Option<&'a str> {
+    let mut held: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+    for f in files {
+        if names.iter().any(|n| base(f).eq_ignore_ascii_case(n)) {
+            let names = held.entry(folder(f)).or_default();
+            names.insert(base(f).to_ascii_lowercase());
+        }
+    }
+    let most = held.values().map(BTreeSet::len).max()?;
+    let mut best = held.iter().filter(|h| h.1.len() == most);
+    let first = best.next()?;
+    (most > 1 && best.next().is_none()).then_some(*first.0)
 }
 
 /// The files most like `name`, the likeliest first.
@@ -152,9 +172,14 @@ impl ProjectFiles {
             return false;
         }
         let files = self.cloud_sounds_listed();
+        let names: Vec<String> = self.missing.iter().map(|m| m.name.clone()).collect();
+        let home = together(&files, &names);
+        let at_home = |name: &str| {
+            (files.iter()).find(|f| Some(folder(f)) == home && base(f).eq_ignore_ascii_case(name))
+        };
         let mut found = false;
         for m in self.missing.iter_mut().filter(|m| open(m)) {
-            if let Some(file) = sure(&files, &m.name, m.project()) {
+            if let Some(file) = sure(&files, &m.name, m.project()).or_else(|| at_home(&m.name)) {
                 m.search = Search::Coming(file.clone());
                 found = true;
             }
@@ -271,6 +296,24 @@ impl ProjectFiles {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_songs_samples_are_found_together() {
+        let files = [
+            "A/song/808.wav",
+            "A/song/Clap.wav",
+            "A/song/fx.wav",
+            "B/808.wav",
+            "B/clap.wav",
+        ]
+        .map(str::to_owned);
+        let names = ["808.wav", "clap.WAV", "fx.wav"].map(str::to_owned);
+        assert_eq!(together(&files, &names), Some("A/song"));
+        // As many in each, or one alone: not sure.
+        assert_eq!(together(&files, &names[..2]), None);
+        assert_eq!(together(&files, &names[2..]), None);
+        assert_eq!(together(&files, &[]), None);
+    }
 
     #[test]
     fn a_missing_file_is_told_by_its_name_and_its_song() {

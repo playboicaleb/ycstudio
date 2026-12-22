@@ -79,7 +79,8 @@ Update this file after each task (DONE + commit hash). The full task description
    - Its card lists its presets (`src/ui/rack/plugin_card.rs`, `src/app/map_presets.rs`): hear, load, save, delete;
      "General" is fixed. The API's `DELETE plugins` and saving a preset over itself need the site published.
    - An .flp's missing samples come from the cloud library by name, and a window asks when it is not sure
-     (`src/project_files/cloud_missing.rs`, `src/app/lost_samples.rs`).
+     (`src/project_files/cloud_missing.rs`, `src/app/lost_samples.rs`); of several
+     of one name, the one in the folder that holds the most of the song's samples, whatever the song is called.
    Left: a real try on the owner's Mac (Auto-Tune Pro, Hybrid 3), and raising synths toward 90%.
 6m. A tap on a plugin in the library (web) opens it to be played: `studio.html?plugin=<id>` with no song
     (`studio-cloud.js`, `trying`: autosaves are held until "Guardar canción"), `use_cloud_plugin` opens the rack over a
