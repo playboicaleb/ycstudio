@@ -3,16 +3,20 @@
 name: Mac app
 on:
   push:
-    branches: [mac-build, cloud-library, perillas]
+    branches: [mac-build, cloud-library, perillas, perillas-2]
   workflow_dispatch:
 permissions:
   contents: write
 concurrency:
-  group: mac-${{ github.ref_name == 'perillas' && 'perillas' || 'latest' }}
+  group: mac-${{ startsWith(github.ref_name, 'perillas') && github.ref_name || 'latest' }}
   cancel-in-progress: true
 jobs:
   mac:
-    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-14, macos-15]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -42,19 +46,19 @@ jobs:
           printf '%s\n%s\n%s\n' "$GITHUB_RUN_NUMBER" "$(shasum -a 256 YC-Studio-Mac.zip | cut -d' ' -f1)" "$(stat -f%z YC-Studio-Mac.zip)" > YC-Studio-Mac.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: ycstudio-mac
+          name: ycstudio-mac-${{ matrix.os }}
           path: YC-Studio-Mac.zip
           retention-days: 30
       # The knob mapper's test app: a download of its own, never the one the app updates itself from.
       - name: Publish the test download
-        if: github.ref_name == 'perillas'
+        if: startsWith(github.ref_name, 'perillas')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release view mac-perillas >/dev/null 2>&1 || gh release create mac-perillas --target "$GITHUB_SHA" --prerelease --title "YC Studio para Mac (prueba de perillas)" --notes "Versión de prueba."
           gh release upload mac-perillas YC-Studio-Mac.zip --clobber
       - name: Publish rolling Mac download
-        if: github.ref_name != 'perillas'
+        if: ${{ !startsWith(github.ref_name, 'perillas') }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

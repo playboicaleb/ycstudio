@@ -4,6 +4,9 @@
 //! differs from the untouched sound is kept in one Ogg Vorbis file, and a text says what each take is and which bytes
 //! of the plugin's state each knob moves.
 //!
+//! A preset on a channel named `Base…` is a simple sound (one oscillator, no filter) the knobs are moved from instead of
+//! the plugin's own defaults, so that each is heard apart. `Base x|632=0..140` also hears setting 632 at each of those.
+//!
 //! The plugin's calls are the app thread's, so [`Mapper::work`] does a slice of the work each frame.
 
 use std::collections::HashMap;
@@ -57,6 +60,24 @@ enum Step {
 struct Preset {
     name: String,
     state: Vec<u8>,
+}
+
+impl Preset {
+    fn base(&self) -> bool {
+        self.name.starts_with("Base")
+    }
+
+    /// The settings a base's name asks to hear, each with its values.
+    fn asked(&self) -> Vec<(usize, std::ops::RangeInclusive<u16>)> {
+        (self.name.split('|').skip(1))
+            .filter_map(|part| {
+                let (setting, values) = part.split_once('=')?;
+                let (from, to) = values.split_once("..")?;
+                let range = from.trim().parse().ok()?..=to.trim().parse().ok()?;
+                Some((setting.trim().parse().ok()?, range))
+            })
+            .collect()
+    }
 }
 
 /// A plugin being mapped.
@@ -117,9 +138,11 @@ impl Mapper {
         }
         self.steps.extend((0..self.knobs.len()).map(Step::Look));
         let mut initial = Vec::new();
+        let bases = self.presets.iter().any(Preset::base);
         for preset in 0..self.presets.len() {
             self.put(preset, Change::None);
             let values = self.values();
+            let (base, asked) = (self.presets[preset].base(), self.presets[preset].asked());
             let Preset { name, state } = &self.presets[preset];
             let _ = write!(self.text, "preset\t{preset}\t{}\t", clean(name));
             for byte in state {
@@ -146,13 +169,23 @@ impl Mapper {
                 let takes = keys.iter().map(|&key| take(change, key, 100, 0.8, 1.2));
                 steps.extend(takes);
             };
-            if preset == 0 {
+            if base || (preset == 0 && !bases) {
                 for knob in 0..self.knobs.len() {
                     for value in POSITIONS {
                         hear(Change::Knob(knob, value), &KNOB_KEYS);
                     }
                 }
+            }
+            for (setting, range) in asked {
+                for value in range {
+                    hear(Change::Setting(setting, f32::from(value)), &KNOB_KEYS);
+                }
+            }
+            if preset == 0 {
                 initial = values;
+                continue;
+            }
+            if base {
                 continue;
             }
             for (knob, (&value, &initial)) in values.iter().zip(&initial).enumerate() {
@@ -410,6 +443,18 @@ mod tests {
         state.extend(values.iter().flat_map(|v| v.to_le_bytes()));
         state.extend(b"FFed");
         state
+    }
+
+    #[test]
+    fn a_base_names_the_settings_to_hear() {
+        let named = |name: &str| Preset {
+            name: name.into(),
+            state: Vec::new(),
+        };
+        let base = named("Base matriz|632=0..140| 633=1..3");
+        assert!(base.base() && !named("Sine Lead").base());
+        assert_eq!(base.asked(), [(632, 0..=140), (633, 1..=3)]);
+        assert!(named("Base onda|x|1=2").asked().is_empty());
     }
 
     #[test]
