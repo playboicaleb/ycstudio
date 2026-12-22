@@ -78,15 +78,21 @@ globalThis.ycBeats = (() => {
     return DRUMS.includes(last) ? last : guess(`${last} ${row.name}`);
   };
 
+  let asking = 0; // answers waited for, and buttons at work
   async function api(path, method = "GET", json) {
-    const res = await fetch(`api/${path}`, {
-      method,
-      credentials: "same-origin",
-      ...(json === undefined ? {} : { headers: { "content-type": "application/json" }, body: JSON.stringify(json) }),
-    });
-    const data = await res.json().catch(() => null);
-    if (!res.ok) throw new Error(data?.error || `Error ${res.status}`);
-    return data;
+    asking++;
+    try {
+      const res = await fetch(`api/${path}`, {
+        method,
+        credentials: "same-origin",
+        ...(json === undefined ? {} : { headers: { "content-type": "application/json" }, body: JSON.stringify(json) }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(data?.error || `Error ${res.status}`);
+      return data;
+    } finally {
+      asking--;
+    }
   }
 
   // Everything this file shows is inside `.bt`, over the editor too, whose keyboard must not hear what is typed here.
@@ -124,11 +130,13 @@ globalThis.ycBeats = (() => {
     b.addEventListener("click", async () => {
       if (b.disabled) return;
       b.disabled = true;
+      asking++;
       try {
         await action();
       } catch (err) {
         failed(err);
       }
+      asking--;
       b.disabled = false;
     });
     box.append(b);
@@ -864,7 +872,7 @@ globalThis.ycBeats = (() => {
   function closeRack() {
     stop();
     S.rack = null;
-    document.querySelector(".bt-rack.bt-over")?.remove();
+    document.querySelector(".bt-rack.bt-over:not(.bt-keep)")?.remove();
     document.body.classList.remove("bt-lock");
   }
   // Before leaving a changed beat.
@@ -889,10 +897,10 @@ globalThis.ycBeats = (() => {
     const { beat, edit, place, group } = rack;
     let box = host.querySelector(".bt-right");
     if (!wide.matches) {
-      box = document.querySelector(".bt-rack.bt-over") ?? shell("bt-rack bt-over");
+      box = document.querySelector(".bt-rack.bt-over:not(.bt-keep)") ?? shell("bt-rack bt-over");
       if (!box.isConnected) document.body.append(box);
       document.body.classList.add("bt-lock");
-    } else document.querySelector(".bt-rack.bt-over")?.remove();
+    } else document.querySelector(".bt-rack.bt-over:not(.bt-keep)")?.remove();
     const top = box.querySelector(".bt-body")?.scrollTop ?? 0;
     const head = el("div", "bt-head");
     if (!wide.matches) head.append(el("button", "bt-round", "✕", () => guard(() => { closeRack(); render(); })));
@@ -984,7 +992,7 @@ globalThis.ycBeats = (() => {
     return [from, from + count * 16];
   }
   function playhead(step) {
-    const box = document.querySelector(".bt-right, .bt-rack.bt-over");
+    const box = document.querySelector(".bt-right, .bt-rack.bt-over:not(.bt-keep)");
     if (step < 0) document.querySelector(".bt-play.big")?.classList.remove("on");
     if (!S.rack || !box) return;
     // Playing on, the phone follows the bar.
@@ -1614,6 +1622,12 @@ globalThis.ycBeats = (() => {
   async function toStudio() {
     const { rack } = S;
     const { beat, row } = rack;
+    // The Mac app makes the song itself.
+    if (globalThis.ycPane) {
+      stop();
+      await ycPane.newSong(beat.name, await pack(beat, { mode: "new", tempo: beat.bpm, at: 0, len: 8 }));
+      return void api("beats/used", "POST", { beat, source: row.id }).catch(() => {});
+    }
     const { song } = await api("songs", "POST", { name: beat.name, folder: null });
     sessionStorage.setItem(HANDOVER, JSON.stringify({ song: song.id, beat }));
     api("beats/used", "POST", { beat, source: row.id }).catch(() => {});
@@ -1789,7 +1803,7 @@ globalThis.ycBeats = (() => {
     let page = null;
     let genre = null;
     const NEW = "Melodías";
-    const bg = shell("bt-rack bt-over");
+    const bg = shell("bt-rack bt-over bt-keep");
     document.body.append(bg);
     const name = el("input", "bt-field");
     name.placeholder = "Nombre";
@@ -1997,5 +2011,6 @@ globalThis.ycBeats = (() => {
   @media (min-width: 1000px) { .bt-bg:not(.bt-clear) { align-items: center; } .bt-bg:not(.bt-clear) .bt-sheet { border-radius: 20px; } body.bt-tab { padding-bottom: 0; } }
   `;
 
-  return { mount, render, leave, handed, studio, pack, toSteps, fromSong, BASE };
+  const busy = () => asking > 0 || Boolean(document.querySelector(".bt-bg, .bt-keep"));
+  return { mount, render, leave, handed, studio, stop, busy, pack, toSteps, fromSong, BASE };
 })();

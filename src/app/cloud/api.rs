@@ -15,6 +15,10 @@ const BASE: &str = match option_env!("YC_API") {
     Some(base) => base,
     None => "https://ycstudio.pages.dev/api",
 };
+/// The library's own page, whose Beats and Solicitudes the Mac app shows.
+pub(super) fn site() -> &'static str {
+    BASE.trim_end_matches("/api")
+}
 const PART: usize = 1_000_000;
 const LIMIT: usize = 64 << 20;
 
@@ -214,6 +218,16 @@ impl Api {
                 .query(&[("folder", folder)]),
         )?
         .json()?)
+    }
+
+    /// How many things shared with the user wait for their yes.
+    pub fn asked(&self) -> Result<usize> {
+        #[derive(Deserialize)]
+        struct Waiting {
+            requests: Vec<serde::de::IgnoredAny>,
+        }
+        let waiting: Waiting = send(self.0.get(format!("{BASE}/requests")))?.json()?;
+        Ok(waiting.requests.len())
     }
 
     fn song(&self, id: &str) -> Result<SongInfo> {

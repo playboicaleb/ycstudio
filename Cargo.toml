@@ -99,6 +99,8 @@ objc2-ui-kit = { version = "0.2.2", default-features = false, features = ["std",
 
 [target.'cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))'.dependencies]
 rfd = "0.17.2"
+# What the web pane and the app send each other (`app/cloud/pane.rs`). Already in the tree through reqwest.
+base64 = "0.22"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "cookies", "rustls-tls"] }
 pollster = "0.4.0"
 # Third-party plugin hosting (VST3, VST2, CLAP), desktop only: Lemon Studio's hosts, vendored (vendor/lemon-studio);
@@ -137,6 +139,8 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphic
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSGeometry", "NSString"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSGraphics", "NSResponder", "NSWindow", "NSView"] }
+# The Beats and Solicitudes sections, the cloud library's own page in the window (`app/cloud/pane.rs`).
+honeydew-webpane = { path = "crates/webpane" }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # Already in the tree through eframe's egui-winit, which opens links with it. `hardened`: only http(s) URLs open, never

@@ -403,7 +403,12 @@ impl HoneydewApp {
             // The rack follows the song as it plays: a beat's bars go in twos from the first.
             let bar = bar - bar % BARS;
             let (state, samples) = export(&self.song, &self.files, bar);
+            #[cfg(not(target_os = "macos"))]
             crate::project_files::cloud_beats(&state.to_string(), &samples);
+            #[cfg(target_os = "macos")]
+            if let Err(why) = self.cloud.beats_over(&state.to_string(), &samples) {
+                self.files.flash(why);
+            }
         }
         let ours = |f: &&egui::DroppedFile| {
             Path::new(&f.name)
@@ -414,6 +419,10 @@ impl HoneydewApp {
             let files = i.raw.dropped_files.iter().filter(ours);
             files.filter_map(|f| f.bytes.clone()).collect()
         });
+        #[cfg(desktop)]
+        let dropped = (dropped.into_iter().map(|b| b.to_vec())).chain(self.cloud.beats.drain(..));
+        #[cfg(desktop)]
+        let dropped: Vec<_> = dropped.collect();
         for bytes in dropped {
             let read = crate::zip::read(&bytes, MAX_BYTES).map_err(|e| e.to_string());
             let beat = read.and_then(|entries| {
