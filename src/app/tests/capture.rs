@@ -221,6 +221,8 @@ fn an_imitated_corrector_from_the_cloud_gets_a_voice_channel() {
     assert!(channel.kind == ChannelKind::AudioClip && channel.name == "Auto");
     let ours = &channel.rack.modules[0];
     assert_eq!((ours.type_id, ours.params[RETUNE]), (AUTOTUNE, 0.4));
+    // Its knobs are what the user sees.
+    assert_eq!(rig.overlays(), [Overlay::Rack(1)]);
 }
 
 /// A sound is recorded by itself once: what tells one from another is where its instrument's knobs are, not its notes

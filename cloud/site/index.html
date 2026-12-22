@@ -551,21 +551,22 @@
       cover.className = "cover kit";
       cover.style.background = COLORS[(presets[0].color || 0) % COLORS.length];
       cover.textContent = "🎹";
-      const open = () =>
+      // A tap opens the plugin, with its keys and knobs; its presets are on its card there.
+      const open = () => openPlugin(presets.find((p) => p.name === "General") ?? presets[0]);
+      const menu = () =>
         sheet(source, (box, close) => {
           for (const p of presets) item(box, `${p.name}${p.percent == null ? "" : ` · ${p.percent}%`}${p.owner_id === state.user.id ? "" : ` · @${p.owner}`}`, () => { close(); pluginSheet(p); });
           item(box, "Cancelar", close);
         });
       const names = presets.map((p) => p.name).join(", ");
-      return row(cover, source, `${presets.length} ${presets.length === 1 ? "preset" : "presets"} · ${names}`, open, open);
+      return row(cover, source, `${presets.length} ${presets.length === 1 ? "preset" : "presets"} · ${names}`, open, menu);
     }
     function presetRow(p) {
       const cover = document.createElement("div");
       cover.className = "cover kit";
       cover.style.background = COLORS[(p.color || 0) % COLORS.length];
       cover.textContent = "🎹";
-      const open = () => pluginSheet(p);
-      return row(cover, p.name, `${lock(p)} ${ownerOf(p)}${p.source}`, open, open, p.percent == null ? null : ring(p.percent));
+      return row(cover, p.name, `${lock(p)} ${ownerOf(p)}${p.source}`, () => openPlugin(p), () => pluginSheet(p), p.percent == null ? null : ring(p.percent));
     }
     if (mine.length) section("Tus pedidos");
     const says = { open: "Esperando a", done: "Listo, te lo pasó", no: "No pudo:" };
@@ -592,6 +593,11 @@
     return row(cover, title, sub, open, open);
   }
 
+  // The plugin alone in the editor: no song is made until one is saved there.
+  function openPlugin(p) {
+    location.href = `studio.html?plugin=${enc(p.id)}`;
+  }
+
   function pluginSheet(p) {
     const mine = p.owner_id === state.user.id;
     sheet(p.name, (box, close) => {
@@ -599,6 +605,7 @@
       note.className = "note pad";
       note.textContent = `${p.source}${p.percent == null ? "" : ` · Se parece ${p.percent}% al original`}`;
       box.append(note);
+      item(box, "🎹  Abrir", () => { close(); openPlugin(p); });
       item(box, "🎵  Usar en una canción nueva", async () => {
         close();
         try {

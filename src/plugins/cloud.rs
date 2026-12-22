@@ -5,6 +5,9 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use honeydew_audio::mapped::MAPPED;
+
+use crate::project_files::CLOUD_PLUGINS;
 use crate::song::{ModuleInstance, plugin::intern};
 
 /// What an entry adds.
@@ -65,6 +68,14 @@ impl Plugin {
                 let plugin = module.file.plugin.as_deref()?;
                 Some((&plugin.name, &module.file.preset_name))
             }
+            // The Knobs name no plugin: the library's folder does (`<plugin>/<preset>/<file>`).
+            Kind::Preset(module) if module.type_id == MAPPED => {
+                let path = self
+                    .uid
+                    .strip_prefix("cloud:")?
+                    .strip_prefix(CLOUD_PLUGINS)?;
+                Some((path.split_once('/')?.0, &module.file.preset_name))
+            }
             _ => None,
         }
     }
@@ -86,6 +97,26 @@ pub fn of(plugin: &str) -> Vec<(&'static str, String)> {
             .collect();
         of.sort_by_key(|(_, name)| (name != GENERAL, name.to_lowercase()));
         of
+    })
+}
+
+/// The mapped plugin whose presets `module` can take: the one it hosts, or, for the Knobs, the one its preset is of.
+pub fn plugin_of(module: &ModuleInstance) -> Option<String> {
+    if module.type_id != MAPPED {
+        return module.file.plugin.as_deref().map(|p| p.name.clone());
+    }
+    let same = |p: &Plugin, by_name: bool| match &p.kind {
+        Kind::Preset(m) if m.type_id == MAPPED => match by_name {
+            true => m.file.preset_name == module.file.preset_name,
+            false => m.file.custom_data == module.file.custom_data,
+        },
+        _ => false,
+    };
+    LIST.with_borrow(|list| {
+        // The waves tell two plugins' presets of one name apart.
+        (list.iter().find(|p| same(p, false)))
+            .or_else(|| list.iter().find(|p| same(p, true)))
+            .and_then(|p| Some(p.mapped()?.0.to_owned()))
     })
 }
 
@@ -143,7 +174,27 @@ pub fn take_ready(mut ready: impl FnMut(&std::path::Path) -> bool) -> Option<(i3
 mod tests {
     use super::*;
     use crate::ui::modules_browser::{InsertAt, ModuleOrdering, Row, Takes, add_plugin, rows};
-    use honeydew_audio::mapped::MAPPED;
+
+    #[test]
+    fn the_knobs_presets_are_their_plugins_by_the_librarys_folders() {
+        let add = |plugin: &str, preset: &str, waves: &[u8]| {
+            let mut module = ModuleInstance::new(MAPPED, 9);
+            module.file.custom_data = Some(waves.to_vec());
+            module.file.preset_name = preset.to_owned();
+            let path = format!("{CLOUD_PLUGINS}{plugin}/{preset}/{preset}.flmpst");
+            let kind = Kind::Preset(Arc::new(module.clone()));
+            register(&path, &title(plugin, preset), true, kind);
+            module
+        };
+        let pad = add("Knobs Test", "Pad", b"KNOB1");
+        add("Knobs Test", "Bell", b"KNOB2");
+        let other = add("Knobs Other", "Pad", b"KNOB3");
+        assert_eq!(plugin_of(&pad).as_deref(), Some("Knobs Test"));
+        assert_eq!(plugin_of(&other).as_deref(), Some("Knobs Other"));
+        let names: Vec<_> = of("Knobs Test").into_iter().map(|(_, n)| n).collect();
+        assert_eq!(names, ["Bell", "Pad"]);
+        assert_eq!(plugin_of(&ModuleInstance::new(1, 1)), None);
+    }
 
     #[test]
     fn a_cloud_plugin_is_listed_by_name_and_replaces_an_instrument() {

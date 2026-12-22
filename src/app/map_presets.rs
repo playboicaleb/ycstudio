@@ -1,6 +1,8 @@
 //! The presets of a mapped plugin ([`crate::plugins::maps`]), which its card lists as the plugin itself would: one is
 //! loaded, heard, saved or deleted, on this device and in the user's account. [`cloud::GENERAL`] stays as it was mapped.
 
+use honeydew_audio::mapped::MAPPED;
+
 use super::HoneydewApp;
 #[cfg(desktop)]
 use super::capture::Captured;
@@ -46,8 +48,8 @@ impl HoneydewApp {
         }
         if let Some((channel, mut module, name)) = self.files.mapped_named.take() {
             crate::plugins::maps::complete(&mut module);
+            let plugin = cloud::plugin_of(&module);
             module.file.preset_name.clone_from(&name);
-            let plugin = module.file.plugin.as_deref().map(|p| p.name.clone());
             let sent = plugin.and_then(|plugin| self.keep_preset(&plugin, &name, None, &module));
             if sent.is_none() {
                 self.files.message = Some(vec!["No se pudo guardar el preset".into()]);
@@ -117,7 +119,7 @@ impl HoneydewApp {
         cloud::register(
             &format!("{CLOUD_PLUGINS}{folder}/{name}/{file}"),
             &title,
-            module.type_id == PLUGIN_INSTRUMENT,
+            matches!(module.type_id, PLUGIN_INSTRUMENT | MAPPED),
             Kind::Preset(std::sync::Arc::new(module.clone())),
         );
         #[cfg(desktop)]

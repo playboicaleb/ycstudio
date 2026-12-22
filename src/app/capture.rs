@@ -32,8 +32,10 @@ use crate::song::plugin::{PLUGIN_EFFECT, PLUGIN_INSTRUMENT};
 use crate::song::{ChannelKind, ModuleInstance, Song, SynthKind, capture};
 use crate::ui::main_menu::library::FORBIDDEN;
 use crate::ui::save_dialog::{ExportFormat, RenderPage};
-use crate::ui::views::SongEdit;
+use crate::ui::views::{Nav, Overlay, SongEdit};
 
+/// The keyboard panel's least height, in U, for a plugin opened to be played: a phone's keys are else a strip.
+const PLAYED_H: f32 = 7.0;
 const NOTHING: &str = "Este instrumento no suena, no hay nada que grabar";
 const FAILED: &str = "No se pudo grabar el instrumento";
 pub(super) const BUSY: &str = "Ya se está grabando otro. Espera a que termine.";
@@ -291,8 +293,18 @@ impl HoneydewApp {
         let Some(channel) = added else { return };
         let name = path.file_stem().unwrap_or_default().to_string_lossy();
         self.song.channels[channel].name = name.into_owned();
+        // Its card says which preset it is, as the library names it (`<plugin>/<preset>/<file>`).
+        let folder = path.parent().and_then(Path::file_name);
+        let module = self.song.channels[channel].rack.modules.last_mut();
+        if let (true, Some(folder), Some(module)) = (preset, folder, module) {
+            module.file.preset_name = folder.to_string_lossy().into_owned();
+        }
         self.selected_channel = channel;
         self.song_edited(SongEdit::Final, tick);
+        // The plugin itself is what was opened: its knobs and presets, over the keyboard.
+        self.navigate(Nav::Open(Overlay::Rack(channel)));
+        let keys = &mut self.settings.preferred_kbd_size;
+        *keys = keys.max(PLAYED_H);
     }
 
     /// The channels of an `.flp` that play a stand-in for a plugin the user has recorded play that copy.

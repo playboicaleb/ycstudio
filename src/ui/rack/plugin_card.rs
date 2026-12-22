@@ -9,6 +9,8 @@
 
 use eframe::egui::{self, Align2, Color32, Rect, Ui, pos2, vec2};
 
+use honeydew_audio::mapped::MAPPED;
+
 use crate::icons::IconId;
 use crate::metrics::FontSize;
 use crate::plugins::cloud::GENERAL;
@@ -62,13 +64,32 @@ pub(super) struct Done {
 
 /// The presets of `module`'s plugin, if it was mapped: uid and name.
 pub(super) fn presets(module: &ModuleInstance) -> Vec<(&'static str, String)> {
-    let plugin = module.file.plugin.as_deref();
-    plugin.map_or_else(Vec::new, |p| plugins::cloud::of(&p.name))
+    let plugin = plugins::cloud::plugin_of(module);
+    plugin.map_or_else(Vec::new, |p| plugins::cloud::of(&p))
 }
 
 /// Whether `module`'s card is a mapped plugin's: its presets listed and its knobs round.
 pub(super) fn mapped(module: &ModuleInstance) -> bool {
-    plugins::maps::has(module) || !presets(module).is_empty()
+    module.type_id != MAPPED && (plugins::maps::has(module) || !presets(module).is_empty())
+}
+
+/// A param's name for the width of a knob: a plugin's own are long (`PartA Oscillator2 Mod Level`).
+fn short(name: &str) -> String {
+    let words = [
+        ("Oscillator", "Osc"),
+        ("Part", ""),
+        ("Resonance", "Res"),
+        ("Frequency", "Freq"),
+        ("Envelope", "Env"),
+        ("Filter", "Filt"),
+        ("Level", "Lvl"),
+        ("Attack", "Atk"),
+        ("Release", "Rel"),
+        ("Sustain", "Sus"),
+    ];
+    (words.iter()).fold(name.to_owned(), |name, (long, short)| {
+        name.replace(long, short)
+    })
 }
 
 /// A word to tap, in the text colour.
@@ -122,7 +143,7 @@ fn list(
             ui.painter().rect_filled(rect, 0.2 * u, ink);
         }
         let mut left = rect.left() + 0.4 * u;
-        if module.type_id == PLUGIN_INSTRUMENT {
+        if matches!(module.type_id, PLUGIN_INSTRUMENT | MAPPED) {
             let play = rect.with_max_x(rect.left() + PLAY_W * u);
             let b = Button {
                 icon: Some(IconId::Play),
@@ -194,6 +215,28 @@ fn list(
             card.list_page = (card.list_page + 1) % pages;
         }
     }
+}
+
+/// The presets of a Knobs card, over its panel while the list is open: `None` while it is not.
+pub(super) fn over(
+    ui: &mut Ui,
+    cx: &UiCtx,
+    content: Rect,
+    channel_id: i32,
+    module: &ModuleInstance,
+    card: &mut PluginCard,
+    ink: Color32,
+) -> Option<Done> {
+    let presets = (card.list && module.type_id == MAPPED).then(|| presets(module))?;
+    if presets.is_empty() {
+        return None;
+    }
+    let id = ui
+        .id()
+        .with(("plugin card", channel_id, module.instance_id));
+    let mut done = Done::default();
+    list(ui, cx, content, id, module, &presets, card, ink, &mut done);
+    Some(done)
 }
 
 /// Draws module `module`'s plugin card in `content` (the module is on the channel with id `channel_id`); `ink` is the
@@ -328,7 +371,11 @@ pub(super) fn show(
         };
         let rect =
             Rect::from_min_size(pos2(content.left(), row.bottom()) + at, size).shrink2(margin * u);
-        let (name, default) = names.get(param - 1).cloned().unwrap_or_default();
+        let (mut name, default) = names.get(param - 1).cloned().unwrap_or_default();
+        if round {
+            let font = m.font_id(Control::new(id, rect, "", ink, 0.0).label_font);
+            name = widgets::truncated_text(ui.painter(), &short(&name), font, rect.width(), 5);
+        }
         let c = Control {
             value_text: !round,
             ring_text: round,

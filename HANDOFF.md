@@ -81,6 +81,11 @@ Update this file after each task (DONE + commit hash). The full task description
    - An .flp's missing samples come from the cloud library by name, and a window asks when it is not sure
      (`src/project_files/cloud_missing.rs`, `src/app/lost_samples.rs`).
    Left: a real try on the owner's Mac (Auto-Tune Pro, Hybrid 3), and raising synths toward 90%.
+6m. A tap on a plugin in the library (web) opens it to be played: `studio.html?plugin=<id>` with no song
+    (`studio-cloud.js`, `trying`: autosaves are held until "Guardar canción"), `use_cloud_plugin` opens the rack over a
+    taller keyboard. Knobs (module 1010) presets are listed on their card as a mapped plugin's (`cloud::plugin_of`).
+    `metrics::narrow_dpi` fits the transport bar on narrow phones. To see a phone's true layout in Playwright use
+    `deviceScaleFactor: 1` (any other sizes the canvas wrong in headless Chromium).
 
 ## Task details
 

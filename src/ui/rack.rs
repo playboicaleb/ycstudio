@@ -2424,12 +2424,16 @@ impl RackPanel {
             self.dialog = Some((id, icon.center()));
         }
         // Truncated, keeping 5 tail characters.
-        let label = if plugin {
-            module.title()
-        } else {
-            module_name(module.type_id)
+        let mapped = (module.type_id == honeydew_audio::mapped::MAPPED)
+            .then(|| crate::plugins::cloud::plugin_of(module))
+            .flatten();
+        let label = match mapped {
+            // The Knobs are the plugin they were mapped from.
+            Some(plugin) => plugin,
+            None if plugin => module.title().to_owned(),
+            None => module_name(module.type_id).to_owned(),
         };
-        let (label, font) = (label.to_owned(), m.font_id(FontSize::Pt12));
+        let (label, font) = (label, m.font_id(FontSize::Pt12));
         // A sidechain's source and a Modulator's target, by name: 10 pt in the channel colour, at the label cell's right
         // 0.5 U short of the preset button, in at most half the cell, or with a target what the title leaves of it.
         let source = (module.key_source())
@@ -2524,7 +2528,8 @@ impl RackPanel {
                 let state = self.plugin_cards.entry(key).or_default();
                 let done = plugin_card::show(ui, cx, content, self.channel_id, module, state, ink);
                 edits.changed.extend(done.moved);
-                (edits.ask, edits.save) = (done.ask, done.save);
+                edits.ask = done.ask;
+                edits.save |= done.save;
                 if let Some(p) = done.pressed {
                     edits.touch = Some(Touch {
                         target: AutomationTarget {
@@ -2535,7 +2540,14 @@ impl RackPanel {
                     });
                 }
             } else {
-                self.body(ui, cx, content, module, ink, channel_kind, &mut edits);
+                let state = self.plugin_cards.entry((self.channel, id)).or_default();
+                match plugin_card::over(ui, cx, content, self.channel_id, module, state, ink) {
+                    Some(done) => {
+                        edits.ask = done.ask;
+                        edits.save |= done.save;
+                    }
+                    None => self.body(ui, cx, content, module, ink, channel_kind, &mut edits),
+                }
             }
         }
         edits

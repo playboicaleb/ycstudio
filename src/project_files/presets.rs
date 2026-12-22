@@ -277,8 +277,8 @@ impl ProjectFiles {
         };
         // A mapped plugin's go with the ones it was mapped with.
         if let Some((PresetSource::Module(module), channel)) = &self.preset {
-            let plugin = module.file.plugin.as_deref().map(|p| p.name.as_str());
-            let of = plugin.map(crate::plugins::cloud::of).unwrap_or_default();
+            let plugin = crate::plugins::cloud::plugin_of(module);
+            let of = (plugin.as_deref()).map_or_else(Vec::new, crate::plugins::cloud::of);
             if of.iter().any(|(_, n)| n.eq_ignore_ascii_case(&name)) {
                 let line = format!("Ya hay un preset «{name}». Ponle otro nombre.");
                 self.message = Some(vec![line]);

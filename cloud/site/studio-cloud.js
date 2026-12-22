@@ -7,6 +7,10 @@
   let songId = params.get("song");
   const folder = params.get("folder");
   let readOnly = false;
+  // A plugin opened from the library to play it (`?plugin=<id>`, no song): nothing is saved until `Guardar canción`.
+  let trying = !songId && params.has("plugin");
+  let tried = null; // the newest autosave, held back meanwhile
+  let triedName = ""; // the plugin's preset, for the song made of it
   const known = new Map(); // file name in the editor, without its extension → cloud song id
   const key = (name) => (name ? ycLib.stem(name) : name);
   let boundName = null; // the editor's file name for `songId`, once known
@@ -25,7 +29,7 @@
   const bar = document.createElement("div");
   bar.id = "yc-bar";
   bar.innerHTML =
-    '<a id="yc-back" href="./">‹ Biblioteca</a><span id="yc-status"></span>';
+    '<a id="yc-back" href="./">‹ Biblioteca</a><button id="yc-keep" hidden>Guardar canción</button><span id="yc-status"></span>';
   const style = document.createElement("style");
   // Small, in the bottom-left corner over the keyboard's lowest keys; the status shows for a moment after each change.
   style.textContent = `
@@ -34,6 +38,7 @@
       background: rgba(20, 24, 28, .85); font: 12px/1 system-ui, -apple-system, sans-serif; color: #c7ceda;
       -webkit-user-select: none; user-select: none; white-space: nowrap; }
     #yc-back { color: #fff; text-decoration: none; background: #ff4f6d; padding: 6px 10px; border-radius: 999px; font-weight: 600; }
+    #yc-keep { color: #fff; background: #3a424c; border: 0; padding: 6px 10px; border-radius: 999px; font: inherit; font-weight: 600; }
     #yc-status { padding-right: 6px; max-width: 60vw; overflow: hidden; text-overflow: ellipsis; }
     #yc-status:empty { display: none; }
     #yc-status.err { color: #ff9a9a; }`;
@@ -50,6 +55,13 @@
   addEventListener("DOMContentLoaded", () => {
     document.head.append(style);
     document.body.append(bar);
+    const keep = document.getElementById("yc-keep");
+    keep.hidden = !trying;
+    keep.addEventListener("click", () => {
+      if (!tried) return;
+      keepTrying();
+      queue(tried);
+    });
     document.getElementById("yc-back").addEventListener("click", async (e) => {
       e.preventDefault();
       setStatus("Guardando…");
@@ -58,6 +70,11 @@
     });
   });
   let currentFolder = folder;
+  // What was only being tried is a song from now on.
+  function keepTrying() {
+    trying = false;
+    document.getElementById("yc-keep").hidden = true;
+  }
 
   async function api(path, init = {}) {
     const res = await fetch(`api/${path}`, { credentials: "same-origin", ...init });
@@ -89,7 +106,7 @@
     const res = await api("songs", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ name: name || "Nueva canción", folder: currentFolder, ext: (name || "").split(".").pop() || "flm" }),
+      body: JSON.stringify({ name: name || triedName || "Nueva canción", folder: currentFolder, ext: (name || "").split(".").pop() || "flm" }),
     });
     const { song } = await res.json();
     songId = song.id;
@@ -144,6 +161,7 @@
   // The paths of every sound in the user's library (own and shared), for the editor's samples folder; each one's
   // bytes come once it is picked (`fetchSound`): a big kit is more than a phone's tab can hold.
   const libraryHash = new Map(); // path → SHA-256
+  let usedPath = null; // the plugin's the page was opened with
   async function library() {
     const res = await api("sounds/all");
     const { sounds, plugins = [] } = await res.json();
@@ -159,15 +177,20 @@
     const use = plugins.find((p) => p.id === params.get("plugin"));
     if (use) {
       setStatus(`Bajando ${use.folder}…`);
+      usedPath = `${dirOf(use)}/${use.main}`;
       list.push(`\u0001use/${dirOf(use)}/${use.main}`);
-      history.replaceState(null, "", songId ? `?song=${encodeURIComponent(songId)}` : location.pathname);
+      if (songId) history.replaceState(null, "", `?song=${encodeURIComponent(songId)}`);
+      else triedName = use.folder;
+      if (!songId) document.title = `${use.source || use.folder} · YC Studio`;
     }
     return list;
   }
   async function fetchSound(path) {
     const hash = libraryHash.get(path);
     if (!hash) throw new Error("No existe");
-    return ycLib.getBlob(hash);
+    const bytes = await ycLib.getBlob(hash);
+    if (path === usedPath) setStatus("");
+    return bytes;
   }
 
   // Autosaves one at a time; only the newest waiting one is sent.
@@ -197,6 +220,7 @@
   globalThis.ycstudioCloud = {
     // The editor's Save (Ctrl+S, PROJECT Save): resolves once in the cloud.
     async save({ name, bytes }) {
+      if (trying) keepTrying();
       if (readOnly) {
         // A save of a song only shared to read becomes the user's own copy.
         readOnly = false;
@@ -252,7 +276,9 @@
     // Edits once they settle.
     autosave({ name, bytes }) {
       if (readOnly) return setStatus("Solo lectura: guarda para tener tu copia", true);
-      queue({ name, bytes: bytes.slice() });
+      const job = { name, bytes: bytes.slice() };
+      if (trying) tried = job;
+      else queue(job);
     },
   };
 
@@ -350,7 +376,7 @@
       const canvas = document.getElementById("the_canvas_id");
       if (canvas && canvas.width !== 300 && canvas.width > 0) {
         started = true;
-        if (/^Cargando/.test(document.getElementById("yc-status")?.textContent || "")) setStatus(songId ? "Listo" : "Nueva canción");
+        if (/^Cargando/.test(document.getElementById("yc-status")?.textContent || "")) setStatus(songId ? "Listo" : trying ? "" : "Nueva canción");
         return;
       }
       const el = document.getElementById("yc-status");
