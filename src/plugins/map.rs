@@ -237,6 +237,10 @@ impl Mapper {
                     p.load_state(state);
                 }
             }
+        }
+        // Some plugins take a state up only as they play, over a knob moved before that.
+        self.run(BLOCK);
+        if let Ok(mut p) = self.plugin.lock() {
             if let Change::Knob(knob, value) = change {
                 p.set_param(self.knobs[knob].0, value);
             }
@@ -451,7 +455,8 @@ mod tests {
         assert!(files[1].1.starts_with(b"OggS"));
     }
 
-    /// The whole map of a VST3 plugin on this computer: `MAP_VST3=<path> MAP_OUT=<folder>`.
+    /// The map of a VST3 plugin on this computer, of the knobs whose names have one of the words of `MAP_KNOBS`:
+    /// `MAP_VST3=<path> MAP_OUT=<folder> MAP_KNOBS=<word,word>`.
     #[test]
     #[ignore = "needs an installed plugin"]
     fn an_installed_plugin_is_mapped() {
@@ -461,6 +466,14 @@ mod tests {
         let plugin = lib.create(&id).unwrap();
         assert!(plugin.lock().unwrap().activate(RATE));
         let mut mapper = Mapper::new(plugin, "plugin", Vec::new()).unwrap();
+        let words = std::env::var("MAP_KNOBS").unwrap_or_default();
+        let named = |k: usize| words.split(',').any(|w| mapper.knobs[k].1.contains(w));
+        let mut steps = std::mem::take(&mut mapper.steps);
+        steps.retain(|step| match *step {
+            Step::Look(k) => named(k),
+            Step::Take { change, .. } => !matches!(change, Change::Knob(k, _) if !named(k)),
+        });
+        mapper.steps = steps;
         let start = Instant::now();
         while !mapper.work(Duration::from_secs(10)) {
             eprintln!("{:.3} {:?}", mapper.progress(), start.elapsed());
