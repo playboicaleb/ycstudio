@@ -566,6 +566,9 @@ globalThis.ycBeats = (() => {
 
   // ---- Sound: the same steps, swing and rolls the editor plays ----
   let ctx = null;
+  let output = null;
+  let media = null;
+  const safariAudio = /AppleWebKit/.test(navigator.userAgent) && /Version\/[\d.]+.*Safari/.test(navigator.userAgent);
   const buffers = new Map(); // key → promise of an AudioBuffer
   const soundKey = (sound, builtin) => (sound ? sound.hash : `drums/${builtin.toLowerCase().replace(" ", "-")}.wav`);
   function buffer(sound, builtin) {
@@ -583,11 +586,33 @@ globalThis.ycBeats = (() => {
     return buffers.get(key);
   }
   async function wake() {
-    // Safari can route Web Audio through the ringer category unless playback is explicit.
-    if (navigator.audioSession) navigator.audioSession.type = "playback";
-    ctx ??= new (window.AudioContext || window.webkitAudioContext)();
-    if (ctx.state !== "running") await ctx.resume();
+    if (!ctx) {
+      ctx = new (window.AudioContext || window.webkitAudioContext)();
+      output = ctx.destination;
+      if (safariAudio && ctx.createMediaStreamDestination && "srcObject" in HTMLMediaElement.prototype) {
+        output = ctx.createMediaStreamDestination();
+        media = new Audio();
+        media.srcObject = output.stream;
+      }
+    }
+    // Both calls must happen during the tap, before fetching or decoding samples.
+    const resume = ctx.state === "running" ? Promise.resolve() : ctx.resume();
+    const activeMedia = media;
+    const start = activeMedia?.play().catch((err) => {
+      if (err.name === "AbortError") throw err;
+      // Some Safari configurations block inline streams. Keep the direct route available.
+      if (media === activeMedia) {
+        activeMedia.srcObject = null;
+        media = null;
+        output = ctx.destination;
+      }
+    });
+    await Promise.all([resume, start]);
     if (ctx.state !== "running") throw new Error("El audio sigue suspendido. Toca reproducir otra vez.");
+  }
+  function voiceEnded(v) {
+    if (!player.live.delete(v)) return;
+    if (!player.beat && !player.live.size) media?.pause();
   }
   const player = { beat: null, timer: 0, seq: 0, on: null, ready: new Map(), queue: [], live: new Set(), hat: [] };
   async function gather(beat) {
@@ -602,7 +627,7 @@ globalThis.ycBeats = (() => {
     src.playbackRate.value = rate;
     const amp = ctx.createGain();
     amp.gain.value = gain;
-    src.connect(amp).connect(ctx.destination);
+    src.connect(amp).connect(output);
     src.start(at);
     if (stop) {
       amp.gain.setValueAtTime(gain, stop);
@@ -611,7 +636,7 @@ globalThis.ycBeats = (() => {
     }
     const v = { src, amp };
     player.live.add(v);
-    src.onended = () => player.live.delete(v);
+    src.onended = () => voiceEnded(v);
     return v;
   }
   function tone(key, at, len, gain) {
@@ -626,12 +651,12 @@ globalThis.ycBeats = (() => {
     amp.gain.linearRampToValueAtTime(gain * 0.25, at + 0.008);
     amp.gain.setValueAtTime(gain * 0.25, at + Math.max(0.01, len - 0.02));
     amp.gain.linearRampToValueAtTime(0, at + len + 0.04);
-    osc.connect(low).connect(amp).connect(ctx.destination);
+    osc.connect(low).connect(amp).connect(output);
     osc.start(at);
     osc.stop(at + len + 0.05);
     const v = { src: osc, amp };
     player.live.add(v);
-    osc.onended = () => player.live.delete(v);
+    osc.onended = () => voiceEnded(v);
   }
   const loudness = (level) => Math.min(1.4, (level / LEVEL) ** 2) * 0.8;
   function hit(row, at, vel) {
@@ -718,6 +743,7 @@ globalThis.ycBeats = (() => {
     const on = player.on;
     player.on = null;
     player.beat = null;
+    media?.pause();
     on?.(-1);
   }
   // An edit of the beat being played: its new sounds come in when they are here.
