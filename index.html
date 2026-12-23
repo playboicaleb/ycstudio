@@ -694,9 +694,12 @@ globalThis.ycBeats = (() => {
     }
     return buffers.get(key);
   }
-  function wake() {
+  async function wake() {
+    // Safari can route Web Audio through the ringer category unless playback is explicit.
+    if (navigator.audioSession) navigator.audioSession.type = "playback";
     ctx ??= new (window.AudioContext || window.webkitAudioContext)();
-    if (ctx.state !== "running") ctx.resume().catch(() => {});
+    if (ctx.state !== "running") await ctx.resume();
+    if (ctx.state !== "running") throw new Error("El audio sigue suspendido. Toca reproducir otra vez.");
   }
   const player = { beat: null, timer: 0, seq: 0, on: null, ready: new Map(), queue: [], live: new Set(), hat: [] };
   async function gather(beat) {
@@ -762,13 +765,19 @@ globalThis.ycBeats = (() => {
   // `on(step)` is told of each step as it sounds, and of -1 once it stops.
   async function play(beat, on) {
     stop();
-    wake();
     const seq = ++player.seq;
     player.beat = beat;
     player.on = on;
-    const ready = await gather(beat);
-    if (seq !== player.seq) return;
-    player.ready = ready;
+    try {
+      const [, ready] = await Promise.all([wake(), gather(beat)]);
+      if (seq !== player.seq) return;
+      player.ready = ready;
+    } catch (err) {
+      if (seq !== player.seq) return;
+      stop();
+      throw err;
+    }
+    const ready = player.ready;
     player.queue = [];
     let step = 0;
     let at = ctx.currentTime + 0.08;
@@ -835,9 +844,9 @@ globalThis.ycBeats = (() => {
     }
   }
   async function taste(sound, builtin, rate = 1) {
-    wake();
     try {
-      voice(await buffer(sound, builtin), ctx.currentTime + 0.01, 0.8, rate);
+      const [, buf] = await Promise.all([wake(), buffer(sound, builtin)]);
+      voice(buf, ctx.currentTime + 0.01, 0.8, rate);
     } catch (err) {
       failed(err);
     }
@@ -1140,10 +1149,7 @@ globalThis.ycBeats = (() => {
       if (b.classList.contains("on")) return stop();
       const started = play(beat(), (step) => step < 0 && b.classList.remove("on"));
       b.classList.add("on");
-      await started.catch((err) => {
-        stop();
-        failed(err);
-      });
+      await started.catch(failed);
     });
     return b;
   }
@@ -1461,7 +1467,7 @@ globalThis.ycBeats = (() => {
       if (player.beat === rack.beat) return stop();
       const started = play(rack.beat, playhead);
       document.querySelector(".bt-play.big")?.classList.add("on");
-      await started.catch((err) => { stop(); failed(err); });
+      await started.catch(failed);
     });
     const swing = () => `${50 + Math.round(beat.swing * 25)}%`;
     const num = (value, label, action) => {
