@@ -1386,7 +1386,7 @@ async function createPlugin(request, env, user) {
 async function pluginPreset(env, user, source, name) {
   const row = await env.DB.prepare(
     `SELECT sound_folders.id FROM plugins JOIN sound_folders ON sound_folders.id = folder_id
-     WHERE owner_id = ?1 AND source = ?2 AND sound_folders.name = ?3
+     WHERE owner_id = ?1 AND trim(source) = trim(?2) COLLATE NOCASE AND sound_folders.name = ?3
        AND EXISTS (SELECT 1 FROM sounds WHERE folder_id = sound_folders.id AND sounds.name LIKE '%.flmpst')
      ORDER BY plugins.created DESC LIMIT 1`,
   ).bind(user.id, cleanName(source), cleanName(name)).first();
@@ -1575,6 +1575,13 @@ function cleanBeat(b, stored = null, nested = false) {
     order: num(b.order, -1e15, 1e15, 0),
     label: text(b.label, 40),
   };
+  if (b.snapshot || (b.kept && stored?.snapshot)) {
+    const source = b.kept && stored?.snapshot ? stored : b;
+    out.snapshot = sound(source.snapshot);
+    out.preview = sound(source.preview);
+    out.instrument = text(source.instrument, 120);
+    if (!out.snapshot) fail(400, "Rack no válido");
+  }
   if (Array.isArray(b.notes)) {
     out.notes = b.notes.slice(0, 512).filter((n) => Array.isArray(n) && n.length === 4 && n.every(Number.isFinite))
       .map(([at, len, key, vel]) => [num(at, 0, bars * 16 - 0.01, 0), num(len, 0.25, bars * 16, 1), num(key, 0, 127, 60) | 0, num(vel, 0, 1, 0.8)]);
@@ -1606,6 +1613,12 @@ function guestBeat(json, can) {
   const beat = JSON.parse(json);
   if (beat.open || can & CAN.sounds) return beat;
   for (const part of [beat,...(beat.layers ?? [])]) for (const s of [part, ...(part.rows ?? [])]) {
+    if (s.snapshot) {
+      delete s.snapshot;
+      delete s.preview;
+      delete s.instrument;
+      s.kept = true;
+    }
     if (!s.sound) continue;
     s.sound = null;
     s.kept = true; // the owner hears another one here
