@@ -119,6 +119,47 @@ impl HoneydewApp {
         self.start_mapping(module, Some((source, &song)));
     }
 
+    pub(super) fn map_one_preset(&mut self, source: i32, label: &str) {
+        let mut song = self.song.clone();
+        song.channels.retain(|c| c.id == source);
+        let Some(channel) = song.channels.first_mut() else {
+            return self.files.flash("La pista ya no existe");
+        };
+        channel
+            .rack
+            .modules
+            .retain(|m| m.type_id == PLUGIN_INSTRUMENT);
+        if channel.rack.modules.len() != 1 {
+            return self
+                .files
+                .flash("Selecciona una pista con un solo instrumento");
+        }
+        // Reject a failed live read instead of mapping the original cached state.
+        if let Some(plugin) = channel.rack.modules[0].file.plugin.as_mut() {
+            plugin.state = Default::default();
+        }
+        crate::plugins::store_copy_states(source, &mut channel.rack.modules);
+        let module = channel.rack.modules[0].clone();
+        let Some(plugin) = module.file.plugin.as_ref() else {
+            return;
+        };
+        if plugin.state.is_empty() {
+            return self.files.flash("No se pudo leer el preset del plugin");
+        }
+        let name = super::map_presets::file_name(label);
+        if name.eq_ignore_ascii_case(GENERAL)
+            || cloud::of(&plugin.name)
+                .iter()
+                .any(|(_, n)| n.eq_ignore_ascii_case(&name))
+        {
+            return self
+                .files
+                .flash("Ese nombre ya existe. Elige otro para el preset.");
+        }
+        channel.name = name;
+        self.start_mapping(module, Some((source, &song)));
+    }
+
     pub(super) fn start_mapping(&mut self, module: ModuleInstance, context: Option<(i32, &Song)>) {
         let Some(plugin) = module.file.plugin.as_deref() else {
             return;

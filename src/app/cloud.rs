@@ -692,10 +692,15 @@ impl HoneydewApp {
             ui.label("Rack · Ir al editor › cuadrícula › cambia entre 1, 2, 4 y 8 compases.");
             ui.label("Efectos · Elige Auto-Tune Artist o Pro-Q 4. El mapeo arranca aquí mismo.");
             for module in plugins::cloud::presets(plugins::maps::has) {
-                let score = plugins::maps::corrector(&module).map(|m| m.likeness)
+                let score = plugins::maps::corrector(&module)
+                    .map(|m| m.likeness)
                     .or_else(|| plugins::maps::equalizer(&module).map(|m| m.likeness));
                 if let Some(score) = score {
-                    ui.label(format!("{} · Mapeado · {:.0}% de parecido", module.title(), 100. * score));
+                    ui.label(format!(
+                        "{} · Mapeado · {:.0}% de parecido",
+                        module.title(),
+                        100. * score
+                    ));
                 }
             }
             return self.plugins_ui(ui, ctx, busy).or(action);
@@ -1162,6 +1167,7 @@ impl HoneydewApp {
     fn imitating_ui(&mut self, ctx: &egui::Context) {
         let recording = self.capturing().map(|(name, done)| (name.to_owned(), done));
         let mut answer = None;
+        let mut preset = None;
         egui::Area::new("imitar plugin".into())
             .anchor(egui::Align2::CENTER_TOP, [0., 8.])
             .order(egui::Order::Foreground)
@@ -1171,7 +1177,17 @@ impl HoneydewApp {
                         if let Some(asked) = &at.request {
                             ui.label(format!("@{}: “{}”", asked.username, asked.note));
                         }
-                        ui.label("Pon el sonido que quieras en el plugin y toca Grabar.");
+                        ui.label("Elige el preset en el plugin y escribe su nombre aquí.");
+                        if at.request.is_none()
+                            && ui
+                                .add_enabled(
+                                    !at.name.trim().is_empty(),
+                                    egui::Button::new("Mapear este preset"),
+                                )
+                                .clicked()
+                        {
+                            preset = Some((at.channel, at.name.clone()));
+                        }
                         ui.horizontal(|ui| {
                             ui.add(egui::TextEdit::singleline(&mut at.name).desired_width(180.));
                             if ui.button("● Grabar").clicked() {
@@ -1192,6 +1208,10 @@ impl HoneydewApp {
                     });
                 }
             });
+        if let Some((channel, name)) = preset {
+            self.map_one_preset(channel, &name);
+            return;
+        }
         let Some(record) = answer else { return };
         if record && self.recording.is_some() {
             return self
