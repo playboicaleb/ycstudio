@@ -134,6 +134,7 @@ impl HoneydewApp {
             matches!(module.type_id, PLUGIN_INSTRUMENT | MAPPED),
             Kind::Preset(std::sync::Arc::new(module.into_owned())),
         );
+        if option_env!("YC_PREVIEW").is_some() { return Some(false); }
         #[cfg(desktop)]
         return Some(self.cloud.upload_captured(Captured {
             name,

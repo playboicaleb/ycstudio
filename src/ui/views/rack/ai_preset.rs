@@ -112,6 +112,7 @@ pub(super) struct Dialog {
     /// The song's key and scale for the presets that tune.
     key: usize,
     minor: bool,
+    chain_name: String,
     request: String,
     json: String,
     feedback: String,
@@ -124,6 +125,7 @@ impl Dialog {
             channel,
             key: 0,
             minor: true,
+            chain_name: String::new(),
             request: String::new(),
             json: String::new(),
             feedback: String::new(),
@@ -185,6 +187,81 @@ impl Dialog {
 
     /// The ready-made ones: a tap puts one on the voice in place of the last. Returns whether the rack changed.
     fn ready_made(&mut self, ui: &mut egui::Ui, ch: &mut Channel) -> bool {
+        #[cfg(desktop)]
+        if let Some(root) = crate::ui::main_menu::user_dir() {
+            let dir = root.join("My Racks").join("Voces YC");
+            let loaded = ui.collapsing("Mis cadenas de voz", |ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.chain_name).hint_text("Nombre del preset"),
+                );
+                let name = self.chain_name.trim();
+                if ui.button("Guardar efectos de esta pista").clicked() {
+                    let chain: Vec<_> = ch
+                        .rack
+                        .modules
+                        .iter()
+                        .filter(|m| {
+                            params::module_spec(m.type_id)
+                                .is_some_and(|e| e.role == params::Role::Effect)
+                                || m.type_id == crate::song::plugin::PLUGIN_EFFECT
+                        })
+                        .cloned()
+                        .collect();
+                    self.feedback =
+                        if name.is_empty() || name.contains(['/', ':', '\\']) || chain.is_empty() {
+                            "Escribe un nombre válido y añade efectos a la pista.".into()
+                        } else {
+                            let save = || -> Result<(), String> {
+                                use std::io::Write;
+                                let bytes =
+                                    crate::flm::write_rack(&chain).map_err(|e| format!("{e:?}"))?;
+                                std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+                                let path = dir.join(format!("{name}.flmrack"));
+                                let mut file =
+                                    std::fs::File::create_new(&path).map_err(|e| e.to_string())?;
+                                file.write_all(&bytes).map_err(|e| {
+                                    let _ = std::fs::remove_file(path);
+                                    e.to_string()
+                                })
+                            };
+                            save().map_or_else(|e| e, |_| "Cadena guardada".into())
+                        };
+                }
+                ui.label(&self.feedback);
+                for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                    let path = entry.path();
+                    if path.extension().and_then(|e| e.to_str()) != Some("flmrack") {
+                        continue;
+                    }
+                    let Some(label) = path.file_stem().and_then(|n| n.to_str()) else {
+                        continue;
+                    };
+                    if ui.button(format!("Reemplazar efectos · {label}")).clicked() {
+                        let read = std::fs::read(&path)
+                            .ok()
+                            .and_then(|b| crate::flm::read_rack(&b, &mut 0).ok());
+                        if let Some(mut modules) = read {
+                            ch.rack.modules.retain(|m| {
+                                !params::module_spec(m.type_id)
+                                    .is_some_and(|e| e.role == params::Role::Effect)
+                                    && m.type_id != crate::song::plugin::PLUGIN_EFFECT
+                            });
+                            for m in &mut modules {
+                                m.file.category = "Presets de voz".into();
+                                m.file.preset_name = label.into();
+                            }
+                            rack::paste(ch, &modules, InsertAt::End);
+                            return true;
+                        }
+                        self.feedback = "No se pudo leer la cadena".into();
+                    }
+                }
+                false
+            });
+            if loaded.body_returned == Some(true) {
+                return true;
+            }
+        }
         let mut changed = false;
         ui.horizontal(|ui| {
             ui.label("Tono de la canción");
@@ -203,6 +280,14 @@ impl Dialog {
                 .selectable_value(&mut self.minor, false, "Mayor")
                 .changed();
         });
+        if let Some(map) = voice_presets::artist() {
+            ui.label(format!(
+                "Base de Auto-Tune Artist · {:.0}% de parecido",
+                map.likeness * 100.
+            ));
+        } else {
+            ui.label("Afinación interna · Auto-Tune Artist pendiente de mapeo");
+        }
         let current = voice_presets::current(ch).map(str::to_owned);
         let mut pick = current.clone().filter(|_| changed);
         for preset in &voice_presets::PRESETS {

@@ -336,6 +336,19 @@ pub fn set_rate(rate: u32) {
 /// A new rack module hosting plugin `uid` ([`available`]) on the channel with id `channel_id`, with instance id
 /// `instance_id`: its instance is started now, and the module holds the plugin's identity, state and params.
 pub fn instantiate(channel_id: i32, instance_id: i32, uid: &str) -> Result<ModuleInstance, String> {
+    prepare_module(Some(channel_id), instance_id, uid)
+}
+
+/// Read the default state without attaching a live instance to the current song.
+pub fn mapping_module(uid: &str) -> Result<ModuleInstance, String> {
+    prepare_module(None, 0, uid)
+}
+
+fn prepare_module(
+    channel: Option<i32>,
+    instance_id: i32,
+    uid: &str,
+) -> Result<ModuleInstance, String> {
     with(|host| {
         let entry = (host.entries.iter())
             .find(|e| e.desc.uid() == uid)
@@ -364,6 +377,9 @@ pub fn instantiate(channel_id: i32, instance_id: i32, uid: &str) -> Result<Modul
             state: state.clone(),
             params: infos,
         }));
+        let Some(channel_id) = channel else {
+            return Ok(module);
+        };
         host.live.insert(
             (channel_id, instance_id),
             Hosted {

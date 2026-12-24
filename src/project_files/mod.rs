@@ -55,12 +55,12 @@ mod web;
 pub(crate) use web::{
     cloud_beats, cloud_drop_plugin, cloud_has_beats, cloud_keep_plugin, cloud_lift, download,
 };
-/// The ready-made beats are the web page's; no other build has them yet.
+/// The ready-made beats are the web page's, which the Mac app opens in its window (`app/cloud/pane.rs`).
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn cloud_has_beats() -> bool {
-    false
+    cfg!(target_os = "macos")
 }
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "macos")))]
 pub(crate) fn cloud_beats(_state: &str, _samples: &[(String, Vec<u8>)]) {}
 mod soundfonts;
 mod themes;

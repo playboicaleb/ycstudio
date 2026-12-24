@@ -489,6 +489,9 @@ pub fn songs_dir() -> Option<PathBuf> {
 /// external one on Android). Worked out once per process.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn user_dir() -> Option<PathBuf> {
+    if option_env!("YC_PREVIEW").is_some() {
+        return new_user_dir();
+    }
     static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     // Outside the lock: on Android there is none before the activity starts, which a later call may find.
     let old = app_data_dir()?;
@@ -532,7 +535,7 @@ fn new_user_dir() -> Option<PathBuf> {
 fn new_user_dir() -> Option<PathBuf> {
     #[cfg(windows)]
     if let Some(documents) = known_documents() {
-        return Some(documents.join("YC Studio"));
+        return Some(documents.join(option_env!("YC_PREVIEW").unwrap_or("YC Studio")));
     }
     // Tests never read the user's files (`user-dirs.dirs`).
     let read = |path: &Path| match cfg!(test) {
@@ -540,7 +543,7 @@ fn new_user_dir() -> Option<PathBuf> {
         false => std::fs::read_to_string(path).ok(),
     };
     let documents = documents_dir_from(|key| std::env::var_os(key), read)?;
-    Some(documents.join("YC Studio"))
+    Some(documents.join(option_env!("YC_PREVIEW").unwrap_or("YC Studio")))
 }
 
 /// The documents folder, from the environment variables `var` reads and the file `read` reads: `Documents` in the

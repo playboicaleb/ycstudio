@@ -142,10 +142,12 @@ Update this file after each task (DONE + commit hash). The full task description
     with the silent sources turned up.
 6u. DONE Beats (2026-12-22). Library tab and editor sheet: `cloud/site/beats.js`; API "Beats" and "Requests" in
     `cloud/functions/api`; the editor's side: `src/app/beats.rs` (a pick comes in as a dropped `.ycbeat`, tried over the
-    song before it is kept) and the channel rack's `Beats` button, on the web only. Whatever is shared, songs and folders
+    song before it is kept) and the channel rack's `Beats` button. Whatever is shared, songs and folders
     too, now waits in `share_requests` until the other accepts it (the bell). Needs the new tables of `cloud/schema.sql`.
     The producers' beats are approximations labelled "Estilo": the owner puts the exact files in Editor mode.
-    Next: the same section inside the Mac app (`src/app/cloud.rs`), its requests too.
+    In the Mac app (`src/app/cloud/pane.rs`, `crates/webpane`) both sections are the library's own page in a part of the
+    window (WKWebView): it gets the session by script and answers with JSON (`ycPane` in `cloud/site/index.html`). A
+    change to the page reaches the Mac app at once: keep `ycPane` working with the apps already out.
 
 ## Task details
 

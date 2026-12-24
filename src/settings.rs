@@ -90,7 +90,7 @@ pub fn mcp_token_path() -> Option<std::path::PathBuf> {
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let app_dir = "honeydew";
     #[cfg(any(target_os = "macos", target_os = "windows"))]
-    let app_dir = "Honeydew";
+    let app_dir = option_env!("YC_PREVIEW").unwrap_or("Honeydew");
     Some(base.join(app_dir).join("control-token"))
 }
 
@@ -715,10 +715,13 @@ pub const SETTINGS_FILE: &str = "storage.json";
 /// the first time ([`crate::migrate_legacy_dir_once`]), with the values of the former keys carried over.
 #[cfg(not(target_arch = "wasm32"))]
 fn open_storage(dir: &std::path::Path) -> Box<dyn eframe::Storage> {
-    let app = crate::migrate_legacy_dir_once(
-        &dir.join(crate::LEGACY_APP_NAME),
-        &dir.join(crate::APP_NAME),
-    );
+    let app = match option_env!("YC_PREVIEW") {
+        Some(name) => dir.join(name),
+        None => crate::migrate_legacy_dir_once(
+            &dir.join(crate::LEGACY_APP_NAME),
+            &dir.join(crate::APP_NAME),
+        ),
+    };
     let mut storage = FileStorage::open(app.join(SETTINGS_FILE));
     migrate_legacy_keys(&mut storage);
     Box::new(storage)

@@ -292,6 +292,9 @@ pub fn show(
     let wide = area.width() >= m.u(WIDE);
     if wide {
         state.open = None;
+        if state.bars == 0 {
+            state.bars = 2;
+        }
     } else {
         state.bars = 1;
     }
@@ -533,17 +536,20 @@ fn show_header(state: &mut State, ui: &mut Ui, app: &mut AppCtx, rect: Rect, wid
         to(state, bar);
     }
     if wide {
-        let sig = app.song.time_sig;
-        let steps = sig.steps_per_beat() * sig.bar_beats() * bars;
         if button(
             ui,
             &cx,
             "steps",
             next(3.2),
-            &format!("{steps} pasos"),
+            &format!("{bars} comp. ↔"),
             plain,
         ) {
-            state.bars = 3 - bars;
+            state.bars = match bars {
+                1 => 2,
+                2 => 4,
+                4 => 8,
+                _ => 1,
+            };
             state.bar = state.bar / state.bars * state.bars;
         }
     }

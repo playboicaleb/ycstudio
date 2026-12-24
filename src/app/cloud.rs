@@ -2,6 +2,7 @@
 //! folders, Sonidos, Compartido and `+ Nuevo`. A song opened from it, or made new in it, saves back to the cloud by
 //! itself a few seconds after each change. Requests run off the audio and UI threads.
 mod api;
+mod pane;
 use super::capture::{Captured, Whose};
 use super::*;
 use crate::plugins::{self, PluginKind};
@@ -33,8 +34,18 @@ enum Tab {
     #[default]
     Projects,
     Sounds,
+    Beats,
     Plugins,
     Shared,
+    /// Where what somebody shares waits for a yes.
+    Requests,
+}
+
+impl Tab {
+    /// The library's own page shows it (`pane.rs`).
+    fn is_page(self) -> bool {
+        matches!(self, Self::Beats | Self::Requests)
+    }
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -49,6 +60,9 @@ enum Action {
     New,
     /// "Canción desde un beat": a new song with a picked audio file as a clip at bar 1.
     Beat,
+    /// A new song made of a beat of the Beats section, by this name: `Importar al Studio`.
+    #[cfg_attr(not(target_os = "macos"), expect(dead_code))]
+    FromBeats(String, Vec<u8>),
     /// Leaves the open song without saving it, for what waits ([`Cloud::leaving`]).
     Discard,
     /// Saves the open song as a new one of the cloud, then does what waits.
@@ -123,6 +137,14 @@ pub(super) struct Cloud {
     title: String,
     ready: Option<(SongInfo, String, Vec<u8>)>,
     status: String,
+    /// How many shared things wait for a yes, and the answer to that on its way.
+    asked: usize,
+    asking: Option<Receiver<usize>>,
+    /// Where the page of Beats or Solicitudes goes in this frame.
+    page_at: Option<egui::Rect>,
+    pane: pane::Pane,
+    /// `.ycbeat` files of the page for the open song.
+    pub(super) beats: Vec<Vec<u8>>,
     generation: u64,
     request_generation: u64,
     save_generation: u64,
@@ -285,6 +307,10 @@ impl Cloud {
 
     fn list(&mut self, ctx: &egui::Context, folder: String) {
         let Some(api) = self.api.clone() else { return };
+        self.asking = self.ask(ctx, |api| api.asked().unwrap_or_default());
+        if self.tab.is_page() {
+            return;
+        }
         if self.tab == Tab::Plugins {
             let installed: Vec<_> = (plugins::available().into_iter())
                 .filter(|p| p.kind == PluginKind::Instrument)
@@ -322,6 +348,9 @@ impl Cloud {
 
     fn poll(&mut self, ctx: &egui::Context) -> Polled {
         let mut polled = Polled::default();
+        if let Some(asked) = self.asking.as_ref().and_then(|a| a.try_recv().ok()) {
+            (self.asked, self.asking) = (asked, None);
+        }
         if let Some(result) = take(&self.pending) {
             self.pending = None;
             self.status.clear();
@@ -576,7 +605,7 @@ impl HoneydewApp {
                     });
             });
         match action {
-            Some(next @ (Action::Open | Action::New | Action::Beat)) => {
+            Some(next @ (Action::Open | Action::New | Action::Beat | Action::FromBeats(..))) => {
                 self.cloud.leaving = Some(next);
                 self.cloud_leave(ctx);
             }
@@ -632,7 +661,7 @@ impl HoneydewApp {
         let mut action = None;
         let busy = self.cloud.pending.is_some();
         ui.horizontal(|ui| {
-            ui.heading("YC Studio");
+            ui.heading(option_env!("YC_PREVIEW").unwrap_or("YC Studio"));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("Ir al editor ›").clicked() {
                     action = Some(Action::Editor);
@@ -652,6 +681,24 @@ impl HoneydewApp {
         ui.separator();
         if !self.cloud.status.is_empty() {
             ui.label(&self.cloud.status);
+        }
+        for job in &self.mappings {
+            let (stage, progress) = job.mapping.progress();
+            ui.label(format!("{} · {stage}", job.name));
+            ui.add(egui::ProgressBar::new(progress).show_percentage());
+        }
+        if option_env!("YC_PREVIEW").is_some() {
+            ui.heading("Pruebas locales");
+            ui.label("Rack · Ir al editor › cuadrícula › cambia entre 1, 2, 4 y 8 compases.");
+            ui.label("Efectos · Elige Auto-Tune Artist o Pro-Q 4. El mapeo arranca aquí mismo.");
+            for module in plugins::cloud::presets(plugins::maps::has) {
+                let score = plugins::maps::corrector(&module).map(|m| m.likeness)
+                    .or_else(|| plugins::maps::equalizer(&module).map(|m| m.likeness));
+                if let Some(score) = score {
+                    ui.label(format!("{} · Mapeado · {:.0}% de parecido", module.title(), 100. * score));
+                }
+            }
+            return self.plugins_ui(ui, ctx, busy).or(action);
         }
         let Some(api) = self.cloud.api.clone() else {
             if busy {
@@ -736,6 +783,10 @@ impl HoneydewApp {
         if self.cloud.tab == Tab::Plugins {
             return self.plugins_ui(ui, ctx, busy).or(action);
         }
+        if self.cloud.tab.is_page() {
+            self.cloud.page_ui(ui);
+            return action;
+        }
         if busy && self.cloud.library.is_none() {
             ui.spinner();
             return action;
@@ -775,12 +826,24 @@ impl HoneydewApp {
             for (tab, label) in [
                 (Tab::Projects, "Proyectos"),
                 (Tab::Sounds, "Sonidos"),
+                (Tab::Beats, "Beats"),
                 (Tab::Plugins, "Plugins"),
                 (Tab::Shared, "Compartido"),
             ] {
                 if ui.selectable_label(self.cloud.tab == tab, label).clicked() && !busy {
                     self.cloud.show_tab(ctx, tab);
                 }
+            }
+            let asked = match self.cloud.asked {
+                0 => "Solicitudes".to_owned(),
+                n => format!("Solicitudes ({n})"),
+            };
+            let on = self.cloud.tab == Tab::Requests;
+            if ui.selectable_label(on, asked).clicked() && !busy {
+                self.cloud.show_tab(ctx, Tab::Requests);
+            }
+            if self.cloud.tab.is_page() {
+                return;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_enabled_ui(!busy, |ui| {
@@ -922,7 +985,7 @@ impl HoneydewApp {
                 for p in list {
                     let effect = match p.kind {
                         PluginKind::Instrument => "",
-                        PluginKind::Effect => " · efecto",
+                        PluginKind::Effect => " · Mapear efecto",
                     };
                     let text = format!("{}    {} · {}{effect}", p.name, p.vendor, p.format);
                     let size = egui::vec2(ui.available_width(), 32.);
@@ -940,7 +1003,7 @@ impl HoneydewApp {
             return action;
         }
         ui.horizontal(|ui| {
-            if ui.button("Imitar plugin de PC").clicked() {
+            if ui.button("Mapear o grabar plugin").clicked() {
                 self.cloud.picking = Some(String::new());
             }
             if ui
@@ -1049,13 +1112,12 @@ impl HoneydewApp {
         }
     }
 
-    /// Puts effect `uid` on a track of its own with its window open, for the user to set it up and map it.
     fn imitate_effect(&mut self, ctx: &egui::Context, uid: &str) {
-        if let Some((_, name)) = self.plugin_track(ctx, uid, ChannelKind::AudioClip) {
-            self.files.flash(format!(
-                "Pon «{name}» como te gusta y en su tarjeta toca ≡ > Mapear perillas"
-            ));
+        match plugins::mapping_module(uid) {
+            Ok(module) => self.start_mapping(module, None),
+            Err(why) => self.files.message = Some(vec!["No se pudo abrir el efecto".into(), why]),
         }
+        ctx.request_repaint();
     }
 
     /// A new track of `kind` named after plugin `uid`, which is on it with its window open: the track's id and name.
@@ -1261,6 +1323,16 @@ impl HoneydewApp {
                 self.cloud.home = false;
             }
             Some(Action::Beat) => self.song_from_beat(ctx),
+            Some(Action::FromBeats(name, beat)) => {
+                if let Some(song) = self.files.replace(Replace::New) {
+                    self.song = song;
+                    self.song.title = name;
+                    self.song_replaced(ctx);
+                    self.cloud.unsaved_new = true;
+                    self.cloud.beats.push(beat);
+                }
+                self.cloud.home = false;
+            }
             _ => {}
         }
     }

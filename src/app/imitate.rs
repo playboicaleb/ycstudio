@@ -116,6 +116,10 @@ impl HoneydewApp {
         let Some(module) = channel.and_then(|c| c.rack.get(module)).cloned() else {
             return;
         };
+        self.start_mapping(module, Some((source, &song)));
+    }
+
+    pub(super) fn start_mapping(&mut self, module: ModuleInstance, context: Option<(i32, &Song)>) {
         let Some(plugin) = module.file.plugin.as_deref() else {
             return;
         };
@@ -128,7 +132,7 @@ impl HoneydewApp {
         // Every sound the song makes with it becomes a preset, named as its track.
         let mut presets: Vec<(String, ModuleInstance)> = Vec::new();
         let mut lesson = Lesson::default();
-        for channel in &song.channels {
+        for channel in context.into_iter().flat_map(|(_, song)| &song.channels) {
             let of = |m: &&ModuleInstance| {
                 m.type_id == module.type_id
                     && (m.file.plugin.as_ref()).is_some_and(|p| p.uid() == plugin.uid())
@@ -144,7 +148,9 @@ impl HoneydewApp {
                 lesson.keys.push(capture::keys(channel));
             }
         }
-        let copy = (!instrument).then(|| copy_name(source, &module));
+        let copy = context
+            .filter(|_| !instrument)
+            .map(|(source, _)| copy_name(source, &module));
         // The copy there is learns these presets, from the sound it was mapped at.
         let general = (cloud::of(&name).first())
             .filter(|(_, preset)| instrument && preset == GENERAL)

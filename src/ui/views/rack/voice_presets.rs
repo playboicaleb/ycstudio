@@ -31,9 +31,10 @@ pub(super) struct Preset {
 pub(super) const PRESETS: [Preset; 8] = [
     Preset {
         name: "Limpia",
-        about: "Clara y pareja, sin afinar",
+        about: "Clara y pareja, afinación suave",
         chain: || {
             vec![
+                autotune(65., 0., 0.2),
                 eq([
                     (Low, 90., -9.),
                     (Bell, 300., -2.),
@@ -52,6 +53,7 @@ pub(super) const PRESETS: [Preset; 8] = [
         about: "Al frente, seca y con punch",
         chain: || {
             vec![
+                autotune(20., 0., 0.2),
                 eq([
                     (Low, 100., -10.),
                     (Bell, 350., -3.),
@@ -151,6 +153,7 @@ pub(super) const PRESETS: [Preset; 8] = [
         about: "Finita y vieja, para intros",
         chain: || {
             vec![
+                autotune(10., 0., 0.2),
                 eq([
                     (Low, 500., -12.),
                     (Low, 350., -12.),
@@ -293,6 +296,18 @@ pub(super) fn clear(ch: &mut Channel) -> bool {
     ch.rack.modules.len() != before
 }
 
+pub(super) fn artist() -> Option<honeydew_audio::autotune_map::Map> {
+    crate::plugins::cloud::presets(|m| {
+        m.file
+            .plugin
+            .as_ref()
+            .is_some_and(|p| p.name.to_lowercase().contains("auto-tune artist"))
+    })
+    .iter()
+    .filter_map(|m| crate::plugins::maps::corrector(m))
+    .max_by(|a, b| a.likeness.total_cmp(&b.likeness))
+}
+
 /// Puts `preset` at the end of the rack, in place of the one there, tuned to the song's `key` (0 = C).
 pub(super) fn apply(ch: &mut Channel, preset: &Preset, key: usize, minor: bool) -> bool {
     clear(ch);
@@ -300,6 +315,11 @@ pub(super) fn apply(ch: &mut Channel, preset: &Preset, key: usize, minor: bool) 
         .into_iter()
         .map(|(id, params)| {
             let mut module = ModuleInstance::new(id, 0);
+            if id == tune::AUTOTUNE
+                && let Some(map) = artist()
+            {
+                module.params = map.base.to_vec();
+            }
             for (index, value) in params {
                 module.params[index] = value.clamp(0.0, 1.0);
             }

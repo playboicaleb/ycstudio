@@ -2148,6 +2148,8 @@ impl eframe::App for HoneydewApp {
         #[cfg(desktop)]
         self.cloud_ui(ctx);
         #[cfg(target_os = "macos")]
+        self.pane_ui(ctx, _frame);
+        #[cfg(target_os = "macos")]
         self.mac_update_ui(ctx);
         #[cfg(target_os = "ios")]
         self.selftest(ctx);

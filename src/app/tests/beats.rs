@@ -124,3 +124,19 @@ fn a_melody_plays_on_a_synth_or_on_its_sample() {
     let ch = rig.app.song.channels.last().unwrap();
     assert_eq!(ch.kind, ChannelKind::Synth(SynthKind::DwSampler));
 }
+
+#[test]
+fn full_beat_trials_replace_every_layer_and_undo_together() {
+    let mut rig = Rig::new();
+    let before = rig.app.song.channels.len();
+    let json = r#"{"mode":"try","name":"Kit","bars":2,"rows":[{"name":"Hat","builtin":"Closed Hat","hits":[[2,0,1],[2,0.5,1]]}],"layers":[{"mode":"try","name":"Lead","bars":2,"notes":[[0,4,60,0.8]]}]}"#;
+    for _ in 0..2 {
+        drop_beat(&mut rig, json, None);
+        assert_eq!(rig.app.song.channels.len(), before + 2);
+        assert_eq!(rig.app.song.channels[before].lanes[0].clips[0].events.len(), 2);
+        assert_eq!(rig.app.song.channels[before + 1].lanes[0].clips[0].events.len(), 1);
+    }
+    drop_beat(&mut rig, r#"{"mode":"keep"}"#, None);
+    rig.app.step(&rig.ctx.clone(), Step::Undo, 0);
+    assert_eq!(rig.app.song.channels.len(), before);
+}

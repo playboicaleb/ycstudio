@@ -73,6 +73,18 @@
   .tab { white-space: nowrap; flex: none; }
   @media (max-width: 430px) { .tabs { gap: 0; justify-content: space-between; } .tab { font-size: min(15px, 3.8vw); } }
   .who { display: flex; align-items: center; gap: 12px; }
+  /* In the Mac app: what is around the section is the app's, and over a song the sheets are all there is. */
+  .pane #app > header, .pane .tabs, .pane .toolbar, .pane #imports, .pane .fab, .pane-bar { display: none !important; }
+  .pane #app { padding-top: 0; }
+  .pane .bt-wide.bt-page { height: 100vh; }
+  .aside #app, .aside .bt-rack:not(.bt-keep) { display: none !important; }
+  .aside .pane-bar { display: flex !important; align-items: center; justify-content: space-between; position: fixed; inset: 0 0 auto; height: 52px; padding: 0 16px; font-size: 18px; z-index: 50; }
+  .pane-bar button { background: #2d323b; color: #fff; border: 0; width: 34px; height: 34px; border-radius: 50%; font-size: 15px; }
+  body.aside .bt-bg { background: none; align-items: flex-start; top: 52px; }
+  body.aside .bt-bg .bt-sheet { max-width: none; max-height: calc(100vh - 52px); border-radius: 0; box-shadow: none; }
+  body.aside .bt-keep { top: 52px; padding-top: 0; } body.aside .bt-keep .bt-round { display: none; }
+  body.aside .bt-try { height: calc(100vh - 52px); }
+  body.aside .bt-tryhead h2, body.aside .bt-tryhead button { display: none; } body.aside .bt-tryhead span { text-align: left; }
   .bell { position: relative; background: none; border: 0; padding: 7px; color: var(--dim); line-height: 0; }
   .bell.on { color: var(--text); }
   #asked { position: absolute; top: 0; right: -3px; background: var(--accent); color: #fff; font-size: 11px; font-weight: 700; line-height: 17px; min-width: 17px; text-align: center; border-radius: 999px; padding: 0 4px; }
@@ -165,6 +177,7 @@
 <input type="file" id="beat-file" class="hidden" />
 <input type="file" id="install-file" class="hidden" accept=".sf2,.zip,.sfz" />
 <input type="file" id="note-file" class="hidden" accept="audio/*,.wav,.flac,.mp3,.ogg,.m4a,.aif,.aiff" />
+<input type="file" id="sound-directory" class="hidden" multiple webkitdirectory />
 <input type="file" id="sound-files" class="hidden" multiple accept="audio/*,.wav,.flac,.mp3,.ogg,.m4a,.aif,.aiff,.zip" />
 
 <script>
@@ -304,6 +317,7 @@
 
   // ---- Requests: whatever someone shares shows up here, and nowhere else until it is accepted ----
   function showCount(n) {
+    globalThis.ycPane?.asked(n);
     $("asked").textContent = n;
     $("asked").classList.toggle("hidden", !n);
   }
@@ -672,7 +686,11 @@
           for (const p of presets) item(box, `${p.name}${p.percent == null ? "" : ` · ${p.percent}%`}${p.owner_id === state.user.id ? "" : ` · @${p.owner}`}`, () => { close(); pluginSheet(p); });
           item(box, "Cancelar", close);
         });
-      const names = presets.map((p) => p.name).join(", ");
+      const measured = presets.filter(p => p.percent != null);
+      const status = first.name === "General" && first.percent != null
+        ? "Mapeado · " + first.percent + "% de parecido"
+        : measured.length ? measured.length + " con medición" : "Sin medición";
+      const names = status + " · " + presets.map((p) => p.name).join(", ");
       return row(cover, source, `${presets.length} ${presets.length === 1 ? "preset" : "presets"} · ${names}`, open, menu, first.percent == null ? null : ring(first.percent));
     }
     function presetRow(p) {
@@ -1014,6 +1032,10 @@
     if (state.kind === "plugins") return imitateSheet();
     if (state.kind === "sounds") {
       return sheet("Nuevo", (box, close) => {
+        item(box, "📂  Importar carpeta de sonidos", () => {
+          close();
+          $("sound-directory").click();
+        });
         item(box, "⬆️  Subir sonidos (o un .zip con un kit)", () => {
           close();
           $("sound-files").click();
@@ -1106,26 +1128,41 @@
     });
   });
 
-  $("sound-files").addEventListener("change", async () => {
-    const files = [...$("sound-files").files];
-    $("sound-files").value = "";
+  for (const id of ["sound-files", "sound-directory"]) $(id).addEventListener("change", async () => {
+    const files = [...$(id).files];
+    $(id).value = "";
     const zip = files.find((f) => ycLib.ext(f.name) === "zip");
-    if (zip) return zipSheet(zip);
+    if (zip && id === "sound-files") return zipSheet(zip);
     const audio = files.filter((f) => ycLib.AUDIO.includes(ycLib.ext(f.name)));
-    if (!audio.length) return toast("Elige archivos de audio (WAV, MP3, M4A…) o un .zip");
+    if (!audio.length) return toast("Elige archivos de audio (WAV, MP3, M4A…)");
+    const folders = new Map([["", state.folder]]);
+    async function destination(path) {
+      if (!folders.has(path)) {
+        const parts = path.split("/");
+        const name = parts.pop();
+        const parent = await destination(parts.join("/"));
+        const { folder } = await api("sound-folders", { json: { name, parent } });
+        folders.set(path, folder.id);
+      }
+      return folders.get(path);
+    }
+    let saved = 0;
     try {
-      const hashed = await Promise.all(
-        audio.map(async (f) => {
-          const bytes = new Uint8Array(await f.arrayBuffer());
-          return { name: f.name, bytes, hash: await ycLib.sha256(bytes) };
-        }),
-      );
-      await ycLib.uploadBlobs(hashed, (d, t) => toast(`Subiendo ${Math.floor((100 * d) / t)}%`, 900));
-      for (const f of hashed) await api("sounds", { json: { name: f.name, folder: state.folder, hash: f.hash } });
-      toast(`${hashed.length} ${hashed.length === 1 ? "sonido guardado" : "sonidos guardados"} ✓`);
-      load();
+      for (const file of audio) {
+        const path = (file.webkitRelativePath || file.name).split("/").slice(0, -1).join("/");
+        const folder = await destination(path);
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const hash = await ycLib.sha256(bytes);
+        await ycLib.uploadBlobs([{ name: file.name, bytes, hash }], (d, t) =>
+          toast(`${saved + 1}/${audio.length} · ${file.name} · ${Math.floor(100*d/t)}%`, 900));
+        await api("sounds", { json: { name: file.name, folder, hash } });
+        saved++;
+      }
+      toast(`Guardados ${saved} sonidos ✓`);
     } catch (err) {
-      toast(err.message);
+      toast(`${saved}/${audio.length} guardados · ${err.message}`);
+    } finally {
+      load();
     }
   });
 
@@ -1745,7 +1782,10 @@
   );
   $("bell").addEventListener("click", () => openTab("requests"));
   function openTab(tab) {
-    if (state.kind === "beats" && !ycBeats.leave()) return toast("Guarda el beat primero");
+    if (state.kind === "beats" && !ycBeats.leave()) {
+      globalThis.ycPane?.tab(state.tab);
+      return toast("Guarda el beat primero");
+    }
     state.tab = tab;
     state.folder = null;
     state.kind = kindOf(tab);
@@ -1753,6 +1793,7 @@
     load();
   }
   function markTab() {
+    globalThis.ycPane?.tab(state.tab);
     document.querySelectorAll(".tab").forEach((x) => x.classList.toggle("on", x.dataset.tab === state.tab));
     $("bell").classList.toggle("on", state.tab === "requests");
   }
@@ -1837,6 +1878,62 @@
     if (driveAnswer === "ok") googleSheet();
     else if (driveAnswer === "scope") toast("Faltó marcar el permiso de Drive. Inténtalo otra vez y marca la casilla.", 7000);
     else if (driveAnswer) toast("No se conectó tu Drive. Inténtalo otra vez.", 6000);
+  }
+
+  // ---- Inside the Mac app ----
+  // The app shows Beats and Solicitudes with this page (src/app/cloud/pane.rs): its own bar has the tabs, and over a song the
+  // page is a column with what the channel rack's `Beats` button opens. `ipc` is the app's: strings of JSON.
+  if (typeof globalThis.ipc?.postMessage === "function") {
+    const say = (message) => ipc.postMessage(JSON.stringify(message));
+    const encode = async (file) => {
+      const url = await new Promise((ok, no) => {
+        const reader = new FileReader();
+        reader.onload = () => ok(reader.result);
+        reader.onerror = () => no(reader.error);
+        reader.readAsDataURL(file);
+      });
+      return url.slice(url.indexOf(",") + 1);
+    };
+    const decode = (text) => Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
+    let sent = Promise.resolve(); // one after another, as they were made
+    const beat = (file) => (sent = sent.then(async () => say({ beat: await encode(file) })).catch((err) => toast(err.message)));
+    let watch = 0;
+    const bar = document.createElement("div");
+    bar.className = "pane-bar";
+    bar.innerHTML = "<b>Beats</b><button aria-label='Cerrar'>✕</button>";
+    bar.lastChild.addEventListener("click", () => ycPane.close());
+    document.body.classList.add("pane");
+    document.body.append(bar);
+    globalThis.ycPane = {
+      tab: (tab) => say({ tab }),
+      asked: (n) => say({ asked: n }),
+      newSong: async (name, file) => say({ song: name, beat: await encode(file) }),
+      show: (tab) => (state.tab === tab ? tab === "requests" && load() : openTab(tab)),
+      quiet: () => ycBeats.stop(),
+      // What `src/app/beats.rs` (`export`) says the song plays; `files`: its samples, [path, base64].
+      studio(song, files) {
+        clearInterval(watch);
+        ycBeats.stop();
+        for (const old of document.querySelectorAll(".bt-toast")) old.remove();
+        document.body.classList.add("aside");
+        ycBeats.studio({ state: song, files: files.map(([path, data]) => ({ path, bytes: decode(data) })), drop: beat });
+        // Every sheet is closed, and none is on its way.
+        let idle = 0;
+        watch = setInterval(async () => {
+          idle = ycBeats.busy() ? 0 : idle + 1;
+          if (idle < 3) return;
+          clearInterval(watch);
+          const said = document.querySelector(".bt-toast:last-of-type")?.textContent ?? "";
+          await sent;
+          document.body.classList.remove("aside");
+          say({ closed: said });
+        }, 100);
+      },
+      close() {
+        document.querySelector(".bt-keep .bt-round")?.click();
+        for (const bg of [...document.querySelectorAll(".bt-bg")].reverse()) bg.click();
+      },
+    };
   }
 
   api("me")
