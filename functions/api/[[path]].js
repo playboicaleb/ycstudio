@@ -1557,7 +1557,7 @@ const beatId = (id) => (BEAT_ID.test(id) ? id : fail(400, "Beat no válido"));
 
 // A beat as it is kept: what is known of it, and no more.
 // `stored`, the beat it replaces, gives back the sounds its editor was not shown (`kept`).
-function cleanBeat(b, stored = null) {
+function cleanBeat(b, stored = null, nested = false) {
   if (!b || typeof b !== "object") fail(400, "Beat no válido");
   const text = (v, max) => String(v ?? "").replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, "").trim().slice(0, max);
   const num = (v, low, high, or) => (Number.isFinite(v) ? Math.min(high, Math.max(low, v)) : or);
@@ -1592,6 +1592,10 @@ function cleanBeat(b, stored = null) {
       steps: Array.from({ length: bars * 16 }, (_, i) => num(r?.steps?.[i], 0, 12, 0) | 0),
     }));
   }
+  if (Array.isArray(b.layers) && b.layers.length) {
+    if (nested || b.layers.length > 63) fail(400, "Demasiados canales");
+    out.layers = b.layers.map((part,i) => JSON.parse(cleanBeat(part,stored?.layers?.[i],true)));
+  }
   const json = JSON.stringify(out);
   if (json.length > MAX_BEAT) fail(413, "El beat es demasiado grande");
   return json;
@@ -1601,7 +1605,7 @@ function cleanBeat(b, stored = null) {
 function guestBeat(json, can) {
   const beat = JSON.parse(json);
   if (beat.open || can & CAN.sounds) return beat;
-  for (const s of [beat, ...(beat.rows ?? [])]) {
+  for (const part of [beat,...(beat.layers ?? [])]) for (const s of [part, ...(part.rows ?? [])]) {
     if (!s.sound) continue;
     s.sound = null;
     s.kept = true; // the owner hears another one here

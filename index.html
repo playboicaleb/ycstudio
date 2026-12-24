@@ -73,6 +73,18 @@
   .tab { white-space: nowrap; flex: none; }
   @media (max-width: 430px) { .tabs { gap: 0; justify-content: space-between; } .tab { font-size: min(15px, 3.8vw); } }
   .who { display: flex; align-items: center; gap: 12px; }
+  /* In the Mac app: what is around the section is the app's, and over a song the sheets are all there is. */
+  .pane #app > header, .pane .tabs, .pane .toolbar, .pane #imports, .pane .fab, .pane-bar { display: none !important; }
+  .pane #app { padding-top: 0; }
+  .pane .bt-wide.bt-page { height: 100vh; }
+  .aside #app, .aside .bt-rack:not(.bt-keep) { display: none !important; }
+  .aside .pane-bar { display: flex !important; align-items: center; justify-content: space-between; position: fixed; inset: 0 0 auto; height: 52px; padding: 0 16px; font-size: 18px; z-index: 50; }
+  .pane-bar button { background: #2d323b; color: #fff; border: 0; width: 34px; height: 34px; border-radius: 50%; font-size: 15px; }
+  body.aside .bt-bg { background: none; align-items: flex-start; top: 52px; }
+  body.aside .bt-bg .bt-sheet { max-width: none; max-height: calc(100vh - 52px); border-radius: 0; box-shadow: none; }
+  body.aside .bt-keep { top: 52px; padding-top: 0; } body.aside .bt-keep .bt-round { display: none; }
+  body.aside .bt-try { height: calc(100vh - 52px); }
+  body.aside .bt-tryhead h2, body.aside .bt-tryhead button { display: none; } body.aside .bt-tryhead span { text-align: left; }
   .bell { position: relative; background: none; border: 0; padding: 7px; color: var(--dim); line-height: 0; }
   .bell.on { color: var(--text); }
   #asked { position: absolute; top: 0; right: -3px; background: var(--accent); color: #fff; font-size: 11px; font-weight: 700; line-height: 17px; min-width: 17px; text-align: center; border-radius: 999px; padding: 0 4px; }
@@ -584,15 +596,21 @@ globalThis.ycBeats = (() => {
     return DRUMS.includes(last) ? last : guess(`${last} ${row.name}`);
   };
 
+  let asking = 0; // answers waited for, and buttons at work
   async function api(path, method = "GET", json) {
-    const res = await fetch(`api/${path}`, {
-      method,
-      credentials: "same-origin",
-      ...(json === undefined ? {} : { headers: { "content-type": "application/json" }, body: JSON.stringify(json) }),
-    });
-    const data = await res.json().catch(() => null);
-    if (!res.ok) throw new Error(data?.error || `Error ${res.status}`);
-    return data;
+    asking++;
+    try {
+      const res = await fetch(`api/${path}`, {
+        method,
+        credentials: "same-origin",
+        ...(json === undefined ? {} : { headers: { "content-type": "application/json" }, body: JSON.stringify(json) }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(data?.error || `Error ${res.status}`);
+      return data;
+    } finally {
+      asking--;
+    }
   }
 
   // Everything this file shows is inside `.bt`, over the editor too, whose keyboard must not hear what is typed here.
@@ -630,11 +648,13 @@ globalThis.ycBeats = (() => {
     b.addEventListener("click", async () => {
       if (b.disabled) return;
       b.disabled = true;
+      asking++;
       try {
         await action();
       } catch (err) {
         failed(err);
       }
+      asking--;
       b.disabled = false;
     });
     box.append(b);
@@ -794,7 +814,8 @@ globalThis.ycBeats = (() => {
     player.beat = beat;
     player.on = on;
     try {
-      const [, ready] = await Promise.all([wake(), gather(beat)]);
+      const [, ready, ...extra] = await Promise.all([wake(), gather(beat), ...(beat.layers ?? []).map(gather)]);
+      for (const sounds of extra) for (const [key, value] of sounds) ready.set(key, value);
       if (seq !== player.seq) return;
       player.ready = ready;
     } catch (err) {
@@ -809,22 +830,29 @@ globalThis.ycBeats = (() => {
     const fill = () => {
       const b = player.beat;
       const len = 60 / b.bpm / 4;
+      if (at < ctx.currentTime - len) {
+        const skipped = Math.ceil((ctx.currentTime - at) / len);
+        at += skipped * len;
+        step += skipped;
+      }
       while (at < ctx.currentTime + 0.16) {
         const s = step % (b.bars * 16);
-        const late = s % 2 ? b.swing * 0.5 * len : 0;
-        if (melody(b)) {
-          for (const [from, long, key, vel] of b.notes) {
+        for (const part of [b, ...(b.layers ?? [])]) {
+        const late = s % 2 ? part.swing * 0.5 * len : 0;
+        if (melody(part)) {
+          for (const [from, long, key, vel] of part.notes) {
             if (Math.floor(from) !== s) continue;
             const t = at + (from - s) * len;
-            const buf = b.sound && ready.get(soundKey(b.sound, "Kick"));
-            if (buf) voice(buf, t, vel * 0.8, 2 ** ((key - b.root) / 12), t + long * len);
+            const buf = part.sound && ready.get(soundKey(part.sound, "Kick"));
+            if (buf) voice(buf, t, vel * 0.8, 2 ** ((key - part.root) / 12), t + long * len);
             else tone(key, t, long * len, vel);
           }
         } else {
-          for (const r of b.rows) {
+          for (const r of part.rows) {
             const v = r.steps[s];
             for (let k = 0; k < rolls(v); k++) hit(r, at + late + (k / rolls(v)) * len, VOLUME[strength(v)]);
           }
+        }
         }
         player.queue.push([at, s]);
         at += len;
@@ -869,10 +897,16 @@ globalThis.ycBeats = (() => {
       failed(err);
     }
   }
+  let audition = 0;
+  let lastVoice;
   async function taste(sound, builtin, rate = 1) {
+    const id = ++audition;
+    const seq = player.seq;
     try {
       const [, buf] = await Promise.all([wake(), buffer(sound, builtin)]);
-      voice(buf, ctx.currentTime + 0.01, 0.8, rate);
+      if (id !== audition || seq !== player.seq) return;
+      if (lastVoice && player.live.has(lastVoice)) lastVoice.src.stop();
+      lastVoice = voice(buf, ctx.currentTime + 0.01, 0.8, rate);
     } catch (err) {
       failed(err);
     }
@@ -1109,6 +1143,7 @@ globalThis.ycBeats = (() => {
     box.append(grid);
   }
 
+  const starKey = id => "yc.star." + S.place.owner + "." + S.place.page.id + "." + id;
   function cards(box) {
     const { place, genre } = S;
     const groups = groupsOf(place, genre);
@@ -1121,7 +1156,22 @@ globalThis.ycBeats = (() => {
     if (head.children.length) box.append(head);
     const bpms = [...new Set(groups.flat().map((r) => tens(shown(r).bpm)))].sort((a, b) => a - b);
     if (bpms.length > 1) box.append(pills([[0, "Todos"], ...bpms.map((b) => [b, String(b)])], S.bpm, (b) => { S.bpm = b; render(); }));
-    const seen = groups.filter((g) => !S.bpm || g.some((r) => tens(shown(r).bpm) === S.bpm));
+    const search = el("input","bt-field");
+    search.placeholder = "Buscar por nombre, género o BPM";
+    search.value = S.query || "";
+    search.oninput = () => {
+      S.query = search.value;
+      render();
+      const field = document.querySelector(".bt-search");
+      field?.focus();
+      field?.setSelectionRange(S.query.length,S.query.length);
+    };
+    search.classList.add("bt-search");
+    box.append(search,el("button","bt-pink",S.stars ? "Ver todos" : "★ Favoritos",()=>{ S.stars = !S.stars; render(); }));
+    const seen = groups.map(g=>g.filter(r=>{
+      const b = shown(r);
+      return (!S.stars || localStorage.getItem(starKey(r.id))) && [b.name,b.genre,b.bpm,b.label].join(" ").toLowerCase().includes((S.query||"").toLowerCase().trim());
+    })).filter(g=>g.length).filter((g) => !S.bpm || g.some((r) => tens(shown(r).bpm) === S.bpm));
     if (!seen.length) box.append(el("p", "bt-dim bt-pad", may(place, "add") ? "Aquí no hay nada todavía. Toca + y salen todos tus drums." : "Aquí no hay nada todavía."));
     let last = null;
     let grid = null;
@@ -1159,7 +1209,15 @@ globalThis.ycBeats = (() => {
     const top = el("div", "bt-top");
     const text = el("div");
     text.append(el("b", "", b.name), el("small", "", large ? `${b.bpm} BPM · ${kitName(b)}` : group.length > 1 ? `${group.length} beats` : kitName(b)));
-    top.append(text, playButton(() => b));
+    const key = starKey(group[0].id);
+    const star = el("button","bt-round",localStorage.getItem(key) ? "★" : "☆");
+    star.onclick = event => {
+      event.stopPropagation();
+      if (localStorage.getItem(key)) localStorage.removeItem(key);
+      else localStorage.setItem(key, JSON.stringify({name:b.name, genre:b.genre, bpm:b.bpm}));
+      render();
+    };
+    top.append(text, star, playButton(() => b));
     const tags = el("div", "bt-tags");
     tags.append(el("i", b.type, TYPES[b.type]));
     if (group.some((r) => r.draft)) tags.append(el("i", "draft", "Borrador"));
@@ -1402,7 +1460,7 @@ globalThis.ycBeats = (() => {
   function closeRack() {
     stop();
     S.rack = null;
-    document.querySelector(".bt-rack.bt-over")?.remove();
+    document.querySelector(".bt-rack.bt-over:not(.bt-keep)")?.remove();
     document.body.classList.remove("bt-lock");
   }
   // Before leaving a changed beat.
@@ -1427,19 +1485,28 @@ globalThis.ycBeats = (() => {
     const { beat, edit, place, group } = rack;
     let box = host.querySelector(".bt-right");
     if (!wide.matches) {
-      box = document.querySelector(".bt-rack.bt-over") ?? shell("bt-rack bt-over");
+      box = document.querySelector(".bt-rack.bt-over:not(.bt-keep)") ?? shell("bt-rack bt-over");
       if (!box.isConnected) document.body.append(box);
       document.body.classList.add("bt-lock");
-    } else document.querySelector(".bt-rack.bt-over")?.remove();
+    } else document.querySelector(".bt-rack.bt-over:not(.bt-keep)")?.remove();
     const top = box.querySelector(".bt-body")?.scrollTop ?? 0;
     const head = el("div", "bt-head");
     if (!wide.matches) head.append(el("button", "bt-round", "✕", () => guard(() => { closeRack(); render(); })));
     head.append(el("h2", "", beat.name));
     if (may(place, "change") || rack.row.fresh) head.append(editorButton());
+    if (place.copies || (may(place,"remove") && !rack.row.fresh)) {
+      head.append(el("button", "bt-dots", place.copies ? "Borrar" : "Quitar", () => {
+        if (!confirm(place.copies ? "¿Borrar esta copia?" : "¿Quitar este beat? Puedes recuperarlo desde +.")) return;
+        const task = place.copies ? api("beats/copies/"+rack.row.id, "DELETE") :
+          api("beats/"+rack.row.id+"/remove", "POST", {...ownerOf(place),page:place.page.id});
+        task.then(() => { closeRack(); return reload(); }).catch(failed);
+      }));
+    }
     head.append(el("button", "bt-dots", "⋯", rackMenu));
     const body = el("div", "bt-body");
     if (edit) body.append(el("div", "bt-warn", "Estás cambiando el beat que ven todos"));
     if (group.length > 1 || (edit && !rack.row.fresh)) body.append(versions());
+    if (beat.layers?.length) body.append(el("p","bt-dim","Beat completo · " + [beat,...beat.layers].map(p=>p.name).join(" · ")));
     body.append(transport());
     if (melody(beat)) body.append(roll());
     else body.append(grid());
@@ -1522,7 +1589,7 @@ globalThis.ycBeats = (() => {
     return [from, from + count * 16];
   }
   function playhead(step) {
-    const box = document.querySelector(".bt-right, .bt-rack.bt-over");
+    const box = document.querySelector(".bt-right, .bt-rack.bt-over:not(.bt-keep)");
     if (step < 0) document.querySelector(".bt-play.big")?.classList.remove("on");
     if (!S.rack || !box) return;
     // Playing on, the phone follows the bar.
@@ -1744,17 +1811,26 @@ globalThis.ycBeats = (() => {
       find.placeholder = "Buscar en tus sonidos";
       const list = el("div", "bt-list");
       let folder = null;
-      const line = (label, sub, hear, use) => {
+      let starred = false;
+      const favorite = hash => "yc.sound." + user + "." + hash;
+      const line = (label, sub, hear, use, hash) => {
         const row = el("div", "bt-pick");
         const text = el("button", "bt-text", null, hear);
         text.append(el("b", "", label), el("small", "", sub));
+        if (hash) row.append(el("button", "bt-round", localStorage.getItem(favorite(hash)) ? "★" : "☆", () => {
+          const key = favorite(hash);
+          if (localStorage.getItem(key)) localStorage.removeItem(key);
+          else localStorage.setItem(key, JSON.stringify({label, folder: sub}));
+          draw();
+        }));
         row.append(text, el("button", "bt-pink", "Usar", () => { close(); use(); }));
         list.append(row);
       };
       const draw = () => {
         const q = find.value.trim().toLowerCase();
         list.replaceChildren();
-        if (!q && folder === null) {
+        item(list, starred ? "‹ Todos los sonidos" : "★ Favoritos", () => { starred = !starred; folder = null; draw(); });
+        if (!q && folder === null && !starred) {
           item(list, "⬆️  Subir un sonido", () => pickFile(async (file) => {
             const sound = await uploadSound(file);
             // Among the user's sounds too, for the next beat.
@@ -1764,26 +1840,39 @@ globalThis.ycBeats = (() => {
           }));
           item(list, "🥁  Sonidos de YC Studio", () => { folder = ""; draw(); });
         }
-        if (folder !== null) item(list, "‹  Volver", () => { folder = null; draw(); });
+        if (folder !== null) item(list, "‹  " + (folder || "YC Studio"), () => {
+          folder = folder.split("/").slice(0, -1).join("/") || null;
+          find.value = "";
+          draw();
+        });
         if (folder === "") {
           for (const d of DRUMS) line(NAMES[d] ?? d, "YC Studio", () => taste(null, d), () => onpick(null, d));
           return;
         }
         if (!library) return list.append(el("p", "bt-dim", "Cargando tus sonidos…"));
         const dir = (p) => p.split("/").slice(0, -1).join("/") || "Mis sonidos";
-        if (!q && folder === null) {
-          const dirs = new Map();
-          for (const s of library) dirs.set(dir(s.path), (dirs.get(dir(s.path)) ?? 0) + 1);
-          for (const [d, n] of [...dirs].sort((a, b) => a[0].localeCompare(b[0], "es"))) item(list, `📁  ${d} (${n})`, () => { folder = d; draw(); });
-          if (!dirs.size) list.append(el("p", "bt-dim", "Todavía no tienes sonidos en tu cuenta."));
-          return;
-        }
+        const prefix = folder ? folder + "/" : "";
+        const dirs = new Map();
         const words = q.split(/\s+/);
-        const hits = library.filter((s) => (folder === null || dir(s.path) === folder) && words.every((w) => s.path.toLowerCase().includes(w)));
+        const hits = library.filter((s) => {
+          if (starred) return localStorage.getItem(favorite(s.hash)) && words.every(w=>s.path.toLowerCase().includes(w));
+          const path = dir(s.path);
+          if (path !== folder && !path.startsWith(prefix)) return false;
+          if (q) return words.every((w) => s.path.toLowerCase().includes(w));
+          if (path === folder) return true;
+          const child = path.slice(prefix.length).split("/")[0];
+          dirs.set(child, (dirs.get(child) ?? 0) + 1);
+          return false;
+        });
+        if (dirs.size) list.append(el("p", "bt-label", "Carpetas"));
+        for (const [d, n] of [...dirs].sort((a,b) => a[0].localeCompare(b[0], "es"))) {
+          item(list, `📁  ${d} (${n})`, () => { folder = prefix + d; draw(); });
+        }
+        if (!hits.length && dirs.size) return;
         for (const s of hits.slice(0, 150)) {
           const name = s.path.split("/").pop();
           const sound = { hash: s.hash, name };
-          line(ycLib.stem(name), dir(s.path), () => taste(sound, "Kick"), () => onpick(sound, null));
+          line(ycLib.stem(name), dir(s.path), () => taste(sound, "Kick"), () => onpick(sound, null), s.hash);
         }
         if (!hits.length) list.append(el("p", "bt-dim", "Nada con ese nombre."));
         if (hits.length > 150) list.append(el("p", "bt-dim", "Hay más: escribe parte del nombre."));
@@ -2131,6 +2220,7 @@ globalThis.ycBeats = (() => {
       await files.get(path);
       return path;
     };
+    async function channel(beat) {
     const json = { ...options, name: beat.name, bars: beat.bars, swing: beat.swing };
     if (melody(beat)) Object.assign(json, { notes: beat.notes, file: await keep(beat.sound), root: beat.root });
     else
@@ -2144,6 +2234,13 @@ globalThis.ycBeats = (() => {
           hits: r.steps.flatMap((v, s) => Array.from({ length: rolls(v) }, (_, k) => [s, k / rolls(v), VOLUME[strength(v)]])),
         })),
       );
+    return json;
+    }
+    const json = await channel(beat);
+    if (beat.layers?.length) {
+      json.layers = [];
+      for (const layer of beat.layers) json.layers.push({...await channel(layer), replace:false});
+    }
     const entries = [{ path: "beat.json", bytes: new TextEncoder().encode(JSON.stringify(json)) }];
     for (const [path, bytes] of files) entries.push({ path, bytes: await bytes });
     return new File([ycLib.writeZip(entries)], "beat.ycbeat", { type: "application/octet-stream" });
@@ -2152,6 +2249,12 @@ globalThis.ycBeats = (() => {
   async function toStudio() {
     const { rack } = S;
     const { beat, row } = rack;
+    // The Mac app makes the song itself.
+    if (globalThis.ycPane) {
+      stop();
+      await ycPane.newSong(beat.name, await pack(beat, { mode: "new", tempo: beat.bpm, at: 0, len: 8 }));
+      return void api("beats/used", "POST", { beat, source: row.id }).catch(() => {});
+    }
     const { song } = await api("songs", "POST", { name: beat.name, folder: null });
     sessionStorage.setItem(HANDOVER, JSON.stringify({ song: song.id, beat }));
     api("beats/used", "POST", { beat, source: row.id }).catch(() => {});
@@ -2323,11 +2426,13 @@ globalThis.ycBeats = (() => {
       return failed(err);
     }
     const found = song.channels.map((ch) => fromSong(ch, song.bpm));
-    let pick = Math.max(0, found.findIndex((b) => !melody(b)));
+    const first = Math.max(0, found.findIndex((b) => !melody(b)));
+    let pick = first;
+    let whole = found.length > 1;
     let page = null;
     let genre = null;
     const NEW = "Melodías";
-    const bg = shell("bt-rack bt-over");
+    const bg = shell("bt-rack bt-over bt-keep");
     document.body.append(bg);
     const name = el("input", "bt-field");
     name.placeholder = "Nombre";
@@ -2345,11 +2450,12 @@ globalThis.ycBeats = (() => {
       head.append(el("button", "bt-round", "✕", () => bg.remove()), el("h2", "", "Guardar en una página"));
       const body = el("div", "bt-body");
       body.append(el("p", "bt-label", "¿Qué guardas?"));
+      if (found.length > 1) body.append(el("button", "bt-pick bt-what" + (whole ? " on" : ""), "Beat completo · " + found.length + " canales", () => { whole = true; pick = first; draw(); }));
       found.forEach((b, i) => {
-        const row = el("button", `bt-pick bt-what ${i === pick ? "on" : ""}`, null, () => { pick = i; genre = null; draw(); });
+        const row = el("button", `bt-pick bt-what ${!whole && i === pick ? "on" : ""}`, null, () => { whole = false; pick = i; genre = null; draw(); });
         const text = el("div");
         text.append(el("b", "", song.channels[i].name), el("small", "", melody(b) ? plural(b.notes.length, "nota", "notas") : plural(b.rows.length, "sonido", "sonidos")));
-        row.append(el("i", "bt-check", i === pick ? "✓" : ""), text, mini(b));
+        row.append(el("i", "bt-check", !whole && i === pick ? "✓" : ""), text, mini(b));
         body.append(row);
       });
       body.append(el("p", "bt-label", "¿En qué página?"));
@@ -2362,13 +2468,15 @@ globalThis.ycBeats = (() => {
       const which = pills([...new Set([...gs, ...(genre ? [genre] : [])])].map((g) => [g, g]), genre, (g) => { genre = g; draw(); }, "wrap");
       which.append(el("button", "line", "+ Otro", () => ask("Género", "", (g) => { genre = g.slice(0, 40); draw(); })));
       body.append(el("p", "bt-label", "Género"), which, el("p", "bt-label", "Nombre"), name);
+      if (whole) body.append(el("p","bt-dim","Se guardan los canales de estos dos compases. Las melodías conservan sus notas sin el plugin original."));
       const lost = beat.rows?.filter((r) => !r.file && !song.channels[pick].rows.some((x) => plainName(x.name) === r.name && x.builtin)).length;
       body.append(el("p", "bt-dim", `Se guarda ${kind === "notes" ? "con sus notas, sin el plugin," : "con sus mismos sonidos"} a ${beat.bpm} BPM: los compases ${song.bar + 1} y ${song.bar + 2}. Solo lo ves tú hasta que lo publiques.${lost ? ` ${plural(lost, "sonido viene", "sonidos vienen")} de un paquete y se ${lost === 1 ? "cambia" : "cambian"} por uno parecido.` : ""}`));
       const foot = el("div", "bt-foot");
       primary(foot, "Guardar", async () => {
         if (!name.value.trim()) return name.focus();
         const out = { ...clone(beat), name: name.value.trim(), genre };
-        for (const r of out.rows ?? []) {
+        if (whole) out.layers = clone(found.filter((_, i) => i !== pick));
+        for (const part of [out, ...(out.layers ?? [])]) for (const r of part.rows ?? []) {
           const file = r.file && files.find((f) => f.path === r.file);
           if (file) r.sound = await keepSound(plainName(r.file.split("/").pop()), file.bytes);
           delete r.file;
@@ -2535,7 +2643,8 @@ globalThis.ycBeats = (() => {
   @media (min-width: 1000px) { .bt-bg:not(.bt-clear) { align-items: center; } .bt-bg:not(.bt-clear) .bt-sheet { border-radius: 20px; } body.bt-tab { padding-bottom: 0; } }
   `;
 
-  return { mount, render, leave, handed, studio, pack, toSteps, fromSong, BASE };
+  const busy = () => asking > 0 || Boolean(document.querySelector(".bt-bg, .bt-keep"));
+  return { mount, render, leave, handed, studio, stop, busy, pack, toSteps, fromSong, BASE };
 })();
 </script>
 <section id="login" class="login hidden">
@@ -2588,6 +2697,7 @@ globalThis.ycBeats = (() => {
 <input type="file" id="beat-file" class="hidden" />
 <input type="file" id="install-file" class="hidden" accept=".sf2,.zip,.sfz" />
 <input type="file" id="note-file" class="hidden" accept="audio/*,.wav,.flac,.mp3,.ogg,.m4a,.aif,.aiff" />
+<input type="file" id="sound-directory" class="hidden" multiple webkitdirectory />
 <input type="file" id="sound-files" class="hidden" multiple accept="audio/*,.wav,.flac,.mp3,.ogg,.m4a,.aif,.aiff,.zip" />
 
 <script>
@@ -2727,6 +2837,7 @@ globalThis.ycBeats = (() => {
 
   // ---- Requests: whatever someone shares shows up here, and nowhere else until it is accepted ----
   function showCount(n) {
+    globalThis.ycPane?.asked(n);
     $("asked").textContent = n;
     $("asked").classList.toggle("hidden", !n);
   }
@@ -3095,7 +3206,11 @@ globalThis.ycBeats = (() => {
           for (const p of presets) item(box, `${p.name}${p.percent == null ? "" : ` · ${p.percent}%`}${p.owner_id === state.user.id ? "" : ` · @${p.owner}`}`, () => { close(); pluginSheet(p); });
           item(box, "Cancelar", close);
         });
-      const names = presets.map((p) => p.name).join(", ");
+      const measured = presets.filter(p => p.percent != null);
+      const status = first.name === "General" && first.percent != null
+        ? "Mapeado · " + first.percent + "% de parecido"
+        : measured.length ? measured.length + " con medición" : "Sin medición";
+      const names = status + " · " + presets.map((p) => p.name).join(", ");
       return row(cover, source, `${presets.length} ${presets.length === 1 ? "preset" : "presets"} · ${names}`, open, menu, first.percent == null ? null : ring(first.percent));
     }
     function presetRow(p) {
@@ -3437,6 +3552,10 @@ globalThis.ycBeats = (() => {
     if (state.kind === "plugins") return imitateSheet();
     if (state.kind === "sounds") {
       return sheet("Nuevo", (box, close) => {
+        item(box, "📂  Importar carpeta de sonidos", () => {
+          close();
+          $("sound-directory").click();
+        });
         item(box, "⬆️  Subir sonidos (o un .zip con un kit)", () => {
           close();
           $("sound-files").click();
@@ -3529,26 +3648,41 @@ globalThis.ycBeats = (() => {
     });
   });
 
-  $("sound-files").addEventListener("change", async () => {
-    const files = [...$("sound-files").files];
-    $("sound-files").value = "";
+  for (const id of ["sound-files", "sound-directory"]) $(id).addEventListener("change", async () => {
+    const files = [...$(id).files];
+    $(id).value = "";
     const zip = files.find((f) => ycLib.ext(f.name) === "zip");
-    if (zip) return zipSheet(zip);
+    if (zip && id === "sound-files") return zipSheet(zip);
     const audio = files.filter((f) => ycLib.AUDIO.includes(ycLib.ext(f.name)));
-    if (!audio.length) return toast("Elige archivos de audio (WAV, MP3, M4A…) o un .zip");
+    if (!audio.length) return toast("Elige archivos de audio (WAV, MP3, M4A…)");
+    const folders = new Map([["", state.folder]]);
+    async function destination(path) {
+      if (!folders.has(path)) {
+        const parts = path.split("/");
+        const name = parts.pop();
+        const parent = await destination(parts.join("/"));
+        const { folder } = await api("sound-folders", { json: { name, parent } });
+        folders.set(path, folder.id);
+      }
+      return folders.get(path);
+    }
+    let saved = 0;
     try {
-      const hashed = await Promise.all(
-        audio.map(async (f) => {
-          const bytes = new Uint8Array(await f.arrayBuffer());
-          return { name: f.name, bytes, hash: await ycLib.sha256(bytes) };
-        }),
-      );
-      await ycLib.uploadBlobs(hashed, (d, t) => toast(`Subiendo ${Math.floor((100 * d) / t)}%`, 900));
-      for (const f of hashed) await api("sounds", { json: { name: f.name, folder: state.folder, hash: f.hash } });
-      toast(`${hashed.length} ${hashed.length === 1 ? "sonido guardado" : "sonidos guardados"} ✓`);
-      load();
+      for (const file of audio) {
+        const path = (file.webkitRelativePath || file.name).split("/").slice(0, -1).join("/");
+        const folder = await destination(path);
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const hash = await ycLib.sha256(bytes);
+        await ycLib.uploadBlobs([{ name: file.name, bytes, hash }], (d, t) =>
+          toast(`${saved + 1}/${audio.length} · ${file.name} · ${Math.floor(100*d/t)}%`, 900));
+        await api("sounds", { json: { name: file.name, folder, hash } });
+        saved++;
+      }
+      toast(`Guardados ${saved} sonidos ✓`);
     } catch (err) {
-      toast(err.message);
+      toast(`${saved}/${audio.length} guardados · ${err.message}`);
+    } finally {
+      load();
     }
   });
 
@@ -4168,7 +4302,10 @@ globalThis.ycBeats = (() => {
   );
   $("bell").addEventListener("click", () => openTab("requests"));
   function openTab(tab) {
-    if (state.kind === "beats" && !ycBeats.leave()) return toast("Guarda el beat primero");
+    if (state.kind === "beats" && !ycBeats.leave()) {
+      globalThis.ycPane?.tab(state.tab);
+      return toast("Guarda el beat primero");
+    }
     state.tab = tab;
     state.folder = null;
     state.kind = kindOf(tab);
@@ -4176,6 +4313,7 @@ globalThis.ycBeats = (() => {
     load();
   }
   function markTab() {
+    globalThis.ycPane?.tab(state.tab);
     document.querySelectorAll(".tab").forEach((x) => x.classList.toggle("on", x.dataset.tab === state.tab));
     $("bell").classList.toggle("on", state.tab === "requests");
   }
@@ -4260,6 +4398,62 @@ globalThis.ycBeats = (() => {
     if (driveAnswer === "ok") googleSheet();
     else if (driveAnswer === "scope") toast("Faltó marcar el permiso de Drive. Inténtalo otra vez y marca la casilla.", 7000);
     else if (driveAnswer) toast("No se conectó tu Drive. Inténtalo otra vez.", 6000);
+  }
+
+  // ---- Inside the Mac app ----
+  // The app shows Beats and Solicitudes with this page (src/app/cloud/pane.rs): its own bar has the tabs, and over a song the
+  // page is a column with what the channel rack's `Beats` button opens. `ipc` is the app's: strings of JSON.
+  if (typeof globalThis.ipc?.postMessage === "function") {
+    const say = (message) => ipc.postMessage(JSON.stringify(message));
+    const encode = async (file) => {
+      const url = await new Promise((ok, no) => {
+        const reader = new FileReader();
+        reader.onload = () => ok(reader.result);
+        reader.onerror = () => no(reader.error);
+        reader.readAsDataURL(file);
+      });
+      return url.slice(url.indexOf(",") + 1);
+    };
+    const decode = (text) => Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
+    let sent = Promise.resolve(); // one after another, as they were made
+    const beat = (file) => (sent = sent.then(async () => say({ beat: await encode(file) })).catch((err) => toast(err.message)));
+    let watch = 0;
+    const bar = document.createElement("div");
+    bar.className = "pane-bar";
+    bar.innerHTML = "<b>Beats</b><button aria-label='Cerrar'>✕</button>";
+    bar.lastChild.addEventListener("click", () => ycPane.close());
+    document.body.classList.add("pane");
+    document.body.append(bar);
+    globalThis.ycPane = {
+      tab: (tab) => say({ tab }),
+      asked: (n) => say({ asked: n }),
+      newSong: async (name, file) => say({ song: name, beat: await encode(file) }),
+      show: (tab) => (state.tab === tab ? tab === "requests" && load() : openTab(tab)),
+      quiet: () => ycBeats.stop(),
+      // What `src/app/beats.rs` (`export`) says the song plays; `files`: its samples, [path, base64].
+      studio(song, files) {
+        clearInterval(watch);
+        ycBeats.stop();
+        for (const old of document.querySelectorAll(".bt-toast")) old.remove();
+        document.body.classList.add("aside");
+        ycBeats.studio({ state: song, files: files.map(([path, data]) => ({ path, bytes: decode(data) })), drop: beat });
+        // Every sheet is closed, and none is on its way.
+        let idle = 0;
+        watch = setInterval(async () => {
+          idle = ycBeats.busy() ? 0 : idle + 1;
+          if (idle < 3) return;
+          clearInterval(watch);
+          const said = document.querySelector(".bt-toast:last-of-type")?.textContent ?? "";
+          await sent;
+          document.body.classList.remove("aside");
+          say({ closed: said });
+        }, 100);
+      },
+      close() {
+        document.querySelector(".bt-keep .bt-round")?.click();
+        for (const bg of [...document.querySelectorAll(".bt-bg")].reverse()) bg.click();
+      },
+    };
   }
 
   api("me")
