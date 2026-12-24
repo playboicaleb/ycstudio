@@ -2366,7 +2366,9 @@ impl RackPanel {
                 "" => "Presets ▾".to_owned(),
                 n => format!("{n} ▾"),
             }
-        } else {module.file.preset_name.clone()};
+        } else {
+            module.file.preset_name.clone()
+        };
         let preset_w = preset_width(text_width(ui, &preset, m.font_id(FontSize::Pt10)), m.u(1.0));
         let [
             toggle,

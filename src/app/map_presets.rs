@@ -51,7 +51,10 @@ impl HoneydewApp {
                 PresetAsk::Hear(uid) => {
                     if let Some(index) = self.song.channels.iter().position(|c| c.id == channel)
                         && let Some(original) = self.song.channels[index].rack.get_mut(module)
-                        && let Some(cloud::Plugin { kind: Kind::Preset(preset), .. }) = cloud::get(uid)
+                        && let Some(cloud::Plugin {
+                            kind: Kind::Preset(preset),
+                            ..
+                        }) = cloud::get(uid)
                         && original.type_id == preset.type_id
                     {
                         crate::plugins::store_copy_states(channel, std::slice::from_mut(original));
@@ -158,7 +161,9 @@ impl HoneydewApp {
             matches!(module.type_id, PLUGIN_INSTRUMENT | MAPPED),
             Kind::Preset(std::sync::Arc::new(module.into_owned())),
         );
-        if option_env!("YC_PREVIEW").is_some() { return Some(false); }
+        if option_env!("YC_PREVIEW").is_some() {
+            return Some(false);
+        }
         #[cfg(desktop)]
         return Some(self.cloud.upload_captured(Captured {
             name,

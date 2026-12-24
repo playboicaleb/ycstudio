@@ -133,8 +133,16 @@ fn full_beat_trials_replace_every_layer_and_undo_together() {
     for _ in 0..2 {
         drop_beat(&mut rig, json, None);
         assert_eq!(rig.app.song.channels.len(), before + 2);
-        assert_eq!(rig.app.song.channels[before].lanes[0].clips[0].events.len(), 2);
-        assert_eq!(rig.app.song.channels[before + 1].lanes[0].clips[0].events.len(), 1);
+        assert_eq!(
+            rig.app.song.channels[before].lanes[0].clips[0].events.len(),
+            2
+        );
+        assert_eq!(
+            rig.app.song.channels[before + 1].lanes[0].clips[0]
+                .events
+                .len(),
+            1
+        );
     }
     drop_beat(&mut rig, r#"{"mode":"keep"}"#, None);
     rig.app.step(&rig.ctx.clone(), Step::Undo, 0);
