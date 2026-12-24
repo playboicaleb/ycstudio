@@ -1369,7 +1369,7 @@ globalThis.ycBeats = (() => {
     const edit = S.edit && allowed && !place.copies;
     stop();
     S.rack = { place, group, index, row, edit, beat: clone(shown(row, edit)), bar: 0, dirty: false, tip: -1 };
-    S.rack.playbackKey = playbackKey(S.rack.beat);
+    S.rack.playbackKey = playbackKey(S.rack.beat); S.rack.previousBars = S.rack.beat.bars;
     if (wide.matches) render();
     else drawRack();
   }
@@ -1394,14 +1394,15 @@ globalThis.ycBeats = (() => {
   const playbackKey = b => JSON.stringify([b.notes, b.bpm, b.bars, b.swing, b.sound, b.root, b.rows?.map(r => [r.sound, r.steps, r.tone, r.level])]);
   function touched() {
     const b = S.rack.beat;
-    if (b.preview && playbackKey(b) !== S.rack.playbackKey) {
-      delete b.preview;
+    if (b.preview && playbackKey(b) !== S.rack.playbackKey &&
+        !(b.previewBars && playbackKey({...b,bars:S.rack.previousBars}) === S.rack.playbackKey)) {
+      delete b.preview; delete b.previewBars;
     }
     if (b.snapshot && player.beat === b && playbackKey(b) !== S.rack.playbackKey) {
       const on = player.on;
       play(b, on).catch(failed);
     }
-    S.rack.playbackKey = playbackKey(b);
+    S.rack.playbackKey = playbackKey(b); S.rack.previousBars = b.bars;
     S.rack.dirty = true;
     if (!b.snapshot) refresh(b);
   }
@@ -2059,7 +2060,10 @@ globalThis.ycBeats = (() => {
     if (melody(beat)) beat.notes = beat.notes.filter((x) => x[0] < n);
     // Longer, it repeats what there was.
     else for (const r of beat.rows) r.steps = Array.from({ length: n }, (_, i) => r.steps[i % r.steps.length]);
-    if (beat.bars !== bars) delete beat.preview;
+    if (beat.bars !== bars && beat.preview) {
+      if (melody(beat) && bars > beat.bars) beat.previewBars ??= beat.bars;
+      else delete beat.preview;
+    }
     beat.bars = bars;
     for (const layer of beat.layers ?? []) resize(layer, bars);
   }
@@ -2128,7 +2132,7 @@ globalThis.ycBeats = (() => {
       const row = group[index];
       const edit = S.edit && !S.place.copies;
       S.rack = { place: S.place, group, index, row, edit, beat: clone(shown(row, edit)), bar, dirty: false, tip: -1 };
-      S.rack.playbackKey = playbackKey(S.rack.beat);
+      S.rack.playbackKey = playbackKey(S.rack.beat); S.rack.previousBars = S.rack.beat.bars;
       if (playing) player.beat = S.rack.beat;
       const genre = S.rack.beat.genre;
       if (S.genre && genre && !same(S.genre, genre)) S.genre = genre;
@@ -3119,8 +3123,8 @@ globalThis.ycBeats = (() => {
     <!-- wasm-opt off here: tools/web-dist.sh runs `wasm-opt -O3` itself after Trunk, as OpenPlayground's build does. -->
     
 <script type="module">
-import init, * as bindings from './honeydew-e4c6210dca17ed4b.js';
-const wasm = await init({ module_or_path: './honeydew-e4c6210dca17ed4b_bg.wasm' });
+import init, * as bindings from './honeydew-93b36455fb62bc6f.js';
+const wasm = await init({ module_or_path: './honeydew-93b36455fb62bc6f_bg.wasm' });
 
 
 window.wasmBindings = bindings;
@@ -3199,7 +3203,7 @@ dispatchEvent(new CustomEvent("TrunkApplicationStarted", {detail: {wasm}}));
         display: none;
       }
     </style>
-  <link rel="modulepreload" href="./honeydew-e4c6210dca17ed4b.js" crossorigin="anonymous"><link rel="preload" href="./honeydew-e4c6210dca17ed4b_bg.wasm.gz" as="fetch" crossorigin="anonymous"></head>
+  <link rel="modulepreload" href="./honeydew-93b36455fb62bc6f.js" crossorigin="anonymous"><link rel="preload" href="./honeydew-93b36455fb62bc6f_bg.wasm.gz" as="fetch" crossorigin="anonymous"></head>
   <body>
     <canvas id="the_canvas_id"></canvas>
     <p id="unsupported">Honeydew needs a newer browser: Chrome 96, Firefox 113 or Safari 16.4, or later.</p>
