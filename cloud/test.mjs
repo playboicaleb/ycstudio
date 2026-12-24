@@ -373,7 +373,7 @@ test("beats: a page's owner says who sees it and what they may do", async () => 
   const status = async (res) => (await res).status;
 
   assert.equal(await status(put(ana, "tk", { beat: beat("  ") })), 400);
-  await ok(await put(ana, "tk", { beat: beat("Tay Keith") }));
+  await ok(await put(ana, "tk", { beat: beat("Tay Keith", {snapshot: {hash, name:"p.flm"}, preview:{hash, name:"p.wav"}, instrument:"Hybrid"}) }));
   await ok(await put(ana, "tk", { beat: beat("Tay Keith 2"), draft: true }));
   await ok(await put(ana, "new", { beat: beat("Secreto"), draft: true }));
   await ok(await put(ana, "open", { beat: beat("Abierto", { open: true }) }));
@@ -382,6 +382,8 @@ test("beats: a page's owner says who sees it and what they may do", async () => 
   let mine = (await get(ana)).libraries[0];
   const of = (lib, id) => lib.beats.find((b) => b.id === id);
   const tk = of(mine, "tk");
+  assert.equal(tk.data.snapshot.hash, hash);
+  assert.equal(tk.data.preview.hash, hash);
   assert.deepEqual([tk.data.name, tk.draft.name, tk.data.evil, tk.data.rows[0].steps.length], ["Tay Keith", "Tay Keith 2", undefined, 32]);
   assert.equal(tk.data.rows[0].tip.text, "llénalo de hats");
   assert.equal(mine.pages[0].name, "Mis drums");
@@ -400,6 +402,8 @@ test("beats: a page's owner says who sees it and what they may do", async () => 
   const seen = (await get(bob)).libraries[1];
   assert.deepEqual(seen.beats.map((b) => b.id).sort(), ["open", "tk"]);
   assert.deepEqual([of(seen, "tk").data.rows[0].sound, of(seen, "tk").data.rows[0].kept, "draft" in of(seen, "tk")], [null, true, false]);
+  assert.equal(of(seen, "tk").data.snapshot, undefined);
+  assert.equal(of(seen, "tk").data.preview, undefined);
   assert.equal(of(seen, "open").data.rows[0].sound.hash, hash);
   assert.ok(!JSON.stringify(seen).includes("Secreto"));
 

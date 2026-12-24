@@ -71,6 +71,7 @@ struct Beat {
     notes: Vec<[f64; 4]>,
     file: Option<String>,
     root: Option<u8>,
+    snapshot: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -292,6 +293,108 @@ fn insert(song: &mut Song, beat: &Beat, files: &ProjectFiles) -> Option<usize> {
     Some(index)
 }
 
+fn preview(
+    song: &Song,
+    samples: &crate::sample_cache::SampleCache,
+    index: usize,
+) -> Option<Vec<u8>> {
+    use crate::render::{Remainder, Render, RenderRange, RenderSpec};
+    let spec = RenderSpec {
+        range: RenderRange::Selection,
+        remainder: Remainder::Cut,
+        normalize: false,
+        high_quality: true,
+        rate: 44100,
+        solo: Some(index),
+        master_effects: false,
+    };
+    let mut stream = Render::new(song, samples, spec).ok()?.finish().ok()?;
+    let mut audio = [Vec::new(), Vec::new()];
+    while !stream.done() {
+        if let Some(block) = stream.step() {
+            for (side, samples) in audio.iter_mut().zip(block) {
+                side.extend_from_slice(samples);
+            }
+        }
+    }
+    Some(honeydew_audio::wav_writer::float32_wav(44100, &audio))
+}
+
+fn snapshot(ch: &Channel, from: u32, to: u32) -> Option<Vec<u8>> {
+    let mut part = Song::default();
+    let mut track = ch.clone();
+    track.output_bus = -1;
+    track.file.sends.clear();
+    crate::plugins::store_copy_states(ch.id, &mut track.rack.modules);
+    for m in &mut track.rack.modules {
+        crate::plugins::maps::complete(m);
+    }
+    track.lanes.retain(|l| l.kind != LaneKind::Audio);
+    for lane in &mut track.lanes {
+        if lane.kind != LaneKind::Automation {
+            lane.clips.clear();
+            continue;
+        }
+        lane.clips.retain_mut(|c| {
+            let end = end_tick(c).min(f64::from(to));
+            let first = c.start_tick.max(from);
+            if end <= f64::from(first) {
+                return false;
+            }
+            c.offset_beats += f64::from(first - c.start_tick) / f64::from(PPQ);
+            c.visible_len_beats = (end - f64::from(first)) / f64::from(PPQ);
+            c.start_tick = first - from;
+            true
+        });
+    }
+    part.channels.push(track);
+    crate::flm::write(&part).ok()
+}
+
+fn restore(
+    song: &mut Song,
+    index: usize,
+    beat: &Beat,
+    entries: &[crate::zip::Entry],
+) -> Option<()> {
+    let Some(path) = &beat.snapshot else {
+        return Some(());
+    };
+    let entry = entries
+        .iter()
+        .find(|e| e.path == *path && path.starts_with("rack-"))?;
+    let mut saved = crate::flm::read(&entry.data).ok()?;
+    if saved.channels.len() != 2 {
+        return None;
+    }
+    let track = saved.channels.pop()?;
+    let ch = &mut song.channels[index];
+    if !matches!(
+        track.kind,
+        ChannelKind::Instrument | ChannelKind::Rack | ChannelKind::Synth(_) | ChannelKind::Drums
+    ) || (track.kind == ChannelKind::Drums) != (ch.kind == ChannelKind::Drums)
+    {
+        return None;
+    }
+    ch.kind = track.kind;
+    ch.rack = track.rack;
+    ch.params = track.params;
+    ch.params.0[3] = 0.0;
+    ch.file.preset_name = track.file.preset_name;
+    let start = ch.lanes.first()?.clips.first()?.start_tick;
+    for mut lane in track
+        .lanes
+        .into_iter()
+        .filter(|l| l.kind == LaneKind::Automation)
+    {
+        for clip in &mut lane.clips {
+            clip.start_tick = clip.start_tick.checked_add(start)?;
+        }
+        ch.lanes.push(lane);
+    }
+    Some(())
+}
+
 /// What the song plays in the [`BARS`] bars from `bar` on, channel by channel, for the page to keep as a beat, and the
 /// samples in it (path in the user folder, bytes).
 pub(super) fn export(
@@ -322,6 +425,7 @@ pub(super) fn export(
         Some(relative.clone())
     };
     let mut channels = Vec::new();
+    let mut sources = Vec::new();
     for index in song.playlist() {
         let ch: &Channel = &song.channels[index];
         let played = |kind: LaneKind| {
@@ -364,6 +468,7 @@ pub(super) fn export(
                 .collect();
             if !rows.is_empty() {
                 let swing = swing.map_or(0.0, |l| l.swing);
+                sources.push(index);
                 channels.push(json!({ "name": ch.name, "swing": swing, "rows": rows }));
             }
             continue;
@@ -385,7 +490,32 @@ pub(super) fn export(
             })
             .collect();
         if !notes.is_empty() {
+            sources.push(index);
             channels.push(json!({ "name": ch.name, "notes": notes }));
+        }
+    }
+    let mut selected = song.clone();
+    selected.play_loop = Some((from, span.1 as u32));
+    let mut cache = crate::sample_cache::SampleCache::default();
+    cache.load(&selected, &crate::sample_cache::reader(files));
+    for (item, index) in channels.iter_mut().zip(sources) {
+        let ch = &song.channels[index];
+        if let Some(bytes) = snapshot(ch, from, span.1 as u32) {
+            let path = format!("channel-{index}.flm");
+            item["snapshot"] = json!(path);
+            item["instrument"] = json!(
+                ch.rack
+                    .modules
+                    .first()
+                    .map(|m| m.title())
+                    .unwrap_or(&ch.name)
+            );
+            samples.push((path, bytes));
+            if let Some(bytes) = preview(&selected, &cache, index) {
+                let path = format!("preview-{index}.wav");
+                item["preview"] = json!(path);
+                samples.push((path, bytes));
+            }
         }
     }
     // Whether drums play from there on, which a beat put there would add to or replace.
@@ -472,14 +602,45 @@ impl HoneydewApp {
             self.trial = trying.then_some(Trial { before, selected });
             return self.files.flash("La canción ya no acepta más canales");
         };
-        if beat.layers.len() > 63 { return self.files.flash("Demasiados canales"); }
+        if beat.layers.len() > 63 {
+            return self.files.flash("Demasiados canales");
+        }
         for part in &beat.layers {
-            if part.replace || !part.layers.is_empty() || insert(&mut song, part, &self.files).is_none() {
+            if part.replace
+                || !part.layers.is_empty()
+                || insert(&mut song, part, &self.files).is_none()
+            {
                 return self.files.flash("No se pudo insertar el beat completo");
             }
         }
+        let mut missing = std::collections::BTreeSet::new();
+        let indices = std::iter::once(channel)
+            .chain(song.channels.len() - beat.layers.len()..song.channels.len());
+        for (idx, part) in indices.zip(std::iter::once(beat).chain(&beat.layers)) {
+            if restore(&mut song, idx, part, entries).is_none() {
+                self.trial = trying.then_some(Trial { before, selected });
+                return self.files.flash("No se pudo recuperar el rack del beat");
+            }
+            for m in &song.channels[idx].rack.modules {
+                if let Some(p) = m.file.plugin.as_deref()
+                    && !crate::plugins::installed(p)
+                    && !crate::plugins::maps::has(m)
+                    && crate::song::plugin::is_plugin(m.type_id)
+                {
+                    missing.insert(p.name.clone());
+                }
+            }
+        }
+        if !missing.is_empty() {
+            self.files.message = Some(vec![format!(
+                "Faltan plugins: {}",
+                missing.into_iter().collect::<Vec<_>>().join(", ")
+            )]);
+        }
         let read = crate::sample_cache::reader(&self.files);
-        for idx in std::iter::once(channel).chain(song.channels.len()-beat.layers.len()..song.channels.len()) {
+        for idx in std::iter::once(channel)
+            .chain(song.channels.len() - beat.layers.len()..song.channels.len())
+        {
             for module in &mut song.channels[idx].rack.modules {
                 crate::panels::cstm::load_dw_program(module, &read);
             }
@@ -512,5 +673,31 @@ impl HoneydewApp {
             self.audio
                 .send(AudioCommand::Seek(self.main_screen.play_start));
         }
+    }
+}
+
+#[cfg(test)]
+mod snapshot_tests {
+    use super::*;
+
+    #[test]
+    fn restores_mixer_and_keeps_new_notes() {
+        let mut song = Song::default();
+        song.add_channel(ChannelKind::Synth(SynthKind::MiniSynth));
+        let ch = &mut song.channels[1];
+        ch.params.0[0] = 0.42;
+        let bytes = snapshot(ch, 0, 8 * PPQ).unwrap();
+        ch.params.0[0] = 0.9;
+        ch.lanes[0].add_clip(0, 8.0);
+        let beat: Beat =
+            serde_json::from_value(json!({"mode":"new","snapshot":"rack-test.flm"})).unwrap();
+        let entries = [crate::zip::Entry {
+            path: "rack-test.flm".into(),
+            data: bytes,
+        }];
+        assert!(restore(&mut song, 1, &beat, &[]).is_none());
+        restore(&mut song, 1, &beat, &entries).unwrap();
+        assert!((song.channels[1].params.0[0] - 0.42).abs() < 0.001);
+        assert_eq!(song.channels[1].lanes[0].clips.len(), 1);
     }
 }

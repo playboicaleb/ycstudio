@@ -331,6 +331,7 @@ pub struct HoneydewApp {
     lost: lost_samples::Window,
     /// The mapped plugins' presets on disk are listed.
     presets_listed: bool,
+    preview_preset: Option<(f64, i32, i32)>,
     /// What of the song's plugins was recorded by itself.
     #[cfg(desktop)]
     auto_capture: capture::Auto,
@@ -379,6 +380,7 @@ impl Default for HoneydewApp {
             noticed_at: None,
             lost: Default::default(),
             presets_listed: false,
+            preview_preset: None,
             #[cfg(desktop)]
             auto_capture: Default::default(),
             #[cfg(target_os = "macos")]

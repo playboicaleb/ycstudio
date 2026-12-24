@@ -34,12 +34,39 @@ impl HoneydewApp {
             self.presets_listed = true;
             self.files.list_mapped();
         }
+        if let Some((until, channel, module)) = self.preview_preset
+            && (self.now >= until || self.files.preset_asked.is_some())
+        {
+            self.preview_preset = None;
+            if let Some(ch) = self.song.channels.iter_mut().find(|c| c.id == channel)
+                && let Some(saved) = ch.rack.get_mut(module)
+            {
+                crate::plugins::load_preset_state(channel, saved);
+                self.rebuild_as(tick, super::Handover::Edit);
+            }
+        }
         if let Some((channel, module, ask)) = self.files.preset_asked.take() {
             match ask {
                 PresetAsk::Load(uid) => drop(self.load_mapped(channel, module, uid, tick)),
                 PresetAsk::Hear(uid) => {
-                    if let Some(index) = self.load_mapped(channel, module, uid, tick) {
+                    if let Some(index) = self.song.channels.iter().position(|c| c.id == channel)
+                        && let Some(original) = self.song.channels[index].rack.get_mut(module)
+                        && let Some(cloud::Plugin {
+                            kind: Kind::Preset(preset),
+                            ..
+                        }) = cloud::get(uid)
+                        && original.type_id == preset.type_id
+                    {
+                        crate::plugins::store_copy_states(channel, std::slice::from_mut(original));
+                        let saved = original.clone();
+                        original.load_preset((*preset).clone());
+                        crate::plugins::load_preset_state(channel, original);
+                        self.rebuild_as(tick, super::Handover::Edit);
+                        if let Some(current) = self.song.channels[index].rack.get_mut(module) {
+                            *current = saved;
+                        }
                         let (key, velocity, time) = HEARD;
+                        self.preview_preset = Some((self.now + time, channel, module));
                         self.key_on(index, key, velocity);
                         self.gated.push((self.now + time, index, key));
                     }
@@ -134,7 +161,9 @@ impl HoneydewApp {
             matches!(module.type_id, PLUGIN_INSTRUMENT | MAPPED),
             Kind::Preset(std::sync::Arc::new(module.into_owned())),
         );
-        if option_env!("YC_PREVIEW").is_some() { return Some(false); }
+        if option_env!("YC_PREVIEW").is_some() {
+            return Some(false);
+        }
         #[cfg(desktop)]
         return Some(self.cloud.upload_captured(Captured {
             name,

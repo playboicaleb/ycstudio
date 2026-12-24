@@ -119,7 +119,13 @@ impl HoneydewApp {
             }
         }
         let at = self.cloud.page_at.take();
-        let Some(token) = self.cloud.api.as_ref().map(|api| api.token().to_owned()).or_else(|| option_env!("YC_PREVIEW").map(|_| "0".repeat(64))) else {
+        let Some(token) = self
+            .cloud
+            .api
+            .as_ref()
+            .map(|api| api.token().to_owned())
+            .or_else(|| option_env!("YC_PREVIEW").map(|_| "0".repeat(64)))
+        else {
             // Signed out: the page goes with the session.
             self.cloud.pane = Pane::default();
             return;

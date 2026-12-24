@@ -649,7 +649,7 @@
     const groups = new Map();
     for (const p of [...data.plugins].sort(by)) {
       // A copy of the user's own plugin has its row too, with how alike it is; in the editor it is one more preset.
-      const at = own.has(p.source) || isCopy(p) ? p.id : p.source.toLowerCase();
+      const at = own.has(p.source) || isCopy(p) ? p.id : p.source.trim().toLowerCase();
       groups.set(at, [...(groups.get(at) ?? []), p]);
     }
     for (const presets of groups.values()) {

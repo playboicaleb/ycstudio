@@ -535,23 +535,23 @@ fn show_header(state: &mut State, ui: &mut Ui, app: &mut AppCtx, rect: Rect, wid
         let bar = state.bar.saturating_add(bars).min(9_999);
         to(state, bar);
     }
-    if wide {
-        if button(
+    if wide
+        && button(
             ui,
             &cx,
             "steps",
             next(3.2),
             &format!("{bars} comp. ↔"),
             plain,
-        ) {
-            state.bars = match bars {
-                1 => 2,
-                2 => 4,
-                4 => 8,
-                _ => 1,
-            };
-            state.bar = state.bar / state.bars * state.bars;
-        }
+        )
+    {
+        state.bars = match bars {
+            1 => 2,
+            2 => 4,
+            4 => 8,
+            _ => 1,
+        };
+        state.bar = state.bar / state.bars * state.bars;
     }
     let close = Rect::from_x_y_ranges(corner - m.u(1.2)..=corner, rect.y_range());
     let left = next(0.0).left();

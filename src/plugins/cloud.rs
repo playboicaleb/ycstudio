@@ -98,7 +98,7 @@ pub fn of(plugin: &str) -> Vec<(&'static str, String)> {
         let mut of: Vec<_> = (list.iter())
             .filter_map(|p| {
                 let (of, preset) = p.mapped()?;
-                (of.eq_ignore_ascii_case(plugin)).then(|| (p.uid, preset.to_owned()))
+                (of.trim().eq_ignore_ascii_case(plugin.trim())).then(|| (p.uid, preset.to_owned()))
             })
             .collect();
         of.sort_by_key(|(_, name)| (name != GENERAL, name.to_lowercase()));
@@ -144,6 +144,16 @@ pub fn list() -> Vec<Plugin> {
             p.name = name;
         }
     }
+    let installed = super::available();
+    list.retain(|p| {
+        let Kind::Preset(m) = &p.kind else {
+            return true;
+        };
+        let Some(plugin) = m.file.plugin.as_deref() else {
+            return true;
+        };
+        !installed.iter().any(|i| i.uid == plugin.uid())
+    });
     list.sort_by_key(|p| p.name);
     list
 }

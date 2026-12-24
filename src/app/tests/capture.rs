@@ -423,8 +423,15 @@ fn a_mapped_plugin_keeps_its_presets() {
     };
     rig.app.files.preset_asked = Some((channel, id, PresetAsk::Hear(uid("Whistle"))));
     rig.frame(vec![]);
-    assert_eq!(of(&rig), ("Whistle".into(), 0.75));
     assert!(rig.app.gated.iter().any(|g| (g.1, g.2) == (index, 60)));
+    assert_eq!(
+        of(&rig),
+        ("General".into(), 0.25),
+        "audition leaves the project untouched"
+    );
+    rig.app.files.preset_asked = Some((channel, id, PresetAsk::Load(uid("Whistle"))));
+    rig.frame(vec![]);
+    assert_eq!(of(&rig), ("Whistle".into(), 0.75));
 
     let source = rig.app.song.channels[index].rack.get(id).unwrap().clone();
     let source = crate::project_files::PresetSource::Module(source);

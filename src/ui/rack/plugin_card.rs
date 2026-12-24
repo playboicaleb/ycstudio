@@ -48,6 +48,7 @@ pub(super) struct PluginCard {
     /// The list is open over the params.
     pub(super) list: bool,
     list_page: usize,
+    search: String,
     /// The preset whose `Borrar` was tapped once.
     deleting: Option<&'static str>,
 }
@@ -120,6 +121,35 @@ fn list(
     let (m, colors) = (cx.m, &cx.theme.colors);
     let u = m.u(1.0);
     let text = colors.text.to_color32();
+    let mut area = area;
+    if area.height() >= SLIDER * u * 3.0 {
+        let search = Rect::from_min_size(area.min, vec2(area.width(), SLIDER * u));
+        let hint = if presets.len() == 1 {
+            "1 preset mapeado"
+        } else {
+            "Buscar preset…"
+        };
+        if ui
+            .put(
+                search.shrink(2.0),
+                egui::TextEdit::singleline(&mut card.search)
+                    .id(id.with("preset-search"))
+                    .hint_text(hint)
+                    .desired_width(search.width()),
+            )
+            .changed()
+        {
+            card.list_page = 0;
+        }
+        area.min.y = search.max.y;
+    } else {
+        card.search.clear();
+    }
+    let query = card.search.trim().to_lowercase();
+    let presets: Vec<_> = presets
+        .iter()
+        .filter(|(_, name)| name.to_lowercase().contains(&query))
+        .collect();
     let rows = ((area.height() / (SLIDER * u)).floor() as usize).max(2) - 1;
     let pages = presets.len().div_ceil(rows).max(1);
     card.list_page = card.list_page.min(pages - 1);
@@ -135,7 +165,11 @@ fn list(
         widgets::truncated(painter, rect, Align2::LEFT_CENTER, name, font, color, 5);
     };
     let word = |ui: &mut Ui, key: &str, rect, label| word(ui, cx, id.with(key), rect, label);
-    let page = presets.iter().skip(card.list_page * rows).take(rows);
+    let page = presets
+        .iter()
+        .copied()
+        .skip(card.list_page * rows)
+        .take(rows);
     for (k, (uid, name)) in page.enumerate() {
         let rect = row(k);
         let current = *name == module.file.preset_name;
