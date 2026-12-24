@@ -1970,7 +1970,22 @@ globalThis.ycBeats = (() => {
       const which = pills([...new Set([...gs, ...(genre ? [genre] : [])])].map((g) => [g, g]), genre, (g) => { genre = g; draw(); }, "wrap");
       which.append(el("button", "line", "+ Otro", () => ask("Género", "", (g) => { genre = g.slice(0, 40); draw(); })));
       body.append(el("p", "bt-label", "Género"), which, el("p", "bt-label", "Nombre"), name);
-      if (whole) body.append(el("p","bt-dim","Se guardan los canales de estos dos compases. Las melodías conservan sus notas sin el plugin original."));
+      if (whole) body.append(el("p","bt-dim","Se guardan los canales de estos dos compases. Cada canal conserva su rack cuando está disponible."));
+      if (!whole && beat.snapshotFile && beat.notes && page && !created) {
+        const matches = visible(page).filter(r => {
+          const old = shown(r, true);
+          return old && !old.snapshot && !old.sound && !old.layers?.length &&
+            old.bpm === beat.bpm && old.bars === beat.bars &&
+            JSON.stringify(old.notes) === JSON.stringify(beat.notes);
+        });
+        for (const r of matches) {
+          const old = shown(r, true);
+          body.append(el("button", "bt-pick", "Recuperar como copia de «" + old.name + "»", () => {
+            name.value = (old.name.slice(0, 46) + " · recuperado");
+            toast("Guarda la copia con el rack de esta pista. Se conserva el original.");
+          }));
+        }
+      }
       const lost = beat.rows?.filter((r) => !r.file && !song.channels[pick].rows.some((x) => plainName(x.name) === r.name && x.builtin)).length;
       body.append(el("p", "bt-dim", `Se guarda ${kind === "notes" ? "con sus notas y el rack disponible," : "con sus mismos sonidos"} a ${beat.bpm} BPM: los compases ${song.bar + 1} y ${song.bar + 2}. Solo lo ves tú hasta que lo publiques.${lost ? ` ${plural(lost, "sonido viene", "sonidos vienen")} de un paquete y se ${lost === 1 ? "cambia" : "cambian"} por uno parecido.` : ""}`));
       const foot = el("div", "bt-foot");
