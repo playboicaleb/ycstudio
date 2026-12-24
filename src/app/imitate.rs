@@ -284,6 +284,20 @@ impl HoneydewApp {
             self.files.message = Some(vec![title, why]);
             return;
         }
+        let previous = cloud::of(&of.name)
+            .into_iter()
+            .filter(|(_, n)| n == GENERAL)
+            .filter_map(|(uid, _)| cloud::get(uid))
+            .filter_map(|p| match p.kind {
+                cloud::Kind::Preset(m)
+                    if m.file.plugin.as_ref()?.uid() == of.module.file.plugin.as_ref()?.uid() =>
+                {
+                    crate::plugins::maps::likeness(&m)
+                }
+                _ => None,
+            })
+            .max_by(f32::total_cmp);
+        let keep_best = previous.is_some_and(|v| v > mapped.likeness);
         let presets_alike: Vec<_> = (of.presets.iter().map(|p| p.0.clone()))
             .zip(mapped.presets.iter().copied())
             .collect();
@@ -291,6 +305,9 @@ impl HoneydewApp {
         let mut names = Vec::new();
         let mut uploads = false;
         for (name, mut module) in presets {
+            if keep_best && name == GENERAL {
+                continue;
+            }
             module.file.custom_data = Some(mapped.data.clone());
             module.file.preset_name.clone_from(&name);
             match self.keep_preset(&of.name, &name, Some(percent), &module) {
@@ -314,6 +331,13 @@ impl HoneydewApp {
             names.push(name);
         }
         self.maps_looked = f64::NEG_INFINITY;
+        if keep_best {
+            self.files.message = Some(vec![format!(
+                "«{}» conservó el mapa anterior. La nueva prueba dio {percent}%.",
+                of.name
+            )]);
+            return;
+        }
         let done = match mapped.trained {
             true => "aprendió de esta canción",
             false => "quedó mapeado",

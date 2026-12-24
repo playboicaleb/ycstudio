@@ -198,7 +198,7 @@ pub fn knobs(module: &ModuleInstance) -> Option<Rc<Vec<Knob>>> {
 }
 
 /// How alike to the plugin `module`'s map was measured, if it has one.
-fn likeness(module: &ModuleInstance) -> Option<f32> {
+pub(crate) fn likeness(module: &ModuleInstance) -> Option<f32> {
     let data = data(module)?;
     match module.type_id {
         PLUGIN_INSTRUMENT => automap::likeness(data),

@@ -231,7 +231,7 @@ globalThis.ycBeats = (() => {
   const player = { beat: null, timer: 0, seq: 0, on: null, ready: new Map(), queue: [], live: new Set(), hat: [] };
   async function gather(beat) {
     const ready = new Map();
-    const wanted = melody(beat) ? (beat.sound ? [[beat.sound, "Kick"]] : []) : beat.rows.filter((r) => r.steps.some(Boolean)).map((r) => [r.sound, builtinOf(r)]);
+    const wanted = beat.preview ? [[beat.preview, "Kick"]] : melody(beat) ? (beat.sound ? [[beat.sound, "Kick"]] : []) : beat.rows.filter((r) => r.steps.some(Boolean)).map((r) => [r.sound, builtinOf(r)]);
     await Promise.all(wanted.map(async ([s, b]) => ready.set(soundKey(s, b), await buffer(s, b))));
     return ready;
   }
@@ -320,6 +320,11 @@ globalThis.ycBeats = (() => {
       while (at < ctx.currentTime + 0.16) {
         const s = step % (b.bars * 16);
         for (const part of [b, ...(b.layers ?? [])]) {
+        if (part.preview) {
+          const audio = ready.get(part.preview.hash);
+          if (s === 0 && audio) voice(audio, at, 1, audio.duration / (b.bars * 16 * len));
+          continue;
+        }
         const late = s % 2 ? part.swing * 0.5 * len : 0;
         if (melody(part)) {
           for (const [from, long, key, vel] of part.notes) {
@@ -428,6 +433,7 @@ globalThis.ycBeats = (() => {
     return svg;
   }
   const kitName = (beat) => {
+    if (beat.preview) return beat.instrument || "Audio de Studio";
     const sounds = melody(beat) ? [beat.sound] : beat.rows.map((r) => r.sound);
     if (sounds.some(Boolean)) return "Kit exacto";
     return beat.kept || beat.rows?.some((r) => r.kept) ? "Kit parecido" : "Kit YC";
@@ -936,6 +942,7 @@ globalThis.ycBeats = (() => {
     const edit = S.edit && allowed && !place.copies;
     stop();
     S.rack = { place, group, index, row, edit, beat: clone(shown(row, edit)), bar: 0, dirty: false, tip: -1 };
+    S.rack.playbackKey = playbackKey(S.rack.beat);
     if (wide.matches) render();
     else drawRack();
   }
@@ -957,7 +964,14 @@ globalThis.ycBeats = (() => {
       item(box, "Salir sin guardar", () => { rack.dirty = false; close(); then(); }, "danger");
     });
   }
+  const playbackKey = b => JSON.stringify([b.notes, b.bpm, b.bars, b.swing, b.sound, b.root, b.rows?.map(r => [r.sound, r.steps, r.tone, r.level])]);
   function touched() {
+    const b = S.rack.beat;
+    if (b.preview && playbackKey(b) !== S.rack.playbackKey) {
+      delete b.preview;
+      stop();
+      toast("Preescucha modificada. Guarda de nuevo desde Studio para escuchar los efectos.");
+    }
     S.rack.dirty = true;
     refresh(S.rack.beat);
   }
@@ -1395,7 +1409,7 @@ globalThis.ycBeats = (() => {
     const head = el("div", "bt-sound");
     head.style.setProperty("--c", NOTE_COLOR);
     const pick = el("button", "bt-text", null, () => noteSound());
-    pick.append(el("b", "", beat.sound ? ycLib.stem(beat.sound.name) : beat.kept ? "Sonido parecido" : "Sonido básico"), el("small", "", "Tócalo para cambiar el sonido"));
+    pick.append(el("b", "", beat.instrument || (beat.sound ? ycLib.stem(beat.sound.name) : beat.kept ? "Sonido parecido" : "Sonido básico")), el("small", "", "Tócalo para cambiar el sonido"));
     head.append(pick);
     if (beat.tip || edit) {
       const bulb = el("button", `bt-bulb ${beat.tip ? "" : "plus"} ${rack.tip === 0 ? "on" : ""}`, beat.tip ? null : "+", () => {
@@ -1526,6 +1540,7 @@ globalThis.ycBeats = (() => {
         close();
         soundSheet((sound, builtin) => {
           if (builtin) return toast("Ese es un drum. Escoge un 808, un bajo o una nota de tus sonidos.");
+          delete beat.snapshot; delete beat.instrument;
           beat.sound = sound;
           delete beat.kept;
           touched();
@@ -1704,6 +1719,10 @@ globalThis.ycBeats = (() => {
     };
     async function channel(beat) {
     const json = { ...options, name: beat.name, bars: beat.bars, swing: beat.swing };
+    if (beat.snapshot) {
+      json.snapshot = "rack-" + beat.snapshot.hash + ".flm";
+      files.set(json.snapshot, ycLib.getBlob(beat.snapshot.hash));
+    }
     if (melody(beat)) Object.assign(json, { notes: beat.notes, file: await keep(beat.sound), root: beat.root });
     else
       json.rows = await Promise.all(
@@ -1890,6 +1909,7 @@ globalThis.ycBeats = (() => {
   const plainName = (name) => name.replace(/ \([0-9a-f]{6}\)(?=\.[^.]+$|$)/, "");
   function fromSong(ch, bpm) {
     const beat = { name: ch.name, genre: "", type: "estilo", bpm: Math.round(bpm), swing: ch.swing ?? 0, bars: 2, open: false, order: Date.now(), label: "" };
+    if (ch.snapshot) Object.assign(beat, {snapshotFile: ch.snapshot, previewFile: ch.preview, instrument: ch.instrument});
     if (ch.notes) return { ...beat, notes: ch.notes, sound: null, root: 60, tip: null };
     const names = new Set();
     beat.rows = ch.rows.slice(0, 16).map((r) => {
@@ -1952,12 +1972,22 @@ globalThis.ycBeats = (() => {
       body.append(el("p", "bt-label", "Género"), which, el("p", "bt-label", "Nombre"), name);
       if (whole) body.append(el("p","bt-dim","Se guardan los canales de estos dos compases. Las melodías conservan sus notas sin el plugin original."));
       const lost = beat.rows?.filter((r) => !r.file && !song.channels[pick].rows.some((x) => plainName(x.name) === r.name && x.builtin)).length;
-      body.append(el("p", "bt-dim", `Se guarda ${kind === "notes" ? "con sus notas, sin el plugin," : "con sus mismos sonidos"} a ${beat.bpm} BPM: los compases ${song.bar + 1} y ${song.bar + 2}. Solo lo ves tú hasta que lo publiques.${lost ? ` ${plural(lost, "sonido viene", "sonidos vienen")} de un paquete y se ${lost === 1 ? "cambia" : "cambian"} por uno parecido.` : ""}`));
+      body.append(el("p", "bt-dim", `Se guarda ${kind === "notes" ? "con sus notas y el rack disponible," : "con sus mismos sonidos"} a ${beat.bpm} BPM: los compases ${song.bar + 1} y ${song.bar + 2}. Solo lo ves tú hasta que lo publiques.${lost ? ` ${plural(lost, "sonido viene", "sonidos vienen")} de un paquete y se ${lost === 1 ? "cambia" : "cambian"} por uno parecido.` : ""}`));
       const foot = el("div", "bt-foot");
       primary(foot, "Guardar", async () => {
         if (!name.value.trim()) return name.focus();
         const out = { ...clone(beat), name: name.value.trim(), genre };
         if (whole) out.layers = clone(found.filter((_, i) => i !== pick));
+        for (const part of [out, ...(out.layers ?? [])]) {
+          for (const key of ["snapshot", "preview"]) {
+            const path = part[key+"File"];
+            if (!path) continue;
+            const file = files.find(f => f.path === path);
+            if (!file) throw new Error("No se recibió " + path);
+            part[key] = await keepSound(path, file.bytes);
+            delete part[key+"File"];
+          }
+        }
         for (const part of [out, ...(out.layers ?? [])]) for (const r of part.rows ?? []) {
           const file = r.file && files.find((f) => f.path === r.file);
           if (file) r.sound = await keepSound(plainName(r.file.split("/").pop()), file.bytes);

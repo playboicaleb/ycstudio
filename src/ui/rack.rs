@@ -2361,7 +2361,12 @@ impl RackPanel {
         // Issue #68: a Lemon card showing its editor has the full screen button in that cell.
         let full = lemon.is_some() && crate::plugins::lemon_open(self.channel_id, id).is_some();
         let has_popout = window.is_some() || full;
-        let preset = module.file.preset_name.clone();
+        let preset = if !plugin_card::presets(module).is_empty() {
+            match module.file.preset_name.trim() {
+                "" => "Presets ▾".to_owned(),
+                n => format!("{n} ▾"),
+            }
+        } else {module.file.preset_name.clone()};
         let preset_w = preset_width(text_width(ui, &preset, m.font_id(FontSize::Pt10)), m.u(1.0));
         let [
             toggle,
