@@ -94,18 +94,41 @@ impl Plugin {
 
 /// The presets of the mapped plugin called `plugin`, by uid and name: [`GENERAL`], then the others by name.
 pub fn for_module(module: &ModuleInstance) -> Vec<(&'static str, String)> {
-    let Some(reference) = module.file.plugin.as_deref().filter(|p| !p.id.is_empty() && !p.format.is_empty()) else {
+    let Some(reference) = module
+        .file
+        .plugin
+        .as_deref()
+        .filter(|p| !p.id.is_empty() && !p.format.is_empty())
+    else {
         return plugin_of(module).map_or_else(Vec::new, |name| of(&name));
     };
     LIST.with_borrow(|list| {
-        let mut matches: Vec<_> = list.iter().filter_map(|p| {
-            let Kind::Preset(m) = &p.kind else { return None };
-            let (_, name) = p.mapped()?;
-            (m.type_id == module.type_id && m.file.plugin.as_deref()?.uid() == reference.uid())
-                .then(|| (p.uid, name.to_owned(), super::maps::likeness(m).unwrap_or(-1.0)))
-        }).collect();
-        matches.sort_by(|a,b| (a.1 != GENERAL, a.1.to_lowercase()).cmp(&(b.1 != GENERAL, b.1.to_lowercase())).then_with(|| b.2.total_cmp(&a.2)));
-        matches.into_iter().map(|(uid,name,_)| (uid,name)).collect()
+        let mut matches: Vec<_> = list
+            .iter()
+            .filter_map(|p| {
+                let Kind::Preset(m) = &p.kind else {
+                    return None;
+                };
+                let (_, name) = p.mapped()?;
+                (m.type_id == module.type_id && m.file.plugin.as_deref()?.uid() == reference.uid())
+                    .then(|| {
+                        (
+                            p.uid,
+                            name.to_owned(),
+                            super::maps::likeness(m).unwrap_or(-1.0),
+                        )
+                    })
+            })
+            .collect();
+        matches.sort_by(|a, b| {
+            (a.1 != GENERAL, a.1.to_lowercase())
+                .cmp(&(b.1 != GENERAL, b.1.to_lowercase()))
+                .then_with(|| b.2.total_cmp(&a.2))
+        });
+        matches
+            .into_iter()
+            .map(|(uid, name, _)| (uid, name))
+            .collect()
     })
 }
 
@@ -204,7 +227,16 @@ pub fn get(uid: &str) -> Option<Plugin> {
                 && m.file.plugin.as_deref().is_some_and(same)
         });
         // Without it there is nothing it could play.
-        let data = whole.iter().max_by(|a,b| super::maps::likeness(a).unwrap_or_default().total_cmp(&super::maps::likeness(b).unwrap_or_default()))?.file.custom_data.clone();
+        let data = whole
+            .iter()
+            .max_by(|a, b| {
+                super::maps::likeness(a)
+                    .unwrap_or_default()
+                    .total_cmp(&super::maps::likeness(b).unwrap_or_default())
+            })?
+            .file
+            .custom_data
+            .clone();
         Arc::make_mut(module).file.custom_data = data;
     }
     Some(found)

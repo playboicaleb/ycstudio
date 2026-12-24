@@ -500,3 +500,30 @@ test("a song's drums become the beat they came from", () => {
     assert.deepEqual(back.rows.map((r) => r.steps), beat.rows.map((r) => r.steps), id);
   }
 });
+
+test("rack survives doubling length and editing, including fractional timing and pan", async () => {
+  const page = { matches: false, addEventListener() {} };
+  const source = readFileSync(join(here, "site/beats.js"), "utf8")
+    .replace("return { mount,", "return { S,resize,playbackKey,touched,gather, mount,")
+    .replace("let ctx = null;", "let ctx = {decodeAudioData:async()=>({})};");
+  const calls = [];
+  const bindings = { render_beat(json) { calls.push(JSON.parse(json)); return new Uint8Array(4); } };
+  const api = new Function("document", "matchMedia", "ycLib", "globalThis", source + ";return globalThis.ycBeats")(
+    page, () => page, { getBlob: async () => new Uint8Array() }, { wasmBindings: bindings });
+  const b = api.fromSong({ name:"test", notes:[[0,.125,60,.4]], expression:[[23,true]] },123.45);
+  b.snapshot = {hash:"rack"};
+  b.preview = {hash:"audio"};
+  api.S.rack = {previousBars:2,beat:b,playbackKey:api.playbackKey(b)};
+  api.resize(b,4);
+  api.touched();
+  assert.equal(b.preview.hash,"audio");
+  b.notes[0][3] = .7;
+  api.touched();
+  assert.equal(b.preview,undefined);
+  assert.equal(b.snapshot.hash,"rack");
+  await api.gather(b);
+  assert.equal(calls[0].bars,4);
+  assert.equal(calls[0].tempo,123.45);
+  assert.deepEqual(calls[0].expression,[[23,true]]);
+  assert.deepEqual(calls[0].notes,[[0,.125,60,.7]]);
+});

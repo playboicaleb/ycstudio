@@ -68,7 +68,14 @@ pub fn shares(module: &ModuleInstance) -> bool {
 /// The name of the plugin of `module`, and what kind it is.
 fn plugin_of(module: &ModuleInstance) -> Option<(u16, String)> {
     let plugin = module.file.plugin.as_deref()?;
-    Some((module.type_id, if plugin.id.is_empty() { plugin.name.to_lowercase() } else { plugin.uid() }))
+    Some((
+        module.type_id,
+        if plugin.id.is_empty() {
+            plugin.name.to_lowercase()
+        } else {
+            plugin.uid()
+        },
+    ))
 }
 
 /// `song` with each map in it once, for its file; `None` where that is how it is.
@@ -228,8 +235,7 @@ pub fn link(song: &mut Song) -> bool {
             continue;
         };
         let same = |m: &&std::sync::Arc<ModuleInstance>| {
-            let named =
-                |p: &crate::song::plugin::PluginRef| p.same_identity(plugin);
+            let named = |p: &crate::song::plugin::PluginRef| p.same_identity(plugin);
             m.type_id == type_id && m.file.plugin.as_deref().is_some_and(named)
         };
         // The preset called as its own or as its channel, as the mapping named the song's; else the general one.

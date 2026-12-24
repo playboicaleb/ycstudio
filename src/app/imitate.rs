@@ -165,7 +165,13 @@ impl HoneydewApp {
             return;
         };
         let name = plugin.name.clone();
-        if self.mappings.iter().any(|of| of.module.file.plugin.as_deref().is_some_and(|p| p.same_identity(plugin))) {
+        if self.mappings.iter().any(|of| {
+            of.module
+                .file
+                .plugin
+                .as_deref()
+                .is_some_and(|p| p.same_identity(plugin))
+        }) {
             self.files.flash(format!("«{name}» ya se está mapeando"));
             return;
         }

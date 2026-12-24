@@ -975,7 +975,7 @@ globalThis.ycBeats = (() => {
     const edit = S.edit && allowed && !place.copies;
     stop();
     S.rack = { place, group, index, row, edit, beat: clone(shown(row, edit)), bar: 0, dirty: false, tip: -1 };
-    S.rack.playbackKey = playbackKey(S.rack.beat);
+    S.rack.playbackKey = playbackKey(S.rack.beat); S.rack.previousBars = S.rack.beat.bars;
     if (wide.matches) render();
     else drawRack();
   }
@@ -1000,14 +1000,15 @@ globalThis.ycBeats = (() => {
   const playbackKey = b => JSON.stringify([b.notes, b.bpm, b.bars, b.swing, b.sound, b.root, b.rows?.map(r => [r.sound, r.steps, r.tone, r.level])]);
   function touched() {
     const b = S.rack.beat;
-    if (b.preview && playbackKey(b) !== S.rack.playbackKey) {
-      delete b.preview;
+    if (b.preview && playbackKey(b) !== S.rack.playbackKey &&
+        !(b.previewBars && playbackKey({...b,bars:S.rack.previousBars}) === S.rack.playbackKey)) {
+      delete b.preview; delete b.previewBars;
     }
     if (b.snapshot && player.beat === b && playbackKey(b) !== S.rack.playbackKey) {
       const on = player.on;
       play(b, on).catch(failed);
     }
-    S.rack.playbackKey = playbackKey(b);
+    S.rack.playbackKey = playbackKey(b); S.rack.previousBars = b.bars;
     S.rack.dirty = true;
     if (!b.snapshot) refresh(b);
   }
@@ -1665,7 +1666,10 @@ globalThis.ycBeats = (() => {
     if (melody(beat)) beat.notes = beat.notes.filter((x) => x[0] < n);
     // Longer, it repeats what there was.
     else for (const r of beat.rows) r.steps = Array.from({ length: n }, (_, i) => r.steps[i % r.steps.length]);
-    if (beat.bars !== bars) delete beat.preview;
+    if (beat.bars !== bars && beat.preview) {
+      if (melody(beat) && bars > beat.bars) beat.previewBars ??= beat.bars;
+      else delete beat.preview;
+    }
     beat.bars = bars;
     for (const layer of beat.layers ?? []) resize(layer, bars);
   }
@@ -1734,7 +1738,7 @@ globalThis.ycBeats = (() => {
       const row = group[index];
       const edit = S.edit && !S.place.copies;
       S.rack = { place: S.place, group, index, row, edit, beat: clone(shown(row, edit)), bar, dirty: false, tip: -1 };
-      S.rack.playbackKey = playbackKey(S.rack.beat);
+      S.rack.playbackKey = playbackKey(S.rack.beat); S.rack.previousBars = S.rack.beat.bars;
       if (playing) player.beat = S.rack.beat;
       const genre = S.rack.beat.genre;
       if (S.genre && genre && !same(S.genre, genre)) S.genre = genre;

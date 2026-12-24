@@ -97,8 +97,11 @@ impl PluginRef {
     /// `format:id`, the identity plugin lists use.
     pub fn same_identity(&self, other: &Self) -> bool {
         if self.id.is_empty() || other.id.is_empty() {
-            return self.id.is_empty() && other.id.is_empty() && self.format == other.format
-                && self.vendor == other.vendor && self.name.eq_ignore_ascii_case(&other.name);
+            return self.id.is_empty()
+                && other.id.is_empty()
+                && self.format == other.format
+                && self.vendor == other.vendor
+                && self.name.eq_ignore_ascii_case(&other.name);
         }
         self.format == other.format && self.id == other.id
     }

@@ -217,7 +217,11 @@ fn insert(song: &mut Song, beat: &Beat, files: &ProjectFiles) -> Option<usize> {
     let mut events = Vec::new();
     if melody {
         for (i, &[step, len, key, vel]) in beat.notes.iter().take(MAX_HITS).enumerate() {
-            let (pan, slide) = beat.expression.get(i).copied().unwrap_or((Event::DEFAULT_PAN, false));
+            let (pan, slide) = beat
+                .expression
+                .get(i)
+                .copied()
+                .unwrap_or((Event::DEFAULT_PAN, false));
             if (0.0..last).contains(&step) {
                 events.push(Event::Note {
                     pos: (step * STEP).round() as u32,
@@ -333,7 +337,10 @@ pub fn render_beat(json: &str, rack: &[u8]) -> Option<Vec<u8>> {
     let files = ProjectFiles::default();
     let mut song = Song::default();
     let index = insert(&mut song, &beat, &files)?;
-    let entry = crate::zip::Entry { path: "rack-preview".into(), data: rack.to_vec() };
+    let entry = crate::zip::Entry {
+        path: "rack-preview".into(),
+        data: rack.to_vec(),
+    };
     restore(&mut song, index, &beat, &[entry])?;
     let read = crate::sample_cache::reader(&files);
     for m in &mut song.channels[index].rack.modules {
@@ -519,10 +526,12 @@ pub(super) fn export(
             .collect();
         if !notes.is_empty() {
             sources.push(index);
-            let expression: Vec<_> = played(LaneKind::Notes).filter_map(|(_, e)| match e {
-                Event::Note { pan, slide, .. } => Some((pan, slide)),
-                _ => None,
-            }).collect();
+            let expression: Vec<_> = played(LaneKind::Notes)
+                .filter_map(|(_, e)| match e {
+                    Event::Note { pan, slide, .. } => Some((pan, slide)),
+                    _ => None,
+                })
+                .collect();
             channels.push(json!({ "name": ch.name, "notes": notes, "expression": expression }));
         }
     }

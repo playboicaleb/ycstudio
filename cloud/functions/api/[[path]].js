@@ -1355,7 +1355,7 @@ async function createPlugin(request, env, user) {
   const wish = asked ? await env.DB.prepare("SELECT * FROM plugin_requests WHERE id = ? AND to_id = ? AND state = 'open'").bind(asked, user.id).first() : null;
   if (asked && !wish) fail(404, "Ese pedido ya no está");
   // A preset saved again (a plugin mapped again) takes the place of the one it was: its folder, and who it is shared with, stay.
-  const again = files.length === 1 && /\.flmpst$/i.test(files[0].path) ? await pluginPreset(env, user, source, name) : null;
+  const again = files.length === 1 && /\.flmpst$/i.test(files[0].path) ? await pluginPreset(env, user, source, name, files[0].hash) : null;
   const id = again ?? newId();
   const t = now();
   const statements = again ? [
@@ -1384,7 +1384,57 @@ async function createPlugin(request, env, user) {
 }
 
 // The folder of the user's own preset `name` of plugin `source`, or null.
-async function pluginPreset(env, user, source, name) {
+async function presetIdentity(env, hash) {
+  const {size} = await readyBlob(env, hash);
+  const cache = new Map();
+  async function slice(start, n) {
+    const out = new Uint8Array(n);
+    for (let done = 0; done < n;) {
+      const i = Math.floor((start + done) / CHUNK);
+      if (!cache.has(i)) cache.set(i, new Uint8Array(await new Response(await readPart(env, hash, i)).arrayBuffer()));
+      const pos = (start + done) % CHUNK;
+      const part = cache.get(i).subarray(pos, pos+n-done);
+      if (!part.length) fail(409, "Preset incompleto");
+      out.set(part, done);
+      done += part.length;
+    }
+    return new DataView(out.buffer);
+  }
+  for (let at = 0, count = 0; at+8 <= size && count++ < 32;) {
+    const header = await slice(at,8);
+    const end = at+8+header.getUint32(4,true);
+    if (end > size) break;
+    if (header.getUint32(0) === 0x504c5547) {
+      const view = await slice(at+8,Math.min(1024,end-at-8));
+      let i = 0;
+      function read() {
+        if (i+2 > view.byteLength) return "";
+        const n = view.getUint16(i,true);
+        i += 2+n;
+        return i <= view.byteLength ? new TextDecoder().decode(new Uint8Array(view.buffer,i-n,n)) : "";
+      }
+      const format = read(), id = read();
+      return format && id ? JSON.stringify([format,id]) : null;
+    }
+    at = end;
+  }
+  return null;
+}
+async function pluginPreset(env, user, source, name, hash) {
+  if (hash) {
+    const identity = await presetIdentity(env, hash);
+    const {results} = await env.DB.prepare(
+      `SELECT f.id, p.source, s.hash FROM plugins p JOIN sound_folders f ON f.id=p.folder_id
+       JOIN sounds s ON s.folder_id=f.id WHERE f.owner_id=? AND f.name=? AND s.name LIKE '%.flmpst'
+       ORDER BY p.percent DESC, p.created DESC`
+    ).bind(user.id,cleanName(name)).all();
+    for (const p of results) {
+      if (p.hash === hash && p.source === source) return p.id;
+      if (!identity && p.source !== source) continue;
+      if (await presetIdentity(env,p.hash) === identity) return p.id;
+    }
+    return null;
+  }
   const row = await env.DB.prepare(
     `SELECT sound_folders.id FROM plugins JOIN sound_folders ON sound_folders.id = folder_id
      WHERE owner_id = ?1 AND trim(source) = trim(?2) COLLATE NOCASE AND sound_folders.name = ?3
@@ -1580,6 +1630,7 @@ function cleanBeat(b, stored = null, nested = false) {
     const source = b.kept && stored?.snapshot ? stored : b;
     out.snapshot = sound(source.snapshot);
     out.preview = sound(source.preview);
+    if (out.preview && source.previewBars) out.previewBars = num(source.previewBars,1,bars,bars);
     out.instrument = text(source.instrument, 120);
     if (!out.snapshot) fail(400, "Rack no válido");
   }
