@@ -1292,6 +1292,7 @@ async function pluginRows(env, user) {
   const rows = await env.DB.prepare(
     `SELECT sound_folders.id, sound_folders.name, sound_folders.color, sound_folders.updated, sound_folders.owner_id, users.username AS owner,
        plugins.source, plugins.percent, plugins.created,
+       (SELECT hash FROM sounds WHERE folder_id = sound_folders.id AND name LIKE '%.flmpst' LIMIT 1) AS presetHash,
        (SELECT COUNT(*) FROM shares WHERE item_type = 'sound_folder' AND item_id = sound_folders.id) AS shared
      FROM plugins JOIN sound_folders ON sound_folders.id = plugins.folder_id JOIN users ON users.id = sound_folders.owner_id
      WHERE sound_folders.owner_id = ?1
@@ -1563,7 +1564,7 @@ function cleanBeat(b, stored = null, nested = false) {
   const num = (v, low, high, or) => (Number.isFinite(v) ? Math.min(high, Math.max(low, v)) : or);
   const sound = (s) => (s && /^[0-9a-f]{64}$/.test(s.hash) ? { hash: s.hash, name: text(s.name, 120) || "sonido.wav" } : null);
   const tip = (t) => (t && text(t.text, 1000) ? { text: text(t.text, 1000), bar: num(t.bar, 0, 8, 0) } : null);
-  const bars = num(b.bars, 1, 4, 2) | 0;
+  const bars = num(b.bars, 1, 16, 2) | 0;
   const out = {
     name: cleanName(b.name, 60),
     genre: text(b.genre, 40),
@@ -1583,8 +1584,9 @@ function cleanBeat(b, stored = null, nested = false) {
     if (!out.snapshot) fail(400, "Rack no válido");
   }
   if (Array.isArray(b.notes)) {
-    out.notes = b.notes.slice(0, 512).filter((n) => Array.isArray(n) && n.length === 4 && n.every(Number.isFinite))
-      .map(([at, len, key, vel]) => [num(at, 0, bars * 16 - 0.01, 0), num(len, 0.25, bars * 16, 1), num(key, 0, 127, 60) | 0, num(vel, 0, 1, 0.8)]);
+    if (b.notes.length > 4096) fail(413, "Demasiadas notas");
+    out.notes = b.notes.filter((n) => Array.isArray(n) && [4,6].includes(n.length) && n.every(Number.isFinite))
+      .map(([at, len, key, vel, pan, slide]) => [num(at, 0, bars * 16 - 0.000001, 0), num(len, 0.000001, 1024, 1), num(key, 0, 127, 60) | 0, num(vel, 0, 1, 0.8), ...(pan == null ? [] : [num(pan,0,255,127)|0, +!!slide])]);
     out.sound = b.kept && stored?.sound ? stored.sound : sound(b.sound);
     out.root = num(b.root, 0, 127, 60) | 0;
     out.tip = tip(b.tip);

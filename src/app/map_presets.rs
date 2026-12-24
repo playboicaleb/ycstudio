@@ -147,7 +147,7 @@ impl HoneydewApp {
         let mut module = std::borrow::Cow::Borrowed(module);
         if name != cloud::GENERAL
             && maps::has(&module)
-            && cloud::of(plugin).first().is_some_and(general)
+            && cloud::for_module(&module).first().is_some_and(general)
         {
             module.to_mut().file.custom_data = Some(maps::SHARED.to_vec());
         }

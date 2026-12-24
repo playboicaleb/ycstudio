@@ -36,8 +36,10 @@ awk -v lib=cloud/site/yc-lib.js -v beats=cloud/site/beats.js -v hook=cloud/site/
 grep -q 'ycstudioCloud' "$site/studio.html"
 gzip -9 -k -n -f "$site/studio.html"
 # The library page, with the shared code inline where it says <!-- yc-lib --> and <!-- yc-beats -->.
-awk -v lib=cloud/site/yc-lib.js -v beats=cloud/site/beats.js '
-    /<!-- yc-beats -->/ { print "<script>"; while ((getline line < beats) > 0) print line; print "</script>"; next }
+set -- "$dist"/*_bg.wasm
+engine=$(basename "$1" _bg.wasm)
+awk -v engine="$engine" -v lib=cloud/site/yc-lib.js -v beats=cloud/site/beats.js -v map="$map" '
+    /<!-- yc-beats -->/ { print map; print "<script>globalThis.ycEngineFile=\"./" engine "\";"; while ((getline line < beats) > 0) print line; print "</script>"; next }
     /<!-- yc-lib -->/ { print "<script>"; while ((getline line < lib) > 0) print line; print "</script>"; next }
     { print }' cloud/site/index.html >"$site/index.html"
 grep -q 'const ycLib' "$site/index.html"

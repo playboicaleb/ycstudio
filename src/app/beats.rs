@@ -69,6 +69,8 @@ struct Beat {
     /// A melody: its notes ([step, steps long, key, velocity]) and the sample that plays them, at `root`.
     #[serde(default)]
     notes: Vec<[f64; 4]>,
+    #[serde(default)]
+    expression: Vec<(u8, bool)>,
     file: Option<String>,
     root: Option<u8>,
     snapshot: Option<String>,
@@ -214,15 +216,16 @@ fn insert(song: &mut Song, beat: &Beat, files: &ProjectFiles) -> Option<usize> {
     let last = f64::from(content) * STEPS;
     let mut events = Vec::new();
     if melody {
-        for &[step, len, key, vel] in beat.notes.iter().take(MAX_HITS) {
+        for (i, &[step, len, key, vel]) in beat.notes.iter().take(MAX_HITS).enumerate() {
+            let (pan, slide) = beat.expression.get(i).copied().unwrap_or((Event::DEFAULT_PAN, false));
             if (0.0..last).contains(&step) {
                 events.push(Event::Note {
                     pos: (step * STEP).round() as u32,
-                    len_beats: (len.clamp(0.25, last) / 4.0),
+                    len_beats: (len.clamp(0.000001, 1024.0) / 4.0),
                     key: key.clamp(0.0, 127.0) as u8,
                     velocity: velocity(vel),
-                    pan: Event::DEFAULT_PAN,
-                    slide: false,
+                    pan,
+                    slide,
                 });
             }
         }
@@ -301,7 +304,7 @@ fn preview(
     use crate::render::{Remainder, Render, RenderRange, RenderSpec};
     let spec = RenderSpec {
         range: RenderRange::Selection,
-        remainder: Remainder::Cut,
+        remainder: Remainder::Wrap,
         normalize: false,
         high_quality: true,
         rate: 44100,
@@ -318,6 +321,31 @@ fn preview(
         }
     }
     Some(honeydew_audio::wav_writer::float32_wav(44100, &audio))
+}
+
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub fn render_beat(json: &str, rack: &[u8]) -> Option<Vec<u8>> {
+    let beat: Beat = serde_json::from_str(json).ok()?;
+    if !(1..=16).contains(&beat.bars) || beat.notes.is_empty() || rack.len() > MAX_BYTES as usize {
+        return None;
+    }
+    let files = ProjectFiles::default();
+    let mut song = Song::default();
+    let index = insert(&mut song, &beat, &files)?;
+    let entry = crate::zip::Entry { path: "rack-preview".into(), data: rack.to_vec() };
+    restore(&mut song, index, &beat, &[entry])?;
+    let read = crate::sample_cache::reader(&files);
+    for m in &mut song.channels[index].rack.modules {
+        if crate::song::plugin::is_plugin(m.type_id) && !crate::plugins::maps::has(m) {
+            return None;
+        }
+        crate::panels::cstm::load_dw_program(m, &read);
+    }
+    song.play_loop = Some((0, beat.bars * 4 * PPQ));
+    let mut cache = crate::sample_cache::SampleCache::default();
+    cache.load(&song, &read);
+    preview(&song, &cache, index)
 }
 
 fn snapshot(ch: &Channel, from: u32, to: u32) -> Option<Vec<u8>> {
@@ -491,7 +519,11 @@ pub(super) fn export(
             .collect();
         if !notes.is_empty() {
             sources.push(index);
-            channels.push(json!({ "name": ch.name, "notes": notes }));
+            let expression: Vec<_> = played(LaneKind::Notes).filter_map(|(_, e)| match e {
+                Event::Note { pan, slide, .. } => Some((pan, slide)),
+                _ => None,
+            }).collect();
+            channels.push(json!({ "name": ch.name, "notes": notes, "expression": expression }));
         }
     }
     let mut selected = song.clone();

@@ -148,7 +148,7 @@ impl HoneydewApp {
         }
         let name = super::map_presets::file_name(label);
         if name.eq_ignore_ascii_case(GENERAL)
-            || cloud::of(&plugin.name)
+            || cloud::for_module(&module)
                 .iter()
                 .any(|(_, n)| n.eq_ignore_ascii_case(&name))
         {
@@ -165,7 +165,7 @@ impl HoneydewApp {
             return;
         };
         let name = plugin.name.clone();
-        if self.mappings.iter().any(|of| of.name == name) {
+        if self.mappings.iter().any(|of| of.module.file.plugin.as_deref().is_some_and(|p| p.same_identity(plugin))) {
             self.files.flash(format!("«{name}» ya se está mapeando"));
             return;
         }
@@ -193,7 +193,7 @@ impl HoneydewApp {
             .filter(|_| !instrument)
             .map(|(source, _)| copy_name(source, &module));
         // The copy there is learns these presets, from the sound it was mapped at.
-        let general = (cloud::of(&name).first())
+        let general = (cloud::for_module(&module).first())
             .filter(|(_, preset)| instrument && preset == GENERAL)
             .and_then(|(uid, _)| match cloud::get(uid)?.kind {
                 cloud::Kind::Preset(general) => Some(general),
@@ -284,7 +284,7 @@ impl HoneydewApp {
             self.files.message = Some(vec![title, why]);
             return;
         }
-        let previous = cloud::of(&of.name)
+        let previous = cloud::for_module(&of.module)
             .into_iter()
             .filter(|(_, n)| n == GENERAL)
             .filter_map(|(uid, _)| cloud::get(uid))

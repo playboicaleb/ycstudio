@@ -68,7 +68,7 @@ pub fn shares(module: &ModuleInstance) -> bool {
 /// The name of the plugin of `module`, and what kind it is.
 fn plugin_of(module: &ModuleInstance) -> Option<(u16, String)> {
     let plugin = module.file.plugin.as_deref()?;
-    Some((module.type_id, plugin.name.to_lowercase()))
+    Some((module.type_id, if plugin.id.is_empty() { plugin.name.to_lowercase() } else { plugin.uid() }))
 }
 
 /// `song` with each map in it once, for its file; `None` where that is how it is.
@@ -120,10 +120,7 @@ pub fn complete(module: &mut ModuleInstance) -> bool {
     if has(module) {
         return true;
     }
-    let Some(plugin) = module.file.plugin.as_deref().map(|p| p.name.clone()) else {
-        return false;
-    };
-    let of = super::cloud::of(&plugin);
+    let of = super::cloud::for_module(module);
     let map = (of.first()).and_then(|(uid, _)| match super::cloud::get(uid)?.kind {
         super::cloud::Kind::Preset(map) if map.type_id == module.type_id => Some(map),
         _ => None,
@@ -232,7 +229,7 @@ pub fn link(song: &mut Song) -> bool {
         };
         let same = |m: &&std::sync::Arc<ModuleInstance>| {
             let named =
-                |p: &crate::song::plugin::PluginRef| p.name.eq_ignore_ascii_case(&plugin.name);
+                |p: &crate::song::plugin::PluginRef| p.same_identity(plugin);
             m.type_id == type_id && m.file.plugin.as_deref().is_some_and(named)
         };
         // The preset called as its own or as its channel, as the mapping named the song's; else the general one.

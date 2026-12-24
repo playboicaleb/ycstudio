@@ -229,7 +229,40 @@ globalThis.ycBeats = (() => {
     if (!player.beat && !player.live.size) media?.pause();
   }
   const player = { beat: null, timer: 0, seq: 0, on: null, ready: new Map(), queue: [], live: new Set(), hat: [] };
+  let engine;
+  async function studioEngine() {
+    if (globalThis.wasmBindings?.render_beat) return globalThis.wasmBindings;
+    if (!globalThis.ycEngineFile) throw Error("Abre la biblioteca web actualizada para escuchar este rack.");
+    return engine ??= (async () => {
+      const path = globalThis.ycEngineFile;
+      const mod = await import(path + ".js");
+      const res = await fetch(path + "_bg.wasm.gz");
+      if (!res.ok) throw Error("No se pudo cargar Studio");
+      let bytes = await res.arrayBuffer();
+      if (new Uint8Array(bytes)[0] === 31)
+        bytes = await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer();
+      await mod.default({module_or_path: bytes});
+      return mod;
+    })().catch(e => { engine = null; throw e; });
+  }
+  const expression = notes => notes.map(n => [n[4] ?? 127, !!n[5]]);
+  const renders = new WeakMap();
+  async function rackAudio(b) {
+    const key = playbackKey(b);
+    if (renders.get(b)?.key === key) return renders.get(b).audio;
+    const json = JSON.stringify({mode:"new", snapshot:"rack-preview", tempo:b.bpm, bars:b.bars,
+      notes:b.notes.map(n => n.slice(0,4)), expression:expression(b.notes)});
+    const [mod, bytes] = await Promise.all([studioEngine(), ycLib.getBlob(b.snapshot.hash)]);
+    const wav = mod.render_beat(json, bytes);
+    if (!wav?.length) throw Error("Este rack necesita Studio con los plugins instalados. Se conserva al guardar.");
+    const audio = await ctx.decodeAudioData(wav.slice().buffer);
+    if (key === playbackKey(b)) renders.set(b, {key,audio});
+    return audio;
+  }
   async function gather(beat) {
+    if (beat.snapshot && melody(beat) && !beat.preview) {
+      return beat.notes.length ? new Map([[beat, await rackAudio(beat)]]) : new Map();
+    }
     const ready = new Map();
     const wanted = beat.preview ? [[beat.preview, "Kick"]] : melody(beat) ? (beat.sound ? [[beat.sound, "Kick"]] : []) : beat.rows.filter((r) => r.steps.some(Boolean)).map((r) => [r.sound, builtinOf(r)]);
     await Promise.all(wanted.map(async ([s, b]) => ready.set(soundKey(s, b), await buffer(s, b))));
@@ -320,9 +353,9 @@ globalThis.ycBeats = (() => {
       while (at < ctx.currentTime + 0.16) {
         const s = step % (b.bars * 16);
         for (const part of [b, ...(b.layers ?? [])]) {
-        if (part.preview) {
-          const audio = ready.get(part.preview.hash);
-          if (s === 0 && audio) voice(audio, at, 1, audio.duration / (b.bars * 16 * len));
+        if (part.preview || (part.snapshot && melody(part))) {
+          const audio = ready.get(part.preview?.hash ?? part);
+          if (s === 0 && audio) voice(audio, at, 1);
           continue;
         }
         const late = s % 2 ? part.swing * 0.5 * len : 0;
@@ -433,7 +466,7 @@ globalThis.ycBeats = (() => {
     return svg;
   }
   const kitName = (beat) => {
-    if (beat.preview) return beat.instrument || "Audio de Studio";
+    if (beat.snapshot || beat.preview) return beat.instrument || "Audio de Studio";
     const sounds = melody(beat) ? [beat.sound] : beat.rows.map((r) => r.sound);
     if (sounds.some(Boolean)) return "Kit exacto";
     return beat.kept || beat.rows?.some((r) => r.kept) ? "Kit parecido" : "Kit YC";
@@ -969,11 +1002,14 @@ globalThis.ycBeats = (() => {
     const b = S.rack.beat;
     if (b.preview && playbackKey(b) !== S.rack.playbackKey) {
       delete b.preview;
-      stop();
-      toast("Preescucha modificada. Guarda de nuevo desde Studio para escuchar los efectos.");
     }
+    if (b.snapshot && player.beat === b && playbackKey(b) !== S.rack.playbackKey) {
+      const on = player.on;
+      play(b, on).catch(failed);
+    }
+    S.rack.playbackKey = playbackKey(b);
     S.rack.dirty = true;
-    refresh(S.rack.beat);
+    if (!b.snapshot) refresh(b);
   }
 
   function drawRack() {
@@ -1069,7 +1105,7 @@ globalThis.ycBeats = (() => {
       num(String(beat.bpm), "BPM", () => sheet("Velocidad", (box) => slider(box, "BPM", beat.bpm, [50, 200, 1], String, (v) => { beat.bpm = v; touched(); redrawTop(); }))),
       num(swing(), "Swing", () => sheet("Swing", (box) => slider(box, "Swing", beat.swing, [0, 1, 0.04], swing, (v) => { beat.swing = v; touched(); redrawTop(); }))),
     );
-    if (!wide.matches && beat.bars > 1) {
+    if (beat.bars > (wide.matches ? 2 : 1)) {
       const bars = el("div", "bt-bars");
       for (let i = 0; i < beat.bars; i++) bars.append(el("button", i === rack.bar ? "on" : "", beat.bars > 2 ? String(i + 1) : `Compás ${i + 1}`, () => { rack.bar = i; drawRack(); }));
       bar.append(bars);
@@ -1440,7 +1476,14 @@ globalThis.ycBeats = (() => {
     area.style.height = keys.style.height = `${(HIGH - LOW + 1) * KEY}px`;
     const hear = (k) => {
       wake();
-      if (beat.sound) taste(beat.sound, "Kick", 2 ** ((k - beat.root) / 12));
+      if (beat.snapshot) {
+        const id = ++audition, seq = player.seq;
+        rackAudio({...beat, bars:1, notes:[[0, 3, k, 0.8]]}).then(buf => {
+          if (id !== audition || seq !== player.seq) return;
+          if (lastVoice && player.live.has(lastVoice)) lastVoice.src.stop();
+          lastVoice = voice(buf, ctx.currentTime + 0.01, 1);
+        }).catch(failed);
+      } else if (beat.sound) taste(beat.sound, "Kick", 2 ** ((k - beat.root) / 12));
       else tone(k, ctx.currentTime + 0.01, 0.3, 0.8);
     };
     const place = (n) => {
@@ -1602,7 +1645,7 @@ globalThis.ycBeats = (() => {
       }, cls);
       if (!melody(beat)) act("🥁  Cambiar todo el kit, mismo ritmo", kitSheet);
       act("↔️  Largo: " + plural(beat.bars, "compás", "compases"), () =>
-        sheet("Largo", (sh, done) => sh.append(pills([1, 2, 4].map((n) => [n, plural(n, "compás", "compases")]), beat.bars, (n) => { resize(beat, n); rack.bar = 0; touched(); done(); drawRack(); }))));
+        sheet("Largo", (sh, done) => sh.append(pills([1, 2, 4, 8, 16].map((n) => [n, plural(n, "compás", "compases")]), beat.bars, (n) => { resize(beat, n); rack.bar = 0; touched(); done(); drawRack(); }))));
       if (edit) act("💾  Guardar mi copia", async () => { await saveCopy(); toast("Guardado en Mis copias ✓"); });
       if (edit && !row.fresh && place.own) act("🕘  Versiones anteriores", () => historySheet(row));
       if (place.own && !place.copies && row.draft && row.data) act("Botar el borrador", async () => { rack.dirty = false; await api(`beats/${row.id}`, "PUT", { page: place.page.id, beat: row.data }); await afterSave(row.id); });
@@ -1622,7 +1665,9 @@ globalThis.ycBeats = (() => {
     if (melody(beat)) beat.notes = beat.notes.filter((x) => x[0] < n);
     // Longer, it repeats what there was.
     else for (const r of beat.rows) r.steps = Array.from({ length: n }, (_, i) => r.steps[i % r.steps.length]);
+    if (beat.bars !== bars) delete beat.preview;
     beat.bars = bars;
+    for (const layer of beat.layers ?? []) resize(layer, bars);
   }
   function kitSheet() {
     const { beat } = S.rack;
@@ -1689,6 +1734,7 @@ globalThis.ycBeats = (() => {
       const row = group[index];
       const edit = S.edit && !S.place.copies;
       S.rack = { place: S.place, group, index, row, edit, beat: clone(shown(row, edit)), bar, dirty: false, tip: -1 };
+      S.rack.playbackKey = playbackKey(S.rack.beat);
       if (playing) player.beat = S.rack.beat;
       const genre = S.rack.beat.genre;
       if (S.genre && genre && !same(S.genre, genre)) S.genre = genre;
@@ -1723,7 +1769,7 @@ globalThis.ycBeats = (() => {
       json.snapshot = "rack-" + beat.snapshot.hash + ".flm";
       files.set(json.snapshot, ycLib.getBlob(beat.snapshot.hash));
     }
-    if (melody(beat)) Object.assign(json, { notes: beat.notes, file: await keep(beat.sound), root: beat.root });
+    if (melody(beat)) Object.assign(json, { notes: beat.notes.map(n => n.slice(0,4)), expression: expression(beat.notes), file: await keep(beat.sound), root: beat.root });
     else
       json.rows = await Promise.all(
         beat.rows.map(async (r) => ({
@@ -1908,9 +1954,9 @@ globalThis.ycBeats = (() => {
   }
   const plainName = (name) => name.replace(/ \([0-9a-f]{6}\)(?=\.[^.]+$|$)/, "");
   function fromSong(ch, bpm) {
-    const beat = { name: ch.name, genre: "", type: "estilo", bpm: Math.round(bpm), swing: ch.swing ?? 0, bars: 2, open: false, order: Date.now(), label: "" };
+    const beat = { name: ch.name, genre: "", type: "estilo", bpm, swing: ch.swing ?? 0, bars: 2, open: false, order: Date.now(), label: "" };
     if (ch.snapshot) Object.assign(beat, {snapshotFile: ch.snapshot, previewFile: ch.preview, instrument: ch.instrument});
-    if (ch.notes) return { ...beat, notes: ch.notes, sound: null, root: 60, tip: null };
+    if (ch.notes) return { ...beat, notes: ch.notes.map((n,i) => ch.expression?.[i] ? [...n, ch.expression[i][0], +ch.expression[i][1]] : n), sound: null, root: 60, tip: null };
     const names = new Set();
     beat.rows = ch.rows.slice(0, 16).map((r) => {
       let name = plainName(r.name).slice(0, 36);

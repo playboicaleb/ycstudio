@@ -65,8 +65,7 @@ pub(super) struct Done {
 
 /// The presets of `module`'s plugin, if it was mapped: uid and name.
 pub(super) fn presets(module: &ModuleInstance) -> Vec<(&'static str, String)> {
-    let plugin = plugins::cloud::plugin_of(module);
-    plugin.map_or_else(Vec::new, |p| plugins::cloud::of(&p))
+    plugins::cloud::for_module(module)
 }
 
 /// Whether `module`'s card is a mapped plugin's: its presets listed and its knobs round.

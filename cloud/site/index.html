@@ -458,6 +458,39 @@
     go();
   }
 
+  // FLMPST stores a PLUG chunk after the map. Skip binary payloads by their declared sizes.
+  function pluginIdentity(bytes) {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
+    const decode = new TextDecoder();
+    for (let i = 0; i + 8 <= bytes.length;) {
+      const end = i + 8 + view.getUint32(i+4,true);
+      if (end > bytes.length) break;
+      if (view.getUint32(i) === 0x504c5547) {
+        let pos = i+8;
+        const read = () => {
+          if (pos+2 > end) return "";
+          const len = view.getUint16(pos,true);
+          pos += 2;
+          pos += len;
+          return pos <= end ? decode.decode(bytes.subarray(pos-len,pos)) : "";
+        };
+        const format = read(), id = read();
+        if (format && id) return JSON.stringify([format,id]);
+        break;
+      }
+      i = end;
+    }
+    return null;
+  }
+  async function identifyPlugins(plugins) {
+    await ycLib.each(plugins.filter(p => p.presetHash), 3, async p => {
+      const key = "ycPluginId:" + p.presetHash;
+      try {
+        p.identity = localStorage.getItem(key) || pluginIdentity(await ycLib.getBlob(p.presetHash));
+        if (p.identity) localStorage.setItem(key,p.identity);
+      } catch { /* keep unidentifiable presets accessible */ }
+    });
+  }
   async function load() {
     const beats = state.kind === "beats";
     $("beats").classList.toggle("hidden", !beats);
@@ -477,6 +510,8 @@
         state.data = { shared: true, access: "read", path: [], folders: songs.folders, songs: songs.songs, soundFolders: sounds.folders, sounds: sounds.sounds };
       } else if (state.kind === "plugins") {
         const d = await api("plugins");
+        await identifyPlugins(d.plugins);
+        if (state.kind !== "plugins") return;
         state.data = { ...d, access: "own", path: [], folders: [], songs: [], soundFolders: [], sounds: [] };
       } else if (state.kind === "requests") {
         const d = await api("requests");
@@ -649,7 +684,7 @@
     const groups = new Map();
     for (const p of [...data.plugins].sort(by)) {
       // A copy of the user's own plugin has its row too, with how alike it is; in the editor it is one more preset.
-      const at = own.has(p.source) || isCopy(p) ? p.id : p.source.trim().toLowerCase();
+      const at = p.identity ?? (own.has(p.source) || isCopy(p) ? p.id : p.source.trim().toLowerCase());
       groups.set(at, [...(groups.get(at) ?? []), p]);
     }
     for (const presets of groups.values()) {
@@ -679,7 +714,7 @@
       cover.style.background = COLORS[(presets[0].color || 0) % COLORS.length];
       cover.textContent = source === "Skatotune" ? "🎤" : "🎹";
       // A tap opens the plugin, with its keys and knobs; its presets are on its card there.
-      const first = presets.find((p) => p.name === "General") ?? presets[0];
+      const first = presets.filter(p => p.name === "General").sort((a,b) => (b.percent ?? -1) - (a.percent ?? -1))[0] ?? presets[0];
       const open = () => openPlugin(first);
       const menu = () =>
         sheet(source, (box, close) => {
