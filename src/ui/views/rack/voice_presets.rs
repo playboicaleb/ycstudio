@@ -193,13 +193,12 @@ pub(super) const PRESETS: [Preset; 9] = [
             ]
         },
     },
-    // The owner's own, from BandLab: its compressor, delay and brightness, with less boom and less hiss between phrases.
+    // The owner's own, from BandLab: its compressor, gate, delay and brightness, with less boom.
     Preset {
         name: "PARTYNEXTDOOR",
         about: "R&B oscuro, brillante y limpia",
         chain: || {
             vec![
-                gate(-42.),
                 autotune(5., 0., 0.1),
                 (
                     COMPRESSOR,
@@ -213,6 +212,7 @@ pub(super) const PRESETS: [Preset; 9] = [
                         (7, 0.),
                     ],
                 ),
+                gate(-36.),
                 tone([
                     (Low, 303., 1., -8.4),
                     (Bell, 1155., 0.87, 3.9),
@@ -271,10 +271,10 @@ fn tone(bands: [(Kind, f32, f32, f32); deq::BANDS]) -> Fx {
 fn gate(threshold: f32) -> Fx {
     let params = [
         (1, (threshold + 60.0) / 66.0),
-        (2, 0.3),
-        (3, 0.002),
-        (5, 0.12),
-        (8, 0.08),
+        (2, 0.213),
+        (3, 0.005),
+        (5, 0.2),
+        (8, 0.02),
     ];
     (GATE, params.to_vec())
 }
