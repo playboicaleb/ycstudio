@@ -432,6 +432,16 @@ pub(super) fn show(
         };
         if response.changed() {
             done.moved.push(param as i32);
+            // A band is used once one of its knobs is turned, as in the plugin.
+            for &(switch, on) in knob.map_or(&[][..], |k| &k.wakes) {
+                let Some(at) = module.params.get_mut(switch) else {
+                    continue;
+                };
+                if (*at >= 0.5) != (on >= 0.5) {
+                    *at = on;
+                    done.moved.push(switch as i32);
+                }
+            }
         }
         if response.is_pointer_button_down_on() || response.changed() {
             done.pressed = Some(param as i32);

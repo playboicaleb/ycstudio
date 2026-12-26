@@ -1077,7 +1077,9 @@ impl SidePanel {
 
                 // Drags and the wheel scroll; rows sense clicks only, so a drag that starts on one still scrolls.
                 let rows = rows(self.search.query());
-                let content_h = rows.len() as f32 * row_h;
+                // On the web page the way back to the library stands over the last row: it scrolls clear of it.
+                let clear = if cfg!(target_arch = "wasm32") { 1 } else { 0 };
+                let content_h = (rows.len() + clear) as f32 * row_h;
                 if std::mem::take(&mut self.reveal)
                     && let Some(i) = rows.iter().position(|r| r.picked)
                 {

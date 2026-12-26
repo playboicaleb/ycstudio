@@ -17,6 +17,8 @@ pub struct Knob {
     pub param: usize,
     /// What the plugin shows along its turn, evenly spread.
     pub texts: Vec<String>,
+    /// The params that have to be moved for this one to do anything, and where: an equalizer's band is off until used.
+    pub wakes: Vec<(usize, f32)>,
 }
 
 impl Knob {
@@ -170,18 +172,26 @@ pub fn knobs(module: &ModuleInstance) -> Option<Rc<Vec<Knob>>> {
                 .map(|k| Knob {
                     param: 1 + k.param as usize,
                     texts: k.texts,
+                    wakes: Vec::new(),
                 })
                 .collect(),
-            _ if data.starts_with(eqmap::MAGIC) => (eqmap::Map::head(data)?.0.knobs.into_iter())
-                .map(|k| Knob {
-                    param: 1 + k.param,
-                    texts: k.texts,
-                })
-                .collect(),
+            _ if data.starts_with(eqmap::MAGIC) => {
+                let map = eqmap::Map::head(data)?.0;
+                (map.knobs.iter())
+                    .map(|k| Knob {
+                        param: 1 + k.param,
+                        texts: k.texts.clone(),
+                        wakes: (map.asleep(k.param).into_iter())
+                            .map(|(param, value)| (1 + param, value))
+                            .collect(),
+                    })
+                    .collect()
+            }
             _ => (corrector(module)?.links.into_iter())
                 .map(|l| Knob {
                     param: 1 + l.knob,
                     texts: l.texts,
+                    wakes: Vec::new(),
                 })
                 .collect(),
         };

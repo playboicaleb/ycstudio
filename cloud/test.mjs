@@ -265,6 +265,10 @@ test("a recorded plugin is shared, listed for the editor, and answers a friend's
   await ok(await ana("PUT", `blobs/${sha(font)}`, font));
   const { plugin } = await ok(await ana("POST", "plugins", { name: "Keys", source: "Instalado", files: [{ path: "Keys.sf2", hash: sha(font) }] }));
   assert.equal((await ok(await ana("GET", "sounds/all"))).plugins.find((p) => p.id === plugin.id).main, "Keys.sf2");
+  // One with that name in another plugin is not one of them.
+  const other = (await ok(await ana("POST", "plugins", { name: "Pad", source: "Hybrid", files: [{ path: "Pad.sf2", hash: sha(font) }] }))).plugin;
+  assert.equal((await ok(await ana("GET", "sounds/all"))).plugins.find((p) => p.id === other.id).folder, "Pad");
+  await ok(await ana("DELETE", `sound-folders/${other.id}`));
   await ok(await ana("DELETE", `sound-folders/${plugin.id}`));
   const library = await ok(await ana("GET", "plugins"));
   assert.deepEqual(library.plugins.map((p) => [p.folder, p.source, p.percent]), [["Pad", "Serum", 97], ["Pad (2)", "Serum", 97]]);

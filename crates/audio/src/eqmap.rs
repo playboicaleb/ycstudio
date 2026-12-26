@@ -184,6 +184,23 @@ impl Map {
         out
     }
 
+    /// The switches that stood off when it was mapped and keep `knob` from being heard, and where they are on.
+    pub fn asleep(&self, knob: usize) -> Vec<(usize, f32)> {
+        let mut out = Vec::new();
+        for band in self.bands.iter().filter(|b| b.knobs.contains(&knob)) {
+            let switch = |&(at, up): &(usize, bool)| (band.knobs[at], up);
+            // A switch is turned by itself, not by another.
+            if band.switches.iter().any(|s| switch(s).0 == knob) {
+                continue;
+            }
+            out.extend((band.switches.iter().map(switch)).filter_map(|(at, up)| {
+                let stood = *self.stands.get(at)? >= 0.5;
+                (stood != up).then_some((at, f32::from(u8::from(up))))
+            }));
+        }
+        out
+    }
+
     pub fn write(&self) -> Option<Vec<u8>> {
         let json = serde_json::to_vec(self).ok()?;
         let mut out = MAGIC.to_vec();
@@ -1722,6 +1739,9 @@ mod tests {
         let read = Map::read(&map.write().unwrap()).unwrap();
         assert_eq!(read, map);
         assert!(Map::read(&map.write().unwrap()[..40]).is_none());
+        // Turning one of its knobs has to use it; whether it is enabled is left alone.
+        assert_eq!(map.asleep(3), [(0, 1.0)]);
+        assert!(map.asleep(0).is_empty());
         // Not used, or not enabled, a band's knobs do nothing.
         for (used, enabled) in [(0.0, 1.0), (1.0, 0.0), (0.0, 0.0)] {
             let mut values = map.stands.clone();

@@ -1300,13 +1300,14 @@ async function pluginRows(env, user) {
        OR sound_folders.id IN (SELECT item_id FROM shares WHERE item_type = 'sound_folder' AND user_id = ?1)
      ORDER BY sound_folders.owner_id != ?1, plugins.created`,
   ).bind(user.id).all();
-  // Each one's own folder name for the editor: two with one name are told apart.
+  // Each one's own folder name for the editor, in its plugin's folder: two with one name there are told apart.
   const taken = new Set();
   for (const p of rows.results) {
+    const at = (name) => `${p.source ?? ""}/${name}`.toLowerCase();
     const base = p.owner_id === user.id ? p.name : `${p.name} (@${p.owner})`;
     let folder = base;
-    for (let n = 2; taken.has(folder.toLowerCase()); n++) folder = `${base} (${n})`;
-    taken.add(folder.toLowerCase());
+    for (let n = 2; taken.has(at(folder)); n++) folder = `${base} (${n})`;
+    taken.add(at(folder));
     p.folder = folder;
   }
   return rows.results;
