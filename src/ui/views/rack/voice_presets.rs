@@ -2,7 +2,7 @@
 //! same on the phone and on the computer. The next one takes the last one's place: its modules are known by their
 //! [`CATEGORY`], which the song keeps.
 
-use honeydew_audio::autotune as tune;
+use honeydew_audio::{autotune as tune, dynamic_eq as deq};
 
 use crate::song::{Channel, ModuleInstance};
 use crate::ui::{modules_browser::InsertAt, rack};
@@ -15,6 +15,7 @@ const DISTORTION: u16 = 6;
 const COMPRESSOR: u16 = 8;
 const CHORUS: u16 = 11;
 const TAPE_DELAY: u16 = 18;
+const GATE: u16 = 27;
 const LIMITER: u16 = 28;
 const REVERB: u16 = 32;
 const DE_ESSER: u16 = 1006;
@@ -28,7 +29,7 @@ pub(super) struct Preset {
     chain: fn() -> Vec<Fx>,
 }
 
-pub(super) const PRESETS: [Preset; 8] = [
+pub(super) const PRESETS: [Preset; 9] = [
     Preset {
         name: "Limpia",
         about: "Clara y pareja, afinación suave",
@@ -192,6 +193,40 @@ pub(super) const PRESETS: [Preset; 8] = [
             ]
         },
     },
+    // The owner's own, from BandLab: its compressor, delay and brightness, with less boom and less hiss between phrases.
+    Preset {
+        name: "PARTYNEXTDOOR",
+        about: "R&B oscuro, brillante y limpia",
+        chain: || {
+            vec![
+                gate(-42.),
+                autotune(5., 0., 0.1),
+                (
+                    COMPRESSOR,
+                    // -25.3 dB, 3.9:1, 1 ms, 69 ms.
+                    vec![
+                        (1, 0.3675),
+                        (2, 0.391),
+                        (3, 0.141),
+                        (4, 0.347),
+                        (5, 0.),
+                        (7, 0.),
+                    ],
+                ),
+                tone([
+                    (Low, 303., 1., -8.4),
+                    (Bell, 1155., 0.87, 3.9),
+                    (Bell, 2254., 4.31, 4.1),
+                    (High, 10714., 1., 13.),
+                ]),
+                (DE_ESSER, vec![(1, 0.699), (2, 0.4), (3, 0.458)]),
+                // 104 ms.
+                delay(0.3225, 0.15, 0.9),
+                reverb(0.35, 0.17),
+                limit(17.),
+            ]
+        },
+    },
 ];
 
 /// An EQ band's kind.
@@ -215,6 +250,33 @@ fn eq(bands: [(Kind, f32, f32); 4]) -> Fx {
         ]
     };
     (EQ, bands.into_iter().enumerate().flat_map(params).collect())
+}
+
+/// [`eq`] with each band's Q before its dB, up to 18 of them.
+fn tone(bands: [(Kind, f32, f32, f32); deq::BANDS]) -> Fx {
+    let params = |(b, (kind, hz, q, db)): (usize, (Kind, f32, f32, f32))| {
+        [
+            (deq::band(b, deq::ON), 1.0),
+            (deq::band(b, deq::SHAPE), [0.5, 0.0, 1.0][kind as usize]),
+            (deq::band(b, deq::FREQUENCY), (hz / 20.0).log(1000.0)),
+            (deq::band(b, deq::Q), (q / 0.1).log(100.0)),
+            (deq::band(b, deq::GAIN), 0.5 + db / 36.0),
+        ]
+    };
+    let params = bands.into_iter().enumerate().flat_map(params).collect();
+    (deq::DYNAMIC_EQ, params)
+}
+
+/// Shuts out the room and its hiss, under `threshold` dB, which what comes after would lift.
+fn gate(threshold: f32) -> Fx {
+    let params = [
+        (1, (threshold + 60.0) / 66.0),
+        (2, 0.3),
+        (3, 0.002),
+        (5, 0.12),
+        (8, 0.08),
+    ];
+    (GATE, params.to_vec())
 }
 
 /// Over `threshold` dB. Its auto gain is off, which is all there before it grips: [`limit`] gives the loudness back.

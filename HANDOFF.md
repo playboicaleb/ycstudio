@@ -163,6 +163,9 @@ Update this file after each task (DONE + commit hash). The full task description
     of this: the page falls back to what it sent. A beat can hold drums and melodies together (`layers`); a melody has no
     steps in the rack, its underlined name opens the piano roll. `hit` marks notes that are one sample on one key (sounds
     from an .flp), shown as steps. Favourites are in `beat_stars`.
+6v. DONE Voice preset "PARTYNEXTDOOR" (`voice_presets.rs`), the owner's BandLab preset: a gate, Auto-Tune's laws at Retune 5,
+    BandLab's compressor and 104 ms delay, and a tone fitted on the owner's own take against BandLab's render of it.
+    Checked by numbers only, not by ear.
 
 ## Task details
 
