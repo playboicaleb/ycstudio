@@ -74,6 +74,10 @@ Update this file after each task (DONE + commit hash). The full task description
      formant, Throat Length only in part.
    - Correctors: `autotune_map.rs` finds which Skatotune knob does what each of theirs does. 91% against a made-up
      corrector; not tried yet with Auto-Tune Pro.
+   - 2026-12-26, dynamic equalizers: `crates/audio/src/eq_dynamics.rs`, laws from 79 takes of the real Pro-Q 4 (knee,
+     attack, release, each band's detector). The mapper finds the knobs by name and keeps them only if the copy gets
+     closer to the plugin with them. 24 random voice takes not used for the laws: 94.8% (82.4% without). Its "Dynamics
+     Auto" switch shows the opposite of what it does, so which side is which is heard, not read. Cuts have none.
    - The map is the plugin module's own state (`YCAMAP1` / `YCTUNE1`), so the copy is the same plugin where the real
      one is missing. The song's presets are kept under their channel's names, plus "General".
    - Hybrid 3 on the user's Mac taught two things: it lists 2,080 parameters that only stand for MIDI controllers

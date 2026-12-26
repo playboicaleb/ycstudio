@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::automap_make::{Audio, Fail, mean};
 use crate::autotune_map::{Listed, RATE};
+use crate::eq_dynamics::{self, Dynamics};
 use crate::multisample::likeness;
 use crate::slicer::fft;
 use crate::{ExternalEffect, ProcessContext};
@@ -82,6 +83,9 @@ pub struct Map {
     /// The knobs that do something else, which the copy does not.
     pub missing: Vec<String>,
     pub likeness: f32,
+    /// What its bands do as the sound gets louder.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dynamics: Vec<eq_dynamics::Band>,
     #[serde(skip)]
     pub curves: Vec<i16>,
 }
@@ -321,6 +325,7 @@ pub struct Equalized {
     input: [Vec<f64>; 2],
     output: [Vec<f32>; 2],
     at: usize,
+    dynamics: Dynamics,
 }
 
 impl Equalized {
@@ -341,6 +346,7 @@ impl Equalized {
             input: Default::default(),
             output: Default::default(),
             at: 0,
+            dynamics: Dynamics::default(),
         };
         new.reset();
         new
@@ -397,10 +403,13 @@ impl ExternalEffect for Equalized {
             && *v != value
         {
             (*v, self.moved) = (value, true);
+            self.dynamics
+                .turn(&self.map.dynamics, &self.values, self.rate as f32);
         }
     }
 
     fn process(&mut self, left: &mut [f32], right: &mut [f32], _context: ProcessContext) {
+        self.dynamics.process(left, right, self.rate as f32);
         for (l, r) in left.iter_mut().zip(right) {
             self.input[0][PART + self.at] = f64::from(*l);
             self.input[1][PART + self.at] = f64::from(*r);
@@ -420,6 +429,9 @@ impl ExternalEffect for Equalized {
         self.input = [vec![0.0; FRAME], vec![0.0; FRAME]];
         self.output = [vec![0.0; PART], vec![0.0; PART]];
         self.at = 0;
+        self.dynamics.reset();
+        self.dynamics
+            .turn(&self.map.dynamics, &self.values, self.rate as f32);
     }
 }
 
@@ -1081,6 +1093,101 @@ impl Bench<'_, '_> {
         Some(Table { shape, axes, first })
     }
 
+    /// What its bands do as the sound gets louder, where knobs that say so do it as [`eq_dynamics`] does; `Some(None)`
+    /// where they do not, or something else.
+    fn dynamics(&mut self, map: &Map) -> Option<Option<Vec<eq_dynamics::Band>>> {
+        let mut bands: std::collections::BTreeMap<u32, Vec<(usize, String)>> = Default::default();
+        for (i, knob) in self.listed.iter().enumerate().filter(|(_, k)| !k.skip) {
+            if let Some((name, number)) = numbered(&knob.name) {
+                bands.entry(number).or_default().push((i, name));
+            }
+        }
+        let listed = self.listed;
+        let found = bands.values().filter_map(|knobs| {
+            let of: Vec<_> = (knobs.iter())
+                .map(|(i, name)| (*i, name.as_str(), &listed[*i].texts[..]))
+                .collect();
+            eq_dynamics::find(&of)
+        });
+        let mut found: Vec<eq_dynamics::Band> = found.collect();
+        let Some(first) = found.first().cloned() else {
+            return Some(None);
+        };
+        // The first band says it for the rest: on, in the middle of what is heard, and moving well.
+        let mut on: Moved = (first.switches.iter())
+            .map(|&(knob, up)| (knob, f32::from(u8::from(up))))
+            .collect();
+        on.push((first.hz.knob, first.hz.near(900.0)));
+        on.push((first.range.knob, first.range.near(-18.0)));
+        let mut voice = |moved: &Moved| match (self.play)(moved, Feed::Voice) {
+            Ok(audio) => Some(Some(audio)),
+            Err(Fail::Skip) => Some(None),
+            Err(Fail::Stop) => None,
+        };
+        // Which side of its switch leaves the threshold alone is heard: what it is called may be wrong.
+        let mut auto = None;
+        if let Some((knob, _)) = first.auto {
+            for up in [false, true] {
+                let mut heard = Vec::new();
+                for db in [-45.0, -20.0] {
+                    let mut moved = Self::with(&on, knob, f32::from(u8::from(up)));
+                    moved = Self::with(&moved, first.threshold.knob, first.threshold.near(db));
+                    heard.push(voice(&moved)?);
+                }
+                if let [Some(a), Some(b)] = &heard[..]
+                    && likeness([&a[0], &a[1]], [&b[0], &b[1]], RATE) > 0.999
+                {
+                    auto = Some(up);
+                }
+            }
+        }
+        for band in &mut found {
+            band.auto = (band.auto).and_then(|(knob, _)| auto.map(|up| (knob, up)));
+        }
+        let with = Map {
+            dynamics: found.clone(),
+            ..map.clone()
+        };
+        let mut won = Vec::new();
+        for (range, threshold, hz) in [
+            (-18.0, -30.0, 900.0),
+            (12.0, -35.0, 400.0),
+            (-10.0, -40.0, 2500.0),
+        ] {
+            let mut moved = on.clone();
+            for (knob, value) in [
+                (first.range.knob, first.range.near(range)),
+                (first.threshold.knob, first.threshold.near(threshold)),
+                (first.hz.knob, first.hz.near(hz)),
+            ]
+            .into_iter()
+            .chain(
+                first
+                    .auto
+                    .and_then(|a| Some((a.0, f32::from(u8::from(!auto?))))),
+            ) {
+                moved = Self::with(&moved, knob, value);
+            }
+            let Some(real) = voice(&moved)? else {
+                continue;
+            };
+            let mut values = map.stands.clone();
+            for &(knob, value) in &moved {
+                values[knob] = value;
+            }
+            let copy = |map: &Map| {
+                let mut ours = [self.melody.clone(), self.melody.clone()];
+                let [left, right] = &mut ours;
+                Equalized::new(map.clone(), &values, RATE as f32).process(left, right, CONTEXT);
+                likeness([&ours[0], &ours[1]], [&real[0], &real[1]], RATE)
+            };
+            won.push((copy(&with), copy(map)));
+        }
+        let (ours, still) = won.iter().fold((0.0, 0.0), |s, w| (s.0 + w.0, s.1 + w.1));
+        let n = won.len() as f32;
+        Some((n > 0.0 && ours / n > 0.85 && ours > still + 0.02 * n).then_some(found))
+    }
+
     /// The knobs that are heard by themselves, in groups of those that change what the others do; one not heard goes
     /// with the first it changes.
     fn groups(&mut self, knobs: &[usize]) -> Option<Vec<Vec<usize>>> {
@@ -1375,6 +1482,31 @@ pub fn make(
             texts: listed[i].texts.clone(),
         })
         .collect();
+
+    progress("escuchando si sus bandas se mueven con el sonido", 0.85);
+    let moving = bench.dynamics(&map).ok_or_else(String::new)?;
+    if let Some(moving) = moving {
+        let mut own: Vec<usize> = moving.iter().flat_map(|b| b.knobs()).collect();
+        own.extend(moving.iter().flat_map(|b| &b.switches).map(|s| s.0));
+        for param in own {
+            if map.knobs.iter().all(|k| k.param != param) {
+                map.knobs.push(Knob {
+                    param,
+                    name: listed[param].name.clone(),
+                    texts: listed[param].texts.clone(),
+                });
+            }
+        }
+        // Each band's together, as the plugin lists them.
+        let band = |k: &Knob| numbered(&k.name).map_or(u32::MAX, |n| n.1);
+        map.knobs.sort_by_key(band);
+        map.dynamics = moving;
+        for knob in &map.knobs {
+            if let Some((name, _)) = numbered(&knob.name) {
+                solos.remove(&name);
+            }
+        }
+    }
 
     // One that does other things too would be a copy that says it is what it is not. A band like another does the same.
     let voice = |bench: &mut Bench, moved: &[(usize, f32)]| match (bench.play)(moved, Feed::Voice) {
@@ -1758,6 +1890,96 @@ mod tests {
     #[test]
     fn what_is_more_than_equalizing_is_left_out() {
         mapped(Also::Everything);
+    }
+
+    /// One whose bands move with the sound keeps moving in the copy, though its switch says the opposite of what it does.
+    #[test]
+    fn a_dynamic_equalizer_moves() {
+        let texts = |f: &dyn Fn(f32) -> String| (0..=100).map(|i| f(i as f32 / 100.0)).collect();
+        let knobs: Vec<Listed> = [
+            ("Used", 0.0, 1, vec!["Unused".into(), "Used".into()]),
+            (
+                "Frequency",
+                0.5,
+                0,
+                texts(&|v| format!("{:.1} Hz", 40.0 * 300f32.powf(v))),
+            ),
+            (
+                "Gain",
+                0.5,
+                0,
+                texts(&|v| format!("{:.2} dB", 60.0 * v - 30.0)),
+            ),
+            (
+                "Q",
+                0.5,
+                0,
+                texts(&|v| format!("{:.3}", 0.1 * 100f32.powf(v))),
+            ),
+            (
+                "Dynamic Range",
+                0.5,
+                0,
+                texts(&|v| format!("{:.2} dB", 60.0 * v - 30.0)),
+            ),
+            (
+                "Threshold",
+                0.6,
+                0,
+                texts(&|v| format!("{:.1} dB", 80.0 * v - 80.0)),
+            ),
+            (
+                "Dynamics Auto",
+                1.0,
+                1,
+                vec!["Auto".into(), "Manual".into()],
+            ),
+        ]
+        .into_iter()
+        .map(|(name, value, steps, texts)| Listed {
+            texts,
+            ..knob(&format!("Band 1 {name}"), value, steps)
+        })
+        .collect();
+        let of: Vec<_> = (knobs.iter().enumerate())
+            .map(|(i, k)| (i, k.name.trim_start_matches("Band 1 "), &k.texts[..]))
+            .collect();
+        let mut band = eq_dynamics::find(&of).unwrap();
+        assert_eq!(band.auto, Some((6, false)));
+        band.auto = Some((6, true));
+        let stands: Vec<f32> = knobs.iter().map(|k| k.value).collect();
+        let mut play = |moved: &[(usize, f32)], feed: Feed| {
+            let mut v = stands.clone();
+            moved.iter().for_each(|&(i, x)| v[i] = x);
+            let click = |level| {
+                (0..16_384)
+                    .map(|i| if i == 0 { level } else { 0.0 })
+                    .collect()
+            };
+            let mut x: Audio = match feed {
+                Feed::Voice => [crate::autotune_map::melody(), crate::autotune_map::melody()],
+                Feed::Click(level) => [click(level), click(level)],
+                Feed::Left(level) => [click(level), click(0.0)],
+            };
+            let mut dynamics = Dynamics::default();
+            dynamics.turn(std::slice::from_ref(&band), &v, RATE as f32);
+            let [left, right] = &mut x;
+            dynamics.process(left, right, RATE as f32);
+            if v[0] >= 0.5 {
+                let (hz, db) = (
+                    40.0 * 300f64.powf(v[1].into()),
+                    60.0 * f64::from(v[2]) - 30.0,
+                );
+                let q = 0.1 * 100f64.powf(v[3].into());
+                x.iter_mut().for_each(|x| bell(x, hz, db, q));
+            }
+            Ok(x)
+        };
+        let (map, _) = make("Moves", &knobs, &mut play, &mut |_, _| {}).unwrap();
+        assert_eq!(map.dynamics.len(), 1, "missing {:?}", map.missing);
+        assert_eq!(map.dynamics[0].auto, Some((6, true)));
+        assert!(map.missing.is_empty(), "{:?}", map.missing);
+        assert!(map.knobs.iter().any(|k| k.name == "Band 1 Threshold"));
     }
 
     #[test]
