@@ -9,6 +9,7 @@ use honeydew_audio::automap_make::{
 };
 use honeydew_audio::autotune_map;
 use honeydew_audio::eqmap::{self, Feed};
+use honeydew_audio::levelmap;
 
 use crate::remote::{About, Remote};
 
@@ -75,11 +76,23 @@ pub fn map(
             )?)
         }
         false => {
-            let made = equalizer(name, listed, &mut |ask| remote.take(ask), tell);
+            let play = &mut |ask| remote.take(ask);
+            // An equalizer's bands may move with the level too, and it maps them as such.
+            let levels = !eqmap::has_bands(listed) && levelmap::levels(&mut through(play));
+            let made = match levels {
+                true => leveler(name, listed, play, tell),
+                // One that stands idle (a threshold all the way up) shows what it is only when turned.
+                false => equalizer(name, listed, play, tell).or_else(|why| {
+                    match !why.is_empty() && levelmap::may_level(listed, &mut through(play)) {
+                        true => leveler(name, listed, play, tell).map_err(|_| why),
+                        false => Err(why),
+                    }
+                }),
+            };
             Some(made.map_err(|why| match why.is_empty() {
                 true => "El plugin se cierra al mover sus perillas".to_owned(),
                 false => format!(
-                    "{}. {why}. Por ahora solo sé mapear instrumentos, correctores de voz y ecualizadores, así que no hice una copia que sonaría mal.",
+                    "{}. {why}. Por ahora solo sé mapear instrumentos, correctores de voz, ecualizadores y compresores, así que no hice una copia que sonaría mal.",
                     sort(&about.features)
                 ),
             })?)
@@ -179,13 +192,11 @@ fn instrument(
     })
 }
 
-fn equalizer(
-    name: &str,
-    listed: &[Listed],
-    play: &mut Play,
-    tell: &dyn Fn(&str, f32),
-) -> Result<Mapped, String> {
-    let mut through = |moved: &[(usize, f32)], feed| {
+/// An effect's takes.
+fn through<'a>(
+    play: &'a mut Play,
+) -> impl FnMut(&[(usize, f32)], Feed) -> Result<Audio, Fail> + 'a {
+    |moved, feed| {
         play(Ask {
             state: 0,
             feed,
@@ -197,8 +208,41 @@ fn equalizer(
             hold: SETTLE,
             length: CLICK,
         })
-    };
-    let (map, report) = eqmap::make(name, listed, &mut through, &mut |what, done| {
+    }
+}
+
+/// A compressor, a gate or a de-esser.
+fn leveler(
+    name: &str,
+    listed: &[Listed],
+    play: &mut Play,
+    tell: &dyn Fn(&str, f32),
+) -> Result<Mapped, String> {
+    let (map, report) = levelmap::make(name, listed, &mut through(play), &mut |what, done| {
+        tell(what, done)
+    })?;
+    Ok(Mapped {
+        likeness: map.likeness,
+        itself: 1.0,
+        untouched: 0.0,
+        knobs: map.links.len(),
+        notes: std::iter::once("Compresor, puerta o de-esser".to_owned())
+            .chain((!map.missing.is_empty()).then(|| format!("Sin {}", map.missing.join(", "))))
+            .collect(),
+        log: [report.notes, report.left].concat(),
+        presets: Vec::new(),
+        trained: false,
+        data: map.write().ok_or_else(String::new)?,
+    })
+}
+
+fn equalizer(
+    name: &str,
+    listed: &[Listed],
+    play: &mut Play,
+    tell: &dyn Fn(&str, f32),
+) -> Result<Mapped, String> {
+    let (map, report) = eqmap::make(name, listed, &mut through(play), &mut |what, done| {
         tell(what, done)
     })?;
     let log = (report.notes.iter().zip(&report.map).zip(&report.untouched))

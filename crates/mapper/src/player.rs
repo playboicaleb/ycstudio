@@ -3,8 +3,8 @@
 use std::collections::BTreeSet;
 
 use honeydew_audio::automap_make::{Ask, Audio, Clean, Listed};
-use honeydew_audio::autotune_map;
 use honeydew_audio::eqmap::Feed;
+use honeydew_audio::{autotune_map, levelmap};
 use os_host::{Plugin, SharedPlugin};
 
 use crate::RATE;
@@ -30,6 +30,9 @@ pub struct Player {
     usable: Vec<usize>,
     /// The voice an effect is fed; an instrument has none.
     voice: Option<Vec<f32>>,
+    /// What a compressor is measured and judged with.
+    stairs: Option<Vec<f32>>,
+    sung: Option<Vec<f32>>,
 }
 
 impl Player {
@@ -103,6 +106,8 @@ impl Player {
             moved: BTreeSet::new(),
             usable: (0..listed.len()).filter(|&i| !listed[i].skip).collect(),
             voice: (!instrument).then(autotune_map::melody),
+            stairs: (!instrument).then(levelmap::stairs),
+            sung: (!instrument).then(levelmap::sung),
         };
         Some((player, listed))
     }
@@ -179,6 +184,8 @@ impl Player {
                 click = Some(one);
                 &click
             }
+            (Some(_), Feed::Stairs) => &self.stairs,
+            (Some(_), Feed::Sung) => &self.sung,
             (voice, _) => voice,
         };
         let length = voice.as_ref().map_or(ask.length, Vec::len);

@@ -27,6 +27,7 @@ pub mod eqmap;
 pub mod input;
 pub mod instrument;
 pub mod lemon;
+pub mod levelmap;
 pub mod mapped;
 pub mod metronome;
 pub mod minisynth;

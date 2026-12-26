@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use honeydew_audio::{automap, autotune_map, eqmap};
+use honeydew_audio::{automap, autotune_map, eqmap, levelmap};
 
 use crate::song::plugin::{PLUGIN_EFFECT, PLUGIN_INSTRUMENT};
 use crate::song::{ModuleInstance, Song};
@@ -46,6 +46,11 @@ pub fn corrector(module: &ModuleInstance) -> Option<autotune_map::Map> {
 /// The equalizer's map `module` carries.
 pub fn equalizer(module: &ModuleInstance) -> Option<eqmap::Map> {
     eqmap::Map::read(module.file.custom_data.as_deref()?)
+}
+
+/// The map of the compressor, gate or de-esser `module` carries.
+pub fn leveler(module: &ModuleInstance) -> Option<levelmap::Map> {
+    levelmap::Map::read(module.file.custom_data.as_deref()?)
 }
 
 /// Whether `module` is an instrument plugin with its map.
@@ -145,7 +150,7 @@ fn data(module: &ModuleInstance) -> Option<&[u8]> {
     let data = module.file.custom_data.as_deref()?;
     let map = match module.type_id {
         PLUGIN_INSTRUMENT => data.starts_with(automap::MAGIC),
-        PLUGIN_EFFECT => [autotune_map::MAGIC, eqmap::MAGIC]
+        PLUGIN_EFFECT => [autotune_map::MAGIC, eqmap::MAGIC, levelmap::MAGIC]
             .iter()
             .any(|m| data.starts_with(m)),
         _ => false,
@@ -187,6 +192,13 @@ pub fn knobs(module: &ModuleInstance) -> Option<Rc<Vec<Knob>>> {
                     })
                     .collect()
             }
+            _ if data.starts_with(levelmap::MAGIC) => (leveler(module)?.links.into_iter())
+                .map(|l| Knob {
+                    param: 1 + l.knob,
+                    texts: l.texts,
+                    wakes: Vec::new(),
+                })
+                .collect(),
             _ => (corrector(module)?.links.into_iter())
                 .map(|l| Knob {
                     param: 1 + l.knob,
@@ -217,6 +229,7 @@ pub(crate) fn likeness(module: &ModuleInstance) -> Option<f32> {
     match module.type_id {
         PLUGIN_INSTRUMENT => automap::likeness(data),
         _ if data.starts_with(eqmap::MAGIC) => eqmap::Map::head(data).map(|(m, _)| m.likeness),
+        _ if data.starts_with(levelmap::MAGIC) => leveler(module).map(|m| m.likeness),
         // An older one's says little (a copy that did nothing could have 1), so that any new map is better.
         _ => corrector(module).map(|m| if m.strict { m.likeness } else { 0.0 }),
     }

@@ -554,6 +554,76 @@ fn a_mapped_equalizer_plays_without_the_plugin() {
     assert_eq!(kept, map);
 }
 
+/// A compressor that is not here plays by its map: loud comes out softer, its card shows its knobs, a song keeps it.
+#[test]
+fn a_mapped_compressor_plays_without_the_plugin() {
+    use crate::plugins::maps;
+    use crate::song::plugin::{PLUGIN_EFFECT, PluginRef};
+    use honeydew_audio::levelmap::{self, Ear, Link, Map, NOTHING};
+    let mut base = NOTHING;
+    (base[levelmap::THRESHOLD], base[levelmap::SLOPE]) = (-20.0, 0.5);
+    let mut turned = [0.0; levelmap::LAWS];
+    turned[levelmap::THRESHOLD] = -20.0;
+    let map = Map {
+        plugin: "Comp Test".into(),
+        base,
+        ear: Ear::default(),
+        links: vec![Link {
+            knob: 1,
+            name: "Threshold".into(),
+            texts: vec!["-20 dB".into(), "-40 dB".into()],
+            stepped: false,
+            points: vec![(0.0, [0.0; levelmap::LAWS]), (1.0, turned)],
+        }],
+        stands: vec![0.5, 0.0],
+        missing: Vec::new(),
+        likeness: 0.8,
+    };
+    let mut song = Song::default();
+    let rack = &mut song.channels[0].rack;
+    rack.modules.clear();
+    let id = rack.add(PLUGIN_EFFECT);
+    let module = rack.get_mut(id).unwrap();
+    module.params = vec![1.0, 0.5, 0.0];
+    module.file.custom_data = map.write();
+    module.file.plugin = Some(Box::new(PluginRef {
+        name: "Comp Test".into(),
+        ..PluginRef::default()
+    }));
+    assert!(maps::has(module) && maps::equalizer(module).is_none());
+    assert_eq!(maps::likeness(module), Some(0.8));
+    let knobs = maps::knobs(module).unwrap();
+    assert_eq!((knobs.len(), knobs[0].param), (1, 2));
+    assert_eq!(knobs[0].text(1.0), "-40 dB");
+    assert!(crate::audio_bridge::SongAudioBridge::new(&song, 48_000.0).is_ok());
+
+    let read = crate::flm::read(&crate::flm::write(&song).unwrap()).unwrap();
+    assert_eq!(
+        maps::leveler(&read.channels[0].rack.modules[0]),
+        Some(map.clone())
+    );
+
+    // A tone at 0 dB is 20 over the threshold, and half of that is taken away; 20 more with the knob up.
+    use honeydew_audio::{ExternalEffect, ProcessContext, levelmap::Leveled};
+    let mut copy = Leveled::new(map, &[0.5, 0.0], 48_000.0);
+    let context = ProcessContext {
+        sample_rate: 48_000.0,
+        tempo_bpm: 120.0,
+        start_beat: 0.0,
+        playing: true,
+    };
+    for (value, db) in [(0.0, -10.0), (1.0, -20.0)] {
+        copy.set_parameter(2, value);
+        let tone = |i: usize| (std::f32::consts::TAU * i as f32 / 48.0).sin();
+        let mut left: Vec<f32> = (0..48_000).map(tone).collect();
+        let mut right = left.clone();
+        copy.process(&mut left, &mut right, context);
+        let peak = left[40_000..].iter().fold(0.0f32, |m, x| m.max(x.abs()));
+        let heard = 20.0 * peak.log10();
+        assert!((heard - db).abs() < 0.5, "{heard} dB, not {db}");
+    }
+}
+
 /// A map is in a song's file once, whatever number of its modules play it, and in its plugin's general preset once.
 #[test]
 fn a_map_is_kept_once() {

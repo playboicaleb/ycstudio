@@ -1,0 +1,1486 @@
+//! Compressors, gates and de-essers mapped from outside, and played where they cannot run.
+//!
+//! What one does is a law over how loud it hears the sound: a curve of gain (a threshold, a ratio, a knee, the most it
+//! takes away, a gate under it), how fast it comes and goes, which part of the sound it listens to, and whether it moves
+//! all of it or only that part. The law is fitted to tones at rising levels and to jumps between them. Each knob is then
+//! what it moves in the law, so that knobs turned together add up.
+
+use serde::{Deserialize, Serialize};
+
+use crate::automap_make::{Audio, Fail, mean};
+use crate::autotune_map::{Listed, RATE};
+use crate::eqmap::{Feed, Play, Report};
+use crate::multiband::Splitter;
+use crate::multisample::likeness;
+use crate::{ExternalEffect, ProcessContext};
+
+/// Starts a map's bytes in a module's data; its JSON follows.
+pub const MAGIC: &[u8] = b"YCLEVEL1\0";
+
+/// The law's numbers.
+pub const LAWS: usize = 19;
+/// dB added to all of it.
+pub const MAKEUP: usize = 0;
+/// Where it starts to press, dB, how much of what is over it takes away (1 is a limiter), how far the knee goes to each
+/// side, dB, and the most it takes away, dB.
+pub const THRESHOLD: usize = 1;
+pub const SLOPE: usize = 2;
+pub const KNEE: usize = 3;
+pub const RANGE: usize = 4;
+/// The gate: where it starts to close, dB, by how many dB for each under it, and the most.
+pub const GATE: usize = 5;
+pub const GATE_SLOPE: usize = 6;
+pub const GATE_RANGE: usize = 7;
+/// Octaves over 1 ms: how fast it presses, and lets go, first and at the end, and how much of it the first way.
+pub const ATTACK: usize = 8;
+pub const RELEASE: usize = 9;
+pub const RELEASE_LATE: usize = 10;
+pub const EARLY: usize = 11;
+/// The same of the gate opening and closing.
+pub const OPEN: usize = 12;
+pub const CLOSE: usize = 13;
+/// Octaves over 1 kHz: what it listens to goes from here to here.
+pub const LOW: usize = 14;
+pub const HIGH: usize = 15;
+/// Whether it moves only what is over [`LOW`] (from 0.5), or all.
+pub const SPLIT: usize = 16;
+/// How much of what comes out is pressed: the rest is the sound as it came in.
+pub const MIX: usize = 17;
+/// dB louder than the sound is that it hears it: far under 0 where it listens to another input, with nothing in it.
+pub const HEARS: usize = 18;
+
+pub type Law = [f32; LAWS];
+
+/// One that does nothing.
+pub const NOTHING: Law = [
+    0.0, 0.0, 0.0, 3.0, 60.0, -100.0, 0.0, 0.0, 2.0, 6.0, 7.0, 1.0, 0.0, 6.0, -7.0, 5.0, 0.0, 1.0,
+    0.0,
+];
+/// What is no small change of each.
+const SPAN: Law = [
+    12.0, 20.0, 0.5, 10.0, 20.0, 20.0, 2.0, 30.0, 3.0, 3.0, 3.0, 0.5, 3.0, 3.0, 2.0, 2.0, 1.0, 0.5,
+    20.0,
+];
+const LEAST: Law = [
+    -80.0, -90.0, -1.0, 0.0, 0.0, -110.0, 0.0, 0.0, -4.0, 0.0, 0.0, 0.0, -4.0, 0.0, -7.0, -3.0,
+    0.0, 0.0, -150.0,
+];
+const MOST: Law = [
+    80.0, 30.0, 1.6, 40.0, 100.0, 0.0, 40.0, 100.0, 9.0, 13.0, 13.0, 1.0, 9.0, 13.0, 4.0, 5.0, 1.0,
+    1.0, 60.0,
+];
+
+/// The numbers that are turned down rather than moved: two knobs that halve one leave a quarter of it.
+const SCALED: [usize; 6] = [SLOPE, RANGE, GATE_SLOPE, GATE_RANGE, EARLY, MIX];
+
+/// What brings `base` to `law`, and back again: what a [`Link`] holds.
+fn between(base: &Law, law: &Law) -> Law {
+    std::array::from_fn(|i| match scales(base, i) {
+        true => law[i] / base[i] - 1.0,
+        false => law[i] - base[i],
+    })
+}
+
+fn scales(base: &Law, i: usize) -> bool {
+    SCALED.contains(&i) && base[i].abs() > 0.05 * SPAN[i]
+}
+
+/// How it hears how loud it is: the time its mean goes over, ms; 0 is the peaks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Ear {
+    pub mean: f32,
+    /// It lets go first and is slowed by its attack after, both ways; or it goes by one or the other.
+    pub after: bool,
+    /// What it listens to is cut off twice as steeply.
+    #[serde(default)]
+    pub steep: bool,
+}
+
+const EARS: [f32; 5] = [0.0, 3.0, 10.0, 30.0, 100.0];
+
+/// A plugin's knob, and what it moves.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Link {
+    pub knob: usize,
+    pub name: String,
+    pub texts: Vec<String>,
+    pub stepped: bool,
+    /// Where it stood, and what each number of the law is moved by there.
+    pub points: Vec<(f32, Law)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Map {
+    pub plugin: String,
+    pub base: Law,
+    pub ear: Ear,
+    pub links: Vec<Link>,
+    /// Where all its knobs stood.
+    pub stands: Vec<f32>,
+    pub missing: Vec<String>,
+    /// The share of what the plugin does that the copy does too: one that does nothing has 0.
+    pub likeness: f32,
+}
+
+impl Link {
+    fn at(&self, base: &Law, value: f32, out: &mut Law) {
+        let last = self.points.len() - 1;
+        let after = (self.points.iter().position(|p| p.0 >= value)).unwrap_or(last);
+        let (a, b) = (&self.points[after.saturating_sub(1)], &self.points[after]);
+        let t = match b.0 > a.0 {
+            true => ((value - a.0) / (b.0 - a.0)).clamp(0.0, 1.0),
+            false => 1.0,
+        };
+        let t = if self.stepped { t.round() } else { t };
+        for (i, out) in out.iter_mut().enumerate() {
+            let by = a.1[i] + (b.1[i] - a.1[i]) * t;
+            match scales(base, i) {
+                true => *out *= 1.0 + by,
+                false => *out += by,
+            }
+        }
+    }
+}
+
+impl Map {
+    /// The law with the plugin's knobs at `values`.
+    pub fn law(&self, values: &[f32]) -> Law {
+        let mut law = self.base;
+        for link in &self.links {
+            if let Some(value) = values.get(link.knob) {
+                link.at(&self.base, *value, &mut law);
+            }
+        }
+        for (i, x) in law.iter_mut().enumerate() {
+            *x = x.clamp(LEAST[i], MOST[i]);
+        }
+        law
+    }
+
+    pub fn write(&self) -> Option<Vec<u8>> {
+        Some([MAGIC, &serde_json::to_vec(self).ok()?].concat())
+    }
+
+    pub fn read(bytes: &[u8]) -> Option<Self> {
+        let map: Self = serde_json::from_slice(bytes.strip_prefix(MAGIC)?).ok()?;
+        (map.links.iter().all(|l| !l.points.is_empty())).then_some(map)
+    }
+}
+
+// ---- The law ----
+
+/// `over` with a knee of `knee` to each side.
+fn soft(over: f32, knee: f32) -> f32 {
+    if over >= knee {
+        over
+    } else if over <= -knee {
+        0.0
+    } else {
+        (over + knee).powi(2) / (4.0 * knee)
+    }
+}
+
+/// What it presses at `level` dB, and what its gate takes away, dB, both as they are heard: under 0 is less.
+fn still(law: &Law, level: f32) -> (f32, f32) {
+    let level = level + law[HEARS];
+    let by = law[SLOPE] * soft(level - law[THRESHOLD], law[KNEE].max(0.01));
+    let press = -by.clamp(-law[RANGE], law[RANGE]);
+    let gate = (law[GATE_SLOPE] * soft(law[GATE] - level, 1.0)).min(law[GATE_RANGE]);
+    (press, -gate)
+}
+
+/// How far it goes in a step of `step` ms at `octaves` over 1 ms.
+fn part(octaves: f32, step: f32) -> f32 {
+    1.0 - (-step / octaves.exp2()).exp()
+}
+
+/// `gain` with the untouched sound beside it.
+fn mixed(law: &Law, gain: f32) -> f32 {
+    1.0 - law[MIX] + law[MIX] * gain
+}
+
+/// The gain as it moves.
+#[derive(Clone, Copy, Debug, Default)]
+struct Motion {
+    early: f32,
+    late: f32,
+    gate: f32,
+    pressed: f32,
+}
+
+/// The parts of the way in a step, of a law.
+#[derive(Clone, Copy, Debug, Default)]
+struct Pace {
+    attack: f32,
+    early: f32,
+    late: f32,
+    open: f32,
+    close: f32,
+}
+
+impl Pace {
+    fn new(law: &Law, step: f32) -> Self {
+        Self {
+            attack: part(law[ATTACK], step),
+            early: part(law[RELEASE], step),
+            late: part(law[RELEASE_LATE], step),
+            open: part(law[OPEN], step),
+            close: part(law[CLOSE], step),
+        }
+    }
+}
+
+impl Motion {
+    /// A step towards what the sound at `level` asks for; the dB it moves by.
+    fn step(&mut self, law: &Law, pace: &Pace, after: bool, level: f32) -> f32 {
+        let (press, gate) = still(law, level);
+        let more = |now: f32| press.abs() > now.abs();
+        for (now, release) in [(&mut self.early, pace.early), (&mut self.late, pace.late)] {
+            let by = match (more(*now), after) {
+                (true, true) => 1.0,
+                (true, false) => pace.attack,
+                (false, _) => release,
+            };
+            *now += (press - *now) * by;
+        }
+        let by = if gate < self.gate {
+            pace.close
+        } else {
+            pace.open
+        };
+        self.gate += (gate - self.gate) * by;
+        let now = law[EARLY] * self.early + (1.0 - law[EARLY]) * self.late;
+        self.pressed = match after {
+            true => self.pressed + (now - self.pressed) * pace.attack,
+            false => now,
+        };
+        self.pressed + self.gate
+    }
+}
+
+// ---- Playing ----
+
+/// Samples between two gains.
+const STEP: usize = 16;
+/// The peaks are held this long, ms: a low tone's own swing is no change.
+const HELD: f32 = 6.0;
+
+/// Two poles, for what it listens to.
+#[derive(Clone, Copy, Debug, Default)]
+struct Two {
+    b: [f32; 3],
+    a: [f32; 2],
+    past: [f32; 2],
+}
+
+impl Two {
+    /// Passes what is over `hz`, or under it.
+    fn set(&mut self, over: bool, hz: f32, rate: f32) {
+        let (sin, cos) = (std::f32::consts::TAU * hz.min(0.45 * rate) / rate).sin_cos();
+        let alpha = sin * std::f32::consts::FRAC_1_SQRT_2;
+        let a = 1.0 + alpha;
+        let (edge, middle) = match over {
+            true => ((1.0 + cos) / 2.0, -(1.0 + cos)),
+            false => ((1.0 - cos) / 2.0, 1.0 - cos),
+        };
+        self.b = [edge / a, middle / a, edge / a];
+        self.a = [-2.0 * cos / a, (1.0 - alpha) / a];
+    }
+
+    fn run(&mut self, x: f32) -> f32 {
+        let y = self.b[0] * x + self.past[0];
+        self.past[0] = self.b[1] * x - self.a[0] * y + self.past[1];
+        self.past[1] = self.b[2] * x - self.a[1] * y + 1e-20;
+        y
+    }
+}
+
+/// One where it cannot run.
+pub struct Leveled {
+    map: Map,
+    values: Vec<f32>,
+    rate: f32,
+    law: Law,
+    pace: Pace,
+    motion: Motion,
+    ears: [[[Two; 2]; 2]; 2],
+    split: Splitter,
+    /// The mean of its squares, or its held peak.
+    loud: f32,
+    peak: f32,
+    at: usize,
+    gain: f32,
+    to: f32,
+}
+
+impl Leveled {
+    pub fn new(map: Map, values: &[f32], rate: f32) -> Self {
+        let mut all = map.stands.clone();
+        for (own, value) in all.iter_mut().zip(values) {
+            *own = *value;
+        }
+        let mut new = Self {
+            law: NOTHING,
+            pace: Pace::default(),
+            motion: Motion::default(),
+            ears: Default::default(),
+            split: Splitter::new(1000.0, rate),
+            loud: 0.0,
+            peak: 0.0,
+            at: 0,
+            gain: 1.0,
+            to: 1.0,
+            values: all,
+            rate,
+            map,
+        };
+        new.turn();
+        new.reset();
+        new
+    }
+
+    fn turn(&mut self) {
+        self.law = self.map.law(&self.values);
+        self.pace = Pace::new(&self.law, 1000.0 * STEP as f32 / self.rate);
+        for ear in &mut self.ears {
+            for (i, over) in [(LOW, true), (HIGH, false)] {
+                for two in &mut ear[i - LOW] {
+                    two.set(over, 1000.0 * self.law[i].exp2(), self.rate);
+                }
+            }
+        }
+        let at = (1000.0 * self.law[LOW].exp2()).clamp(20.0, 0.45 * self.rate);
+        self.split.set_frequency(at, self.rate);
+    }
+
+    fn step(&mut self) {
+        let level = match self.map.ear.mean > 0.0 {
+            // A tone's peak is 3 dB over its mean.
+            true => 10.0 * (2.0 * self.loud + 1e-12).log10(),
+            false => {
+                let fall = (-(STEP as f32) / (0.001 * HELD * self.rate)).exp();
+                self.loud = self.peak.max(self.loud * fall);
+                self.peak = 0.0;
+                20.0 * (self.loud + 1e-6).log10()
+            }
+        };
+        let db = self
+            .motion
+            .step(&self.law, &self.pace, self.map.ear.after, level)
+            + self.law[MAKEUP];
+        self.to = mixed(&self.law, 10f32.powf(db.clamp(-120.0, 80.0) / 20.0));
+    }
+}
+
+impl ExternalEffect for Leveled {
+    fn set_parameter(&mut self, index: usize, value: f32) {
+        if let Some(v) = index.checked_sub(1).and_then(|i| self.values.get_mut(i))
+            && *v != value
+        {
+            *v = value;
+            self.turn();
+        }
+    }
+
+    fn process(&mut self, left: &mut [f32], right: &mut [f32], _context: ProcessContext) {
+        let mean = match self.map.ear.mean > 0.0 {
+            true => 1.0 - (-1.0 / (0.001 * self.map.ear.mean * self.rate)).exp(),
+            false => 0.0,
+        };
+        let (split, steep) = (self.law[SPLIT] >= 0.5, self.map.ear.steep);
+        let makeup = mixed(&self.law, 10f32.powf(self.law[MAKEUP] / 20.0));
+        // Where it hears all there is, nothing is taken from what it hears.
+        let (low, high) = (self.law[LOW] > -6.0, self.law[HIGH] < 4.5);
+        for (l, r) in left.iter_mut().zip(right) {
+            let mut heard = [*l, *r];
+            for (x, ear) in heard.iter_mut().zip(&mut self.ears) {
+                for (_, ear) in [low, high].iter().zip(ear).filter(|e| *e.0) {
+                    *x = ear[0].run(*x);
+                    if steep {
+                        *x = ear[1].run(*x);
+                    }
+                }
+            }
+            match mean > 0.0 {
+                true => {
+                    let now = (heard[0] * heard[0]).max(heard[1] * heard[1]);
+                    self.loud += (now - self.loud) * mean;
+                }
+                false => self.peak = self.peak.max(heard[0].abs()).max(heard[1].abs()),
+            }
+            self.gain += (self.to - self.gain) / STEP as f32;
+            if split {
+                let (under, over) = self.split.process(*l, *r);
+                (*l, *r) = (
+                    under.0 * makeup + over.0 * self.gain,
+                    under.1 * makeup + over.1 * self.gain,
+                );
+            } else {
+                *l *= self.gain;
+                *r *= self.gain;
+            }
+            self.at += 1;
+            if self.at == STEP {
+                self.at = 0;
+                self.step();
+            }
+        }
+    }
+
+    fn reset(&mut self) {
+        (self.loud, self.peak, self.at) = (0.0, 0.0, 0);
+        self.motion = Motion {
+            gate: still(&self.law, -120.0).1,
+            ..Motion::default()
+        };
+        self.step();
+        self.gain = self.to;
+        self.ears
+            .iter_mut()
+            .flatten()
+            .flatten()
+            .for_each(|e| e.past = [0.0; 2]);
+        self.split.clear();
+    }
+}
+
+// ---- Measuring ----
+
+/// A tone of the test: its frequency, how loud its peak is, dB, and for how long, ms.
+type Tone = (f32, f32, usize);
+
+/// The tones it is measured with: a stair at 1 kHz, jumps, and a few levels at other frequencies.
+fn tones() -> Vec<Tone> {
+    let stair = (0..23).map(|i| (1000.0, -66.0 + 3.0 * i as f32, 100));
+    let jumps = [
+        (-40.0, 300),
+        (-6.0, 300),
+        (-30.0, 800),
+        (-6.0, 30),
+        (-40.0, 500),
+        (-12.0, 200),
+        (-66.0, 500),
+    ];
+    let others = [100.0, 300.0, 3000.0, 5000.0, 8000.0, 12_000.0];
+    let others = (others.into_iter())
+        .flat_map(|hz| [-50.0, -38.0, -26.0, -14.0, -2.0].map(|level| (hz, level, 100)));
+    (stair.chain(jumps.map(|(level, ms)| (1000.0, level, ms))))
+        .chain(others)
+        .collect()
+}
+
+const MS: usize = RATE as usize / 1000;
+
+/// The latest that a plugin is waited for, samples.
+const LATE: usize = 9600;
+
+/// The test's sound.
+pub fn stairs() -> Vec<f32> {
+    let mut out = Vec::new();
+    for (hz, level, ms) in tones() {
+        let peak = 10f32.powf(level / 20.0);
+        let turn = std::f64::consts::TAU * f64::from(hz) / f64::from(RATE);
+        out.extend((0..ms * MS).map(|i| peak * (turn * i as f64).sin() as f32));
+    }
+    // For what comes out late.
+    out.extend([0.0; LATE]);
+    out
+}
+
+/// A voice that whispers and shouts, breathes, and has its esses: what the copy is judged by.
+pub fn sung() -> Vec<f32> {
+    let mut out = crate::autotune_map::melody();
+    let loudest = out.iter().fold(1e-9f32, |m, x| m.max(x.abs()));
+    let mut noise = crate::multiband::Splitter::new(5000.0, RATE as f32);
+    let mut seed = 1u32;
+    let loud = [-4.0, -16.0, -8.0, -28.0, -2.0, -12.0, -22.0, -6.0];
+    let word = 420 * MS;
+    for (i, x) in out.iter_mut().enumerate() {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let (_, (hiss, _)) = noise.process((seed >> 8) as f32 / (1 << 23) as f32 - 1.0, 0.0);
+        let (at, ms) = (i / word, (i % word) as f32 / MS as f32);
+        let level = 10f32.powf(loud[at % loud.len()] / 20.0);
+        // The word fades in 15 ms and out in 60, an ess of 90 ms ends it, and a breath follows.
+        let vowel = (ms / 15.0).min(1.0) * ((280.0 - ms) / 60.0).clamp(0.0, 1.0);
+        let ess = (1.0 - ((ms - 310.0) / 45.0).powi(2)).max(0.0);
+        let ess = ess * [0.5, 0.15, 0.9][at % 3];
+        *x = level * (*x / loudest * vowel + hiss * ess) + 0.0007 * hiss;
+    }
+    out.extend([0.0; LATE]);
+    out
+}
+
+/// What it did to each millisecond of [`stairs`], dB; how loud what it added is beside it at the loud ones, dB.
+fn gains(take: &[f32], late: usize) -> (Vec<f32>, f32) {
+    let (mut out, mut at, mut dirt) = (Vec::new(), late, Vec::new());
+    for (hz, level, ms) in tones() {
+        let peak = 10f32.powf(level / 20.0);
+        // Whole turns of the tone.
+        let window = match hz as u32 {
+            100 => 10,
+            300 => 10,
+            _ => 1,
+        };
+        let turn = std::f64::consts::TAU * f64::from(hz) / f64::from(RATE);
+        for from in (0..ms).step_by(window) {
+            let n = window * MS;
+            let start = at + from * MS;
+            let heard = take.get(start..start + n).unwrap_or_default();
+            let (mut re, mut im, mut all) = (0.0f64, 0.0f64, 0.0f64);
+            for (i, &x) in heard.iter().enumerate() {
+                let (sin, cos) = (turn * i as f64).sin_cos();
+                let x = f64::from(x);
+                re += x * sin;
+                im += x * cos;
+                all += x * x;
+            }
+            let own = 2.0 * (re * re + im * im) / n as f64;
+            let gain = 10.0 * (2.0 * own / n as f64 / f64::from(peak * peak) + 1e-6).log10();
+            out.extend(std::iter::repeat_n(gain as f32, window));
+            if level > -20.0 && from >= ms / 2 && own > 1e-9 {
+                dirt.push((10.0 * ((all - own).max(0.0) / own + 1e-9).log10()) as f32);
+            }
+        }
+        at += ms * MS;
+    }
+    dirt.sort_by(f32::total_cmp);
+    (out, dirt.get(dirt.len() / 2).copied().unwrap_or(-90.0))
+}
+
+/// What a law does to each millisecond of [`stairs`], dB.
+fn does(law: &Law, ear: Ear) -> Vec<f32> {
+    const PARTS: usize = 3;
+    let step = 1.0 / PARTS as f32;
+    let pace = Pace::new(law, step);
+    let mut motion = Motion {
+        gate: still(law, -120.0).1,
+        ..Motion::default()
+    };
+    let mut out = Vec::with_capacity(9000);
+    let mut heard = if ear.mean > 0.0 { 0.0 } else { -120.0 };
+    let fall = 20.0 * std::f32::consts::LOG10_E * step / HELD;
+    let mean = 1.0 - (-step / ear.mean.max(1e-3)).exp();
+    for (hz, level, ms) in tones() {
+        let octave = (hz / 1000.0).log2();
+        // How much two poles let by, dB, or four.
+        let order = if ear.steep { 2.0 } else { 1.0 };
+        let by = |octaves: f32| -10.0 * order * (1.0 + (-4.0 * octaves).exp2()).log10();
+        let mut own = level;
+        if law[LOW] > -6.0 {
+            own += by(octave - law[LOW]);
+        }
+        if law[HIGH] < 4.5 {
+            own += by(law[HIGH] - octave);
+        }
+        let power = 10f32.powf(own / 10.0);
+        let over = match law[SPLIT] >= 0.5 {
+            true => 1.0 / (1.0 + (-4.0 * (octave - law[LOW])).exp2()),
+            false => 1.0,
+        };
+        let rest = (1.0 - over) * mixed(law, 10f32.powf(law[MAKEUP] / 20.0));
+        for at in 0..ms {
+            let (before, was) = (motion, heard);
+            let mut db = 0.0;
+            for _ in 0..PARTS {
+                let now = match ear.mean > 0.0 {
+                    true => {
+                        heard += (power - heard) * mean;
+                        10.0 * (heard + 1e-12).log10()
+                    }
+                    false => {
+                        heard = own.max(heard - fall);
+                        heard
+                    }
+                };
+                db += motion.step(law, &pace, ear.after, now) / PARTS as f32;
+            }
+            let gain = 10f32.powf((db + law[MAKEUP]).clamp(-120.0, 80.0) / 20.0);
+            let all = rest + over * mixed(law, gain);
+            let all = 10.0 * (all * all + 1e-6).log10();
+            out.push(all);
+            // Once it has settled, it stays so until the tone's end.
+            let settled = |a: f32, b: f32| (a - b).abs() < 1e-3;
+            if settled(before.early, motion.early)
+                && settled(before.late, motion.late)
+                && settled(before.pressed, motion.pressed)
+                && settled(before.gate, motion.gate)
+                && (was - heard).abs() <= 1e-4 * heard.abs()
+            {
+                out.extend(std::iter::repeat_n(all, ms - 1 - at));
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// How much each millisecond counts.
+fn weights() -> Vec<f32> {
+    (tones().into_iter())
+        .flat_map(|(_, level, ms)| {
+            let loud = ((level + 72.0) / 40.0).clamp(0.4, 1.0);
+            std::iter::repeat_n(loud, ms)
+        })
+        .collect()
+}
+
+/// A miss is no worse than this many dB on the whole: one wild spot does not bend the rest.
+const WILD: f32 = 6.0;
+
+/// The law that does what `heard` shows, from `start`, no farther from `near` than it has to; and its miss, dB.
+fn fit(
+    heard: &[f32],
+    weights: &[f32],
+    ear: Ear,
+    (start, near): (&Law, &Law),
+    free: &[usize],
+) -> (Law, f32) {
+    const PULL: f32 = 0.05;
+    let count = heard.len() as f32;
+    let judge = |law: &Law| -> (Vec<f32>, f32) {
+        let off: Vec<f32> = (does(law, ear).iter().zip(heard).zip(weights))
+            .map(|((ours, theirs), w)| {
+                let off = ours - theirs;
+                w * off / (1.0 + off.abs() / WILD).sqrt()
+            })
+            .collect();
+        let far: f32 = (0..LAWS)
+            .map(|i| ((law[i] - near[i]) / SPAN[i]).powi(2))
+            .sum();
+        let cost = off.iter().map(|x| x * x).sum::<f32>() / count + PULL * PULL * far;
+        (off, cost)
+    };
+    let mut law = *start;
+    let (mut off, mut cost) = judge(&law);
+    let mut damp = 0.01f32;
+    for _ in 0..25 {
+        let slopes: Vec<Vec<f32>> = (free.iter())
+            .map(|&i| {
+                let mut moved = law;
+                let by = 0.02 * SPAN[i];
+                let by = if law[i] + by > MOST[i] { -by } else { by };
+                moved[i] += by;
+                let (new, _) = judge(&moved);
+                let by = by / SPAN[i];
+                new.iter().zip(&off).map(|(a, b)| (a - b) / by).collect()
+            })
+            .collect();
+        let n = free.len();
+        let mut square = vec![vec![0.0f64; n]; n];
+        let mut down = vec![0.0f64; n];
+        for a in 0..n {
+            for b in 0..=a {
+                let sum: f32 = slopes[a].iter().zip(&slopes[b]).map(|(x, y)| x * y).sum();
+                square[a][b] = f64::from(sum / count);
+                square[b][a] = square[a][b];
+            }
+            let i = free[a];
+            let sum: f32 = slopes[a].iter().zip(&off).map(|(x, y)| x * y).sum();
+            down[a] = f64::from(-sum / count - PULL * PULL * (law[i] - near[i]) / SPAN[i]);
+            square[a][a] += f64::from(PULL * PULL);
+        }
+        let mut better = false;
+        for _ in 0..6 {
+            let mut bent = square.clone();
+            for (a, row) in bent.iter_mut().enumerate() {
+                row[a] *= 1.0 + f64::from(damp);
+            }
+            let step = solve(bent, down.clone());
+            let mut next = law;
+            for (&i, by) in free.iter().zip(&step) {
+                next[i] =
+                    (law[i] + (*by as f32).clamp(-1.0, 1.0) * SPAN[i]).clamp(LEAST[i], MOST[i]);
+            }
+            let (new, less) = judge(&next);
+            if less < cost {
+                better = less < 0.998 * cost;
+                (law, off, cost) = (next, new, less);
+                damp = (damp * 0.3).max(1e-5);
+                break;
+            }
+            damp *= 5.0;
+        }
+        if !better {
+            break;
+        }
+    }
+    (law, miss(&law, ear, heard, weights))
+}
+
+/// The laws of a knob's takes, moving only the numbers in `free`: outwards from `home`, each from the one beside it.
+fn along(
+    takes: &[Option<&Vec<f32>>],
+    home: usize,
+    map: &Map,
+    weights: &[f32],
+    free: &[usize],
+) -> Vec<Option<(Law, f32)>> {
+    let own: Vec<usize> = free.iter().copied().filter(|&i| i != SPLIT).collect();
+    let mut laws = vec![None; takes.len()];
+    if let (Some(law), Some(Some(take))) = (laws.get_mut(home), takes.get(home)) {
+        *law = Some((map.base, miss(&map.base, map.ear, take, weights)));
+    }
+    let from = home.min(takes.len());
+    let ways: [Vec<usize>; 2] = [(from + 1..takes.len()).collect(), (0..from).rev().collect()];
+    for way in ways {
+        let mut last = map.base;
+        for at in way {
+            let Some(take) = takes[at] else {
+                continue;
+            };
+            let mut starts = vec![last, map.base];
+            // Nothing tells of a most that is never reached.
+            for most in [RANGE, GATE_RANGE] {
+                if free.contains(&most) {
+                    let mut near = last;
+                    near[most] = (0.3 * last[most]).min(8.0);
+                    starts.push(near);
+                }
+            }
+            if free.contains(&SPLIT) {
+                let mut other = last;
+                other[SPLIT] = 1.0 - other[SPLIT];
+                starts.push(other);
+            }
+            let laws_here =
+                (starts.iter()).map(|start| fit(take, weights, map.ear, (start, &last), &own));
+            let best = laws_here.min_by(|a, b| a.1.total_cmp(&b.1));
+            last = best.map_or(last, |b| b.0);
+            laws[at] = best;
+        }
+    }
+    laws
+}
+
+/// How far a law is from what was heard, dB.
+fn miss(law: &Law, ear: Ear, heard: &[f32], weights: &[f32]) -> f32 {
+    let off: f32 = (does(law, ear).iter().zip(heard).zip(weights))
+        .map(|((a, b), w)| w * (a - b).abs())
+        .sum();
+    off / weights.iter().sum::<f32>()
+}
+
+/// `a` x = `b`, for a square with a full diagonal.
+fn solve(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Vec<f64> {
+    let n = b.len();
+    for i in 0..n {
+        let pivot = a[i].clone();
+        for j in i + 1..n {
+            let by = a[j][i] / pivot[i].max(1e-12);
+            for (x, p) in a[j].iter_mut().zip(&pivot).skip(i) {
+                *x -= by * p;
+            }
+            b[j] -= by * b[i];
+        }
+    }
+    for i in (0..n).rev() {
+        let rest: f64 = (i + 1..n).map(|j| a[i][j] * b[j]).sum();
+        b[i] = (b[i] - rest) / a[i][i].max(1e-12);
+    }
+    b
+}
+
+/// `work` on each of `of`, on as many cores as there are.
+fn each<T: Sync, R: Send>(of: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    if cores == 1 {
+        return of.iter().map(work).collect();
+    }
+    let (next, done) = (
+        std::sync::atomic::AtomicUsize::new(0),
+        std::sync::Mutex::new(Vec::new()),
+    );
+    std::thread::scope(|scope| {
+        for _ in 0..cores.min(of.len()) {
+            scope.spawn(|| {
+                loop {
+                    let at = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(one) = of.get(at) else { break };
+                    let new = work(one);
+                    if let Ok(mut done) = done.lock() {
+                        done.push((at, new));
+                    }
+                }
+            });
+        }
+    });
+    let mut done = done.into_inner().unwrap_or_default();
+    done.sort_by_key(|d| d.0);
+    done.into_iter().map(|d| d.1).collect()
+}
+
+/// Laws to start from when nothing is known.
+fn starts() -> Vec<Law> {
+    let mut all = Vec::new();
+    for threshold in [-45.0, -25.0, -10.0] {
+        for (low, split) in [(-7.0, 0.0), (2.0, 0.0), (2.0, 1.0)] {
+            let mut law = NOTHING;
+            (law[THRESHOLD], law[SLOPE], law[LOW], law[SPLIT]) = (threshold, 0.6, low, split);
+            all.push(law);
+        }
+    }
+    let mut gate = NOTHING;
+    (gate[GATE], gate[GATE_SLOPE], gate[GATE_RANGE]) = (-35.0, 2.0, 40.0);
+    all.extend([gate, NOTHING]);
+    all
+}
+
+/// How far apart what it does to a soft and to a loud sound is, dB, where it is the most.
+fn swing(gains: &[f32]) -> f32 {
+    let mut steps = Vec::new();
+    let mut at = 0;
+    for (hz, _, ms) in tones() {
+        // Its end, once it has settled.
+        steps.push((hz as u32, mean(&gains[at + ms * 3 / 4..at + ms])));
+        at += ms;
+    }
+    let of = |hz: u32| {
+        let own = || steps.iter().filter(move |s| s.0 == hz).map(|s| s.1);
+        own().fold(f32::MIN, f32::max) - own().fold(f32::MAX, f32::min)
+    };
+    [100, 300, 1000, 3000, 5000, 8000, 12_000]
+        .map(of)
+        .into_iter()
+        .fold(0.0, f32::max)
+}
+
+/// Under this many dB of [`swing`], it does the same to all levels.
+const SWINGS: f32 = 1.0;
+/// What it adds, beside the tone, dB, from which it is a distortion.
+const DIRTY: f32 = -20.0;
+
+type Moved = Vec<(usize, f32)>;
+
+/// A take, had it come out in time.
+fn early(mut take: Audio, late: usize) -> Audio {
+    for side in &mut take {
+        let most = side.len();
+        side.drain(..late.min(most));
+        side.resize(most, 0.0);
+    }
+    take
+}
+
+struct Bench<'a, 'b> {
+    play: &'a mut Play<'b>,
+    late: usize,
+    weights: Vec<f32>,
+}
+
+impl Bench<'_, '_> {
+    /// What it does with these knobs moved, and what it adds; `None` where they end it.
+    fn hear(&mut self, moved: &Moved) -> Result<Option<(Vec<f32>, f32)>, String> {
+        match (self.play)(moved, Feed::Stairs) {
+            Ok(take) => {
+                let (left, dirt) = gains(&take[0], self.late);
+                Ok(Some((left, dirt)))
+            }
+            Err(Fail::Skip) => Ok(None),
+            Err(Fail::Stop) => Err(String::new()),
+        }
+    }
+}
+
+/// `moved` with `knob` at `value` instead.
+fn with(moved: &Moved, knob: usize, value: f32) -> Moved {
+    let mut new: Moved = moved.iter().copied().filter(|m| m.0 != knob).collect();
+    new.push((knob, value));
+    new
+}
+
+/// Where a knob is tried: each step of a list, or along its turn.
+fn places(knob: &Listed) -> Vec<f32> {
+    let n = match knob.steps {
+        n @ 1..=12 => n,
+        _ => 10,
+    };
+    (0..=n).map(|i| i as f32 / n as f32).collect()
+}
+
+/// Whether the plugin does something else to loud sounds than to soft ones, with its knobs moved so.
+fn swings(moved: &[(usize, f32)], play: &mut Play) -> bool {
+    play(moved, Feed::Stairs).is_ok_and(|take| {
+        let (gains, dirt) = gains(&take[0], 0);
+        let energy = |x: &[f32]| x.iter().map(|x| x * x).sum::<f32>();
+        // What goes on once the sound is over is a reverb's or a delay's.
+        let tail = energy(&take[0][take[0].len() - LATE / 2..]);
+        swing(&gains) > 2.0 * SWINGS && dirt < DIRTY && tail < 1e-5 * energy(&take[0])
+    })
+}
+
+/// Whether it does as it stands: then it is no equalizer.
+pub fn levels(play: &mut Play) -> bool {
+    swings(&[], play)
+}
+
+/// Whether it does with one of its knobs at an end. The knobs of a numbered band do not count: that is an equalizer's.
+/// To be asked only of one that is nothing else: an end can break what comes after (a filter that blows up).
+pub fn may_level(listed: &[Listed], play: &mut Play) -> bool {
+    (listed.iter().enumerate())
+        .filter(|(_, k)| !k.skip && !k.name.contains(|c: char| c.is_ascii_digit()))
+        .any(|(i, _)| [0.0, 1.0].into_iter().any(|end| swings(&[(i, end)], play)))
+}
+
+/// Maps the compressor, gate or de-esser that `play` plays. The error is for the user.
+pub fn make(
+    plugin: &str,
+    listed: &[Listed],
+    play: &mut Play,
+    progress: &mut dyn FnMut(&str, f32),
+) -> Result<(Map, Report), String> {
+    let gone = |_: Fail| String::new();
+    progress("escuchando qué le hace a lo fuerte y a lo suave", 0.0);
+    let click = play(&[], Feed::Click(0.5)).map_err(gone)?;
+    let peak = |s: &[f32]| (0..s.len()).max_by(|&a, &b| s[a].abs().total_cmp(&s[b].abs()));
+    let late = peak(&click[0]).filter(|&at| at < LATE).unwrap_or(0);
+    let mut bench = Bench {
+        play,
+        late,
+        weights: weights(),
+    };
+    let mut report = Report::default();
+    let usable: Vec<usize> = (0..listed.len()).filter(|&i| !listed[i].skip).collect();
+
+    // Where it does the most, and still lets the sound by, the most knobs have something to do.
+    let worth = |heard: &(Vec<f32>, f32)| -> f32 {
+        let through = mean(&heard.0) > -30.0;
+        match through && heard.1 < DIRTY {
+            // Both what it does under its threshold and over it are to be seen.
+            true => {
+                let ends: Vec<f32> = (0..23)
+                    .map(|i| mean(&heard.0[i * 100 + 75..i * 100 + 100]))
+                    .collect();
+                let flat = |some: &[f32]| (some[0] - some[some.len() - 1]).abs() < 0.5;
+                let rest = match (flat(&ends[17..]), flat(&ends[..6])) {
+                    (true, false) => Some(ends[22]),
+                    (_, true) => Some(ends[0]),
+                    _ => None,
+                };
+                let some = rest.map_or(0, |rest| {
+                    let moved = ends.iter().filter(|x| (*x - rest).abs() > 0.5).count();
+                    moved.min(ends.len() - moved)
+                });
+                swing(&heard.0).min(18.0) * (0.4 + 0.1 * some.min(6) as f32)
+            }
+            false => 0.0,
+        }
+    };
+    let mut awake: Moved = Vec::new();
+    let mut best = (bench.hear(&awake)?).map_or(0.0, |h| worth(&h));
+    for round in 0..3 {
+        if best >= 17.0 {
+            break;
+        }
+        progress("buscando dónde trabaja más", 0.02 + 0.06 * round as f32);
+        let mut next = (best, awake.clone());
+        for &i in &usable {
+            for value in [0.0, 0.3, 0.7, 1.0] {
+                let state = with(&awake, i, value);
+                let now = (bench.hear(&state)?).map_or(0.0, |h| worth(&h));
+                if now > next.0 + 1.0 {
+                    next = (now, state);
+                }
+            }
+        }
+        if next.0 < best + 2.0 {
+            break;
+        }
+        (best, awake) = next;
+    }
+    // As few of them moved as it takes.
+    for (i, _) in awake.clone() {
+        let state: Moved = awake.iter().copied().filter(|m| m.0 != i).collect();
+        let now = (bench.hear(&state)?).map_or(0.0, |h| worth(&h));
+        if now > best - 1.0 {
+            awake = state;
+            best = best.max(now);
+        }
+    }
+    if best < 2.0 * SWINGS {
+        return Err("Suena distinto según lo fuerte que entra, pero no como un compresor".into());
+    }
+    let (heard, dirt) = bench.hear(&awake)?.ok_or_else(String::new)?;
+    (report.notes).push(format!(
+        "awake at {awake:?}, swing {best:.1} dB, adds {dirt:.0} dB"
+    ));
+
+    let stair: Vec<f32> = (0..23)
+        .map(|i| mean(&heard[i * 100 + 75..i * 100 + 100]))
+        .collect();
+    (report.notes).push(format!("stair {stair:.1?}"));
+    progress("aprendiendo su ley", 0.2);
+    let voice = sung();
+    let all: Vec<usize> = (0..LAWS).filter(|&i| i != SPLIT && i != HEARS).collect();
+    let theirs = early((bench.play)(&awake, Feed::Sung).map_err(gone)?, late);
+    let mut map = Map {
+        plugin: plugin.to_owned(),
+        base: NOTHING,
+        ear: Ear::default(),
+        links: Vec::new(),
+        stands: listed.iter().map(|k| k.value).collect(),
+        missing: Vec::new(),
+        likeness: 0.0,
+    };
+    let mut found = (0.0, map.clone(), 0.0);
+    let without = |some: &[usize]| -> Vec<usize> {
+        all.iter().copied().filter(|i| !some.contains(i)).collect()
+    };
+    let gate = [GATE, GATE_SLOPE, GATE_RANGE, OPEN, CLOSE];
+    let press = [
+        THRESHOLD,
+        SLOPE,
+        KNEE,
+        RANGE,
+        ATTACK,
+        RELEASE,
+        RELEASE_LATE,
+        EARLY,
+    ];
+    let ear = [LOW, HIGH];
+    // The simplest first: one that says more has to be told by what is heard.
+    let kinds = [
+        without(&[&gate[..], &ear, &[MIX, RANGE]].concat()),
+        without(&[&press[..], &ear, &[MIX]].concat()),
+        without(&[&gate[..], &ear].concat()),
+        without(&[&gate[..], &[MIX]].concat()),
+        without(&[&ear[..], &[MIX]].concat()),
+        all.clone(),
+    ];
+    // What kind it is, the first ear tells as well as any.
+    let mut kind: Option<(usize, Law)> = None;
+    let mut ears: Vec<(f32, Law, Ear)> = Vec::new();
+    for steep in [false, true] {
+        for (mean, after) in EARS.into_iter().flat_map(|m| [(m, false), (m, true)]) {
+            let ear = Ear { mean, after, steep };
+            // Steeper only where it listens to a part, and as the best one did.
+            let same = || {
+                found.1.ear
+                    == Ear {
+                        steep: false,
+                        ..ear
+                    }
+            };
+            let listens = || found.1.base[LOW] > -6.0 || found.1.base[HIGH] < 4.5;
+            if steep && !(same() && listens()) {
+                continue;
+            }
+            let weights = &bench.weights;
+            let mut best: Option<(Law, f32)> = None;
+            let first = kind.is_none();
+            for (n, free) in kinds.iter().enumerate() {
+                if kind.is_some_and(|k| !first && k.0 != n) {
+                    continue;
+                }
+                let mut from: Vec<Law> = (starts().into_iter())
+                    .filter(|law| {
+                        let own = |i: usize| law[i] == NOTHING[i] || free.contains(&i);
+                        (law[SPLIT] == 0.0 || free.contains(&LOW))
+                            && (0..LAWS).all(|i| i == SPLIT || own(i))
+                    })
+                    .collect();
+                if let (false, Some((_, law))) = (first, kind) {
+                    from = vec![law];
+                }
+                from.extend(best.map(|b| b.0));
+                let laws = each(&from, |start| {
+                    fit(&heard, weights, ear, (start, start), free)
+                });
+                let Some(new) = laws.into_iter().min_by(|a, b| a.1.total_cmp(&b.1)) else {
+                    continue;
+                };
+                if best.is_none_or(|b| new.1 < 0.8 * b.1 && new.1 < b.1 - 0.1) {
+                    best = Some(new);
+                    if first {
+                        kind = Some((n, new.0));
+                    }
+                }
+                if best.is_some_and(|b| b.1 < 0.15) {
+                    break;
+                }
+            }
+            let Some((law, off)) = best else { continue };
+            (map.base, map.ear) = (law, ear);
+            let ours = through(&map, &map.stands, &voice);
+            let alike = likeness([&ours[0], &ours[1]], [&theirs[0], &theirs[1]], RATE);
+            (report.notes).push(format!(
+                "ear {ear:?}: miss {off:.2} dB, voice {alike:.3}, {law:.1?}"
+            ));
+            // A dB on the tones is worth as much as a tenth of the voice.
+            let worth = alike - 0.1 * off;
+            ears.push((worth, map.base, ear));
+            if found.2 == 0.0 || worth > found.0 {
+                found = (worth, map.clone(), off.max(1e-6));
+            }
+            if steep {
+                break;
+            }
+        }
+    }
+    let (_, mut map, off) = found;
+
+    for (n, &i) in usable.iter().enumerate() {
+        let knob = &listed[i];
+        progress(
+            "midiendo sus perillas",
+            0.3 + 0.5 * n as f32 / usable.len() as f32,
+        );
+        let stood = awake.iter().find(|m| m.0 == i).map_or(knob.value, |m| m.1);
+        let mut values = places(knob);
+        if !values.iter().any(|v| (v - stood).abs() < 1e-3) {
+            values.push(stood);
+            values.sort_by(f32::total_cmp);
+        }
+        let mut takes = Vec::new();
+        for &value in &values {
+            takes.push(bench.hear(&with(&awake, i, value))?.map(|h| h.0));
+        }
+        let moved: Vec<f32> = (takes.iter())
+            .map(|take| {
+                take.as_ref().map_or(0.0, |take| {
+                    let off = take.iter().zip(&heard).map(|(a, b)| (a - b).abs());
+                    off.sum::<f32>() / heard.len() as f32
+                })
+            })
+            .collect();
+        let most = moved.iter().copied().fold(0.0, f32::max);
+        let home = (values.iter().position(|v| (v - stood).abs() < 1e-3)).unwrap_or(0);
+        let kept = takes;
+        let takes: Vec<Option<&Vec<f32>>> = kept.iter().map(Option::as_ref).collect();
+        // The fewest numbers that tell what it does: it is what it does with other knobs elsewhere, too.
+        let mut free: Vec<usize> = Vec::new();
+        let mut laws = vec![Some((map.base, off)); takes.len()];
+        if most >= 0.1 {
+            let few: Vec<usize> = match takes.len() {
+                n @ ..=4 => (0..n).filter(|&at| at != home).collect(),
+                n => {
+                    let mut far: Vec<usize> = vec![0, n / 4, n * 3 / 4, n - 1];
+                    far.retain(|&at| at != home);
+                    far
+                }
+            };
+            let some: Vec<Option<&Vec<f32>>> = few.iter().map(|&at| takes[at]).collect();
+            let off = |laws: &[Option<(Law, f32)>]| -> f32 {
+                mean(&laws.iter().flatten().map(|l| l.1).collect::<Vec<_>>())
+            };
+            let still = |take: &Vec<f32>| miss(&map.base, map.ear, take, &bench.weights);
+            let mut now = mean(&some.iter().flatten().map(|t| still(t)).collect::<Vec<_>>());
+            // One that leaves it deaf (its ear on another input, with nothing there) tells so by itself.
+            let mut deaf = map.base;
+            deaf[HEARS] = LEAST[HEARS];
+            let ends = |take: &&Vec<f32>| miss(&deaf, map.ear, take, &bench.weights) < 1.0;
+            let deafens = knob.steps > 0 && few.len() == 1 && some.iter().flatten().all(ends);
+            while free.len() < 5 && !deafens {
+                let rest: Vec<usize> = (0..LAWS).filter(|i| !free.contains(i)).collect();
+                let weights = &bench.weights;
+                let tries = each(&rest, |&i| {
+                    let free = [&free[..], &[i]].concat();
+                    // Many things look like a mix: it is the last to be thought of.
+                    let odd = if i == MIX { 1.5 } else { 1.0 };
+                    let laws = along(&some, usize::MAX, &map, weights, &free);
+                    (odd * off(&laws) + 0.01 * (odd - 1.0), i)
+                });
+                let best = tries.into_iter().min_by(|a, b| a.0.total_cmp(&b.0));
+                let Some((new, i)) = best else {
+                    break;
+                };
+                if new > 0.9 * now || new > now - 0.05 {
+                    break;
+                }
+                now = new;
+                free.push(i);
+            }
+            laws = along(&takes, home, &map, &bench.weights, &free);
+            if deafens {
+                free.push(HEARS);
+                laws[few[0]] =
+                    takes[few[0]].map(|t| (deaf, miss(&deaf, map.ear, t, &bench.weights)));
+            }
+        }
+        // Between two places where it does very different things, it is listened to again.
+        for _ in 0..if knob.steps == 0 || knob.steps > 12 {
+            8
+        } else {
+            0
+        } {
+            let gap = |at: usize| -> f32 {
+                let (Some(a), Some(b)) = (laws[at], laws[at + 1]) else {
+                    return 0.0;
+                };
+                let far = |i: &usize| ((a.0[*i] - b.0[*i]) / SPAN[*i]).abs();
+                match values[at + 1] - values[at] > 0.015 {
+                    true => free.iter().map(far).fold(0.0, f32::max),
+                    false => 0.0,
+                }
+            };
+            let widest = (0..laws.len() - 1).max_by(|&a, &b| gap(a).total_cmp(&gap(b)));
+            let Some(at) = widest.filter(|&at| gap(at) > 0.4) else {
+                break;
+            };
+            let value = (values[at] + values[at + 1]) / 2.0;
+            let Some((take, _)) = bench.hear(&with(&awake, i, value))? else {
+                break;
+            };
+            let own: Vec<usize> = free.iter().copied().filter(|&i| i != SPLIT).collect();
+            let near = [laws[at], laws[at + 1]].map(|l| l.map_or(map.base, |l| l.0));
+            let new = (near.iter())
+                .map(|start| fit(&take, &bench.weights, map.ear, (start, start), &own))
+                .min_by(|a, b| a.1.total_cmp(&b.1));
+            values.insert(at + 1, value);
+            laws.insert(at + 1, new);
+        }
+        let texts = knob.texts.clone();
+        (report.left).push(format!(
+            "{}: moves {most:.1} dB; by {free:?}; misses {:?}",
+            knob.name,
+            (laws.iter())
+                .map(|l| l.map_or(-1.0, |l| (l.1 * 10.0).round() / 10.0))
+                .collect::<Vec<_>>()
+        ));
+        if free.is_empty() {
+            map.missing.push(knob.name.clone());
+            continue;
+        }
+        let base = map.base;
+        let points = (values.iter().zip(&laws))
+            .filter_map(|(value, law)| Some((*value, between(&base, &(*law)?.0))))
+            .collect();
+        map.links.push(Link {
+            knob: i,
+            name: knob.name.clone(),
+            texts,
+            stepped: (1..=12).contains(&knob.steps),
+            points,
+        });
+    }
+
+    if map.links.is_empty() {
+        return Err("Ninguna de sus perillas cambia cómo comprime".into());
+    }
+
+    // Settings it was not measured at.
+    let mut seed = 7u32;
+    let mut dice = || {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 8) as f32 / (1 << 24) as f32
+    };
+    let (mut off, mut still) = (0.0, 0.0);
+    // The first are to tell the knobs that do not add up with the others, which are left out; the rest judge.
+    const TOLD: usize = 24;
+    let mut heard: Vec<(Moved, Vec<f32>)> = Vec::new();
+    for case in 0..TOLD + 24 {
+        progress("comprobando la copia", 0.8 + 0.004 * case as f32);
+        if case == TOLD {
+            let misses = |map: &Map, heard: &[(Moved, Vec<f32>)]| -> Vec<f32> {
+                each(heard, |(moved, theirs)| {
+                    let mut values = map.stands.clone();
+                    moved.iter().for_each(|&(i, v)| values[i] = v);
+                    let [ours, _] = through(map, &values, &voice);
+                    1.0 - likeness([&ours, &ours], [theirs, theirs], RATE)
+                })
+            };
+            let mut off = misses(&map, &heard);
+            loop {
+                let told = heard.iter().map(|h| &h.0).zip(&off);
+                let told: Vec<(&Moved, f32)> = told.map(|(m, off)| (m, *off)).collect();
+                let Some(at) = spoils(&map, &told) else {
+                    break;
+                };
+                let link = map.links.remove(at);
+                let kept = |m: &Moved| m.iter().all(|m| m.0 != link.knob);
+                (heard, off) = (heard.into_iter().zip(off))
+                    .filter(|(h, _)| kept(&h.0))
+                    .unzip();
+                (report.left).push(format!("{}: does not add up with the others", link.name));
+                map.missing.push(link.name);
+            }
+            // One setting does not tell the ears apart; these do.
+            let best = ears.iter().map(|e| e.0).fold(0.0, f32::max);
+            ears.retain(|e| e.0 > best - 0.05);
+            let tries = (ears.iter()).map(|&(_, base, ear)| {
+                let own = Map {
+                    base,
+                    ear,
+                    ..map.clone()
+                };
+                (mean(&misses(&own, &heard)), own)
+            });
+            if let Some((_, own)) = tries.min_by(|a, b| a.0.total_cmp(&b.0)) {
+                (report.notes).push(format!("of {} ears, {:?}", ears.len(), own.ear));
+                map = own;
+            }
+            heard.clear();
+        }
+        // From how it stands, and from where it does the most.
+        let mapped = |m: &&(usize, f32)| map.links.iter().any(|l| l.knob == m.0);
+        let mut moved: Moved = match case % 2 {
+            1 => awake.iter().filter(mapped).copied().collect(),
+            _ => Vec::new(),
+        };
+        for link in &map.links {
+            let (turned, to) = (dice() < 0.5, dice());
+            if case > 0 && turned {
+                let steps = listed[link.knob].steps;
+                let to = match link.stepped {
+                    true => (to * steps as f32).round() / steps as f32,
+                    false => to,
+                };
+                moved = with(&moved, link.knob, to);
+            }
+        }
+        let theirs = match (bench.play)(&moved, Feed::Sung) {
+            Ok(theirs) => early(theirs, late),
+            Err(Fail::Skip) => continue,
+            Err(Fail::Stop) => return Err(String::new()),
+        };
+        let energy = |x: &[f32]| x.iter().map(|x| x * x).sum::<f32>();
+        let by = (energy(&theirs[0]) / energy(&voice)).sqrt();
+        if by < 0.02 {
+            continue;
+        }
+        let mut values = map.stands.clone();
+        moved.iter().for_each(|&(i, v)| values[i] = v);
+        if case < TOLD {
+            let own = moved
+                .iter()
+                .copied()
+                .filter(|m| map.stands[m.0] != m.1)
+                .collect();
+            heard.push((own, theirs.into_iter().next().unwrap_or_default()));
+            continue;
+        }
+        let ours = through(&map, &values, &voice);
+        let alike = likeness([&ours[0], &ours[1]], [&theirs[0], &theirs[1]], RATE);
+        // As loud as the plugin: to turn it up is no compressing.
+        let dry: Vec<f32> = voice.iter().map(|x| x * by).collect();
+        let untouched = likeness([&dry, &dry], [&theirs[0], &theirs[1]], RATE);
+        off += 1.0 - alike;
+        still += 1.0 - untouched;
+        report.map.push(alike);
+        report.untouched.push(untouched);
+        let names: Vec<String> = (moved.iter())
+            .map(|(i, v)| format!("{} {v:.2}", listed[*i].name))
+            .collect();
+        let own = (energy(&ours[0]) / energy(&voice)).sqrt();
+        report.notes.push(format!(
+            "case: {alike:.3} loud {by:.3} {own:.3} dry {untouched:.3} {}",
+            names.join(", ")
+        ));
+    }
+    map.likeness = (1.0 - off / still.max(1e-6)).clamp(0.0, 1.0);
+    if map.likeness < 0.3 {
+        return Err(format!(
+            "Cambia con lo fuerte que entra, y la copia solo haría el {:.0}% de lo que hace",
+            100.0 * map.likeness
+        ));
+    }
+    Ok((map, report))
+}
+
+/// The knob whose cases are far worse than those without it, if there is one.
+fn spoils(map: &Map, told: &[(&Moved, f32)]) -> Option<usize> {
+    let of = |knob: usize, with: bool| -> f32 {
+        let some: Vec<f32> = (told.iter())
+            .filter(|t| t.0.iter().any(|m| m.0 == knob) == with)
+            .map(|t| t.1)
+            .collect();
+        mean(&some)
+    };
+    let worst = (map.links.iter().enumerate())
+        .map(|(at, link)| (at, of(link.knob, true), of(link.knob, false)))
+        .max_by(|a, b| (a.1 - a.2).total_cmp(&(b.1 - b.2)))?;
+    (worst.1 > 0.15 && worst.1 > 2.5 * worst.2).then_some(worst.0)
+}
+
+/// `voice` through the copy.
+fn through(map: &Map, values: &[f32], voice: &[f32]) -> Audio {
+    let mut copy = Leveled::new(map.clone(), values, RATE as f32);
+    let mut out: Audio = [voice.to_vec(), voice.to_vec()];
+    let [left, right] = &mut out;
+    copy.process(
+        left,
+        right,
+        ProcessContext {
+            sample_rate: RATE as f32,
+            tempo_bpm: 120.0,
+            start_beat: 0.0,
+            playing: false,
+        },
+    );
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::de_esser::{self, DeEsserState};
+
+    fn knob(name: &str, value: f32, steps: u32) -> Listed {
+        Listed {
+            name: name.to_owned(),
+            value,
+            steps,
+            texts: Vec::new(),
+            skip: false,
+        }
+    }
+
+    fn test_sound(feed: Feed) -> Vec<f32> {
+        match feed {
+            Feed::Stairs => stairs(),
+            Feed::Sung => sung(),
+            Feed::Click(level) | Feed::Left(level) => {
+                let mut one = vec![0.0; 16_384];
+                one[0] = level;
+                one
+            }
+            Feed::Voice => crate::autotune_map::melody(),
+        }
+    }
+
+    /// A de-esser that comes out late is told from outside, with its frequency and its split, and its copy keeps a map.
+    #[test]
+    fn a_de_esser_is_copied() {
+        const LATE_BY: usize = 300;
+        let listed = [
+            knob("Frequency", 0.6, 0),
+            knob("Threshold", 0.45, 0),
+            knob("Range", 0.5, 0),
+            knob("Mode", 0.0, 1),
+        ];
+        let mut play = |moved: &[(usize, f32)], feed: Feed| -> Result<Audio, Fail> {
+            let mut params = [1.0, 0.6, 0.45, 0.5, 0.0, 0.0];
+            moved.iter().for_each(|&(i, v)| params[1 + i] = v);
+            let mut plugin = DeEsserState::new(&params, RATE as f32);
+            let mut left = vec![0.0; LATE_BY];
+            left.extend(
+                test_sound(feed)
+                    .iter()
+                    .map(|&x| plugin.process_frame(x, x).0),
+            );
+            left.truncate(left.len() - LATE_BY);
+            Ok([left.clone(), left])
+        };
+        assert!(levels(&mut play));
+        let (map, report) = make("De-esser", &listed, &mut play, &mut |_, _| {}).unwrap();
+        println!("{:#?}\n{:#?}", report.notes, report.left);
+        println!("{}", map.likeness);
+        assert!(map.likeness > 0.7, "{}", map.likeness);
+        let law = map.law(&map.stands);
+        assert!(law[SPLIT] >= 0.5);
+        let hz = 1000.0 * law[LOW].exp2();
+        assert!((hz / de_esser::hz(0.6)).log2().abs() < 0.3, "{hz} Hz");
+        assert_eq!(Map::read(&map.write().unwrap()), Some(map));
+    }
+
+    /// What does the same to loud and soft is left to the equalizers.
+    #[test]
+    fn a_gain_does_not_change_with_the_level() {
+        let listed = [knob("Gain", 0.5, 0)];
+        let mut play = |moved: &[(usize, f32)], feed: Feed| -> Result<Audio, Fail> {
+            let gain = 2.0 * moved.first().map_or(0.5, |m| m.1);
+            let out: Vec<f32> = test_sound(feed).iter().map(|x| gain * x).collect();
+            Ok([out.clone(), out])
+        };
+        assert!(!levels(&mut play) && !may_level(&listed, &mut play));
+    }
+}

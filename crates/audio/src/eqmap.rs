@@ -446,6 +446,10 @@ pub enum Feed {
     Click(f32),
     /// The same on the left alone.
     Left(f32),
+    /// Tones at rising levels ([`crate::levelmap::stairs`]).
+    Stairs,
+    /// A voice with its whispers and esses ([`crate::levelmap::sung`]).
+    Sung,
 }
 
 /// How alike the check settings were; and why there is no map.
@@ -544,6 +548,13 @@ fn numbered(name: &str) -> Option<(String, u32)> {
         format!("{}#{}", &name[..from], &rest[to..]),
         rest[..to].parse().ok()?,
     ))
+}
+
+/// Whether its knobs are numbered by the band they are of.
+pub fn has_bands(listed: &[Listed]) -> bool {
+    let shared = listed.iter().filter_map(|k| numbered(&k.name));
+    let names: Vec<String> = shared.map(|n| n.0).collect();
+    (names.iter().enumerate()).any(|(i, name)| names[..i].contains(name))
 }
 
 struct Bench<'a, 'b> {
@@ -1772,6 +1783,8 @@ mod tests {
             Feed::Voice => [crate::autotune_map::melody(), crate::autotune_map::melody()],
             Feed::Click(level) => [click(level), click(level)],
             Feed::Left(level) => [click(level), click(0.0)],
+            Feed::Stairs => std::array::from_fn(|_| crate::levelmap::stairs()),
+            Feed::Sung => std::array::from_fn(|_| crate::levelmap::sung()),
         };
         let bands: Vec<&[f32]> = values[..2 * OWN].chunks(OWN).collect();
         // Its speakers are both, or some that are not there.
@@ -1960,6 +1973,8 @@ mod tests {
                 Feed::Voice => [crate::autotune_map::melody(), crate::autotune_map::melody()],
                 Feed::Click(level) => [click(level), click(level)],
                 Feed::Left(level) => [click(level), click(0.0)],
+                Feed::Stairs => std::array::from_fn(|_| crate::levelmap::stairs()),
+                Feed::Sung => std::array::from_fn(|_| crate::levelmap::sung()),
             };
             let mut dynamics = Dynamics::default();
             dynamics.turn(std::slice::from_ref(&band), &v, RATE as f32);

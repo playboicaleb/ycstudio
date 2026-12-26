@@ -1,5 +1,6 @@
 use honeydew_audio::autotune_map::{Map, Tuned};
 use honeydew_audio::eqmap::Equalized;
+use honeydew_audio::levelmap::Leveled;
 use std::collections::{BTreeMap, HashSet};
 
 use crate::song::{AutomationTarget as SongTarget, Clip, Event, Lane, LaneKind, PPQ, Song};
@@ -39,6 +40,9 @@ fn add_plugin_effect(
         let values = module.params.get(1..).unwrap_or_default();
         if let Some(map) = crate::plugins::maps::equalizer(module) {
             return Some(Box::new(Equalized::new(map, values, sample_rate)));
+        }
+        if let Some(map) = crate::plugins::maps::leveler(module) {
+            return Some(Box::new(Leveled::new(map, values, sample_rate)));
         }
         let map = crate::plugins::maps::corrector(module)?;
         let map = Map::clone(&map);

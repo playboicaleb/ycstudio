@@ -702,7 +702,8 @@ impl HoneydewApp {
             for module in plugins::cloud::presets(plugins::maps::has) {
                 let score = plugins::maps::corrector(&module)
                     .map(|m| m.likeness)
-                    .or_else(|| plugins::maps::equalizer(&module).map(|m| m.likeness));
+                    .or_else(|| plugins::maps::equalizer(&module).map(|m| m.likeness))
+                    .or_else(|| plugins::maps::leveler(&module).map(|m| m.likeness));
                 if let Some(score) = score {
                     ui.label(format!(
                         "{} · Mapeado · {:.0}% de parecido",
