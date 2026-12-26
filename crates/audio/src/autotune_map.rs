@@ -744,69 +744,6 @@ pub fn make(
         links.extend(made);
     }
 
-    // A knob nobody heard may be waiting for another to let it: a vibrato's depth for its shape.
-    let gates: Vec<usize> = (0..listed.len())
-        .filter(|i| !listed[*i].skip && !named.contains(i) && (1..=12).contains(&listed[*i].steps))
-        .collect();
-    let far = |i: usize| if listed[i].value < 0.5 { 1.0 } else { 0.0 };
-    let ways = gates.len() as f32;
-    for (n, &gate) in gates.iter().enumerate() {
-        progress(&listed[gate].name, 0.7 + 0.2 * n as f32 / ways);
-        let steps = listed[gate].steps;
-        let mut opened: Vec<(f32, Heard)> = Vec::new();
-        for value in (0..=steps as usize).map(|s| listed_at(steps, s)) {
-            let waiting: Vec<usize> = (silent.iter().copied()).filter(|&i| i != gate).collect();
-            if (value - listed[gate].value).abs() < 1e-3 || waiting.is_empty() {
-                continue;
-            }
-            // All of them at once first.
-            let still = target(&take!(play(&[(gate, value)]), continue));
-            let mut all: Vec<(usize, f32)> = waiting.iter().map(|&i| (i, far(i))).collect();
-            all.push((gate, value));
-            // Where that ends the plugin, each by itself tells.
-            let moved = match play(&all) {
-                Ok(moved) => steady - alike(&still, &target(&moved)) >= least,
-                Err(Fail::Skip) => true,
-                Err(Fail::Stop) => return None,
-            };
-            if moved {
-                opened.push((value, still));
-            }
-        }
-        let mut found = Vec::new();
-        for &i in silent.iter().filter(|&&i| i != gate) {
-            let mut open: Vec<usize> = Vec::new();
-            for (k, (value, still)) in opened.iter().enumerate() {
-                let wet = target(&take!(play(&[(gate, *value), (i, far(i))]), continue));
-                if steady - alike(still, &wet) >= least {
-                    open.push(k);
-                }
-            }
-            let Some(&k) = open.first() else { continue };
-            let (value, still) = &opened[k];
-            let mut takes = Vec::new();
-            for at in positions(&listed[i]) {
-                let wet = target(&take!(play(&[(gate, *value), (i, at)]), continue));
-                let off = steady - alike(still, &wet);
-                takes.push((at, wet, off));
-            }
-            let mut values: Vec<f32> = listed.iter().map(|k| k.value).collect();
-            values[gate] = *value;
-            let from = Map::with(&base, &links, &values);
-            let mut made = learn(i, &takes, &from, ours(still, &from));
-            if made.is_empty() {
-                missing.push(listed[i].name.clone());
-            }
-            for link in &mut made {
-                let values = open.iter().map(|&k| opened[k].0).collect();
-                link.behind = Some((gate, values));
-            }
-            links.extend(made);
-            heard.push((i, Some((gate, *value))));
-            found.push(i);
-        }
-        silent.retain(|i| !found.contains(i));
-    }
     // Ours that a knob puts at the same place wherever it stands but at home, where that place does as well: there it
     // stands. (A voice that is hardly moved keeps its formants either way.)
     for of in [MODE, NOTES] {
@@ -881,6 +818,71 @@ pub fn make(
             heard.push((*gate, None));
             links.extend(made);
         }
+    }
+    silent.retain(|i| !told.contains(i));
+
+    // A knob nobody heard may be waiting for another to let it: a vibrato's depth for its shape.
+    let gates: Vec<usize> = (0..listed.len())
+        .filter(|i| !listed[*i].skip && !named.contains(i) && (1..=12).contains(&listed[*i].steps))
+        .collect();
+    let far = |i: usize| if listed[i].value < 0.5 { 1.0 } else { 0.0 };
+    let ways = gates.len() as f32;
+    for (n, &gate) in gates.iter().enumerate() {
+        progress(&listed[gate].name, 0.78 + 0.12 * n as f32 / ways);
+        let steps = listed[gate].steps;
+        let mut opened: Vec<(f32, Heard)> = Vec::new();
+        for value in (0..=steps as usize).map(|s| listed_at(steps, s)) {
+            let waiting: Vec<usize> = (silent.iter().copied()).filter(|&i| i != gate).collect();
+            if (value - listed[gate].value).abs() < 1e-3 || waiting.is_empty() {
+                continue;
+            }
+            // All of them at once first.
+            let still = target(&take!(play(&[(gate, value)]), continue));
+            let mut all: Vec<(usize, f32)> = waiting.iter().map(|&i| (i, far(i))).collect();
+            all.push((gate, value));
+            // Where that ends the plugin, each by itself tells.
+            let moved = match play(&all) {
+                Ok(moved) => steady - alike(&still, &target(&moved)) >= least,
+                Err(Fail::Skip) => true,
+                Err(Fail::Stop) => return None,
+            };
+            if moved {
+                opened.push((value, still));
+            }
+        }
+        let mut found = Vec::new();
+        for &i in silent.iter().filter(|&&i| i != gate) {
+            let mut open: Vec<usize> = Vec::new();
+            for (k, (value, still)) in opened.iter().enumerate() {
+                let wet = target(&take!(play(&[(gate, *value), (i, far(i))]), continue));
+                if steady - alike(still, &wet) >= least {
+                    open.push(k);
+                }
+            }
+            let Some(&k) = open.first() else { continue };
+            let (value, still) = &opened[k];
+            let mut takes = Vec::new();
+            for at in positions(&listed[i]) {
+                let wet = target(&take!(play(&[(gate, *value), (i, at)]), continue));
+                let off = steady - alike(still, &wet);
+                takes.push((at, wet, off));
+            }
+            let mut values: Vec<f32> = listed.iter().map(|k| k.value).collect();
+            values[gate] = *value;
+            let from = Map::with(&base, &links, &values);
+            let mut made = learn(i, &takes, &from, ours(still, &from));
+            if made.is_empty() {
+                missing.push(listed[i].name.clone());
+            }
+            for link in &mut made {
+                let values = open.iter().map(|&k| opened[k].0).collect();
+                link.behind = Some((gate, values));
+            }
+            links.extend(made);
+            heard.push((i, Some((gate, *value))));
+            found.push(i);
+        }
+        silent.retain(|i| !found.contains(i));
     }
     heard.sort_unstable_by_key(|h| h.0);
     heard.dedup_by_key(|h| h.0);

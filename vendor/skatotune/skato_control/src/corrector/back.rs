@@ -166,6 +166,9 @@ impl Corrector {
                 self.be.g_s = 0.0;
                 (self.be.follower, self.be.still) = (0.0, 0);
                 self.be.vib_in = 0.0;
+                if self.s.direct {
+                    self.lfo.note_on();
+                }
             }
             self.be.u = (self.be.u - self.d.ramp_step).max(0.0);
             self.be.last_voiced = false;
@@ -261,7 +264,9 @@ impl Corrector {
         } else {
             (self.be.depth - 1.0) * fp.v
         };
-        let s_lfo = if note.is_some() { self.lfo.step(&self.s.synth_vibrato, self.be.lfo_depth, self.clock.hop_s) } else { 0.0 };
+        let s_lfo = if self.s.direct && note.is_some() {
+            self.lfo.step_direct(&self.s.synth_vibrato, self.be.lfo_depth, self.clock.hop_s)
+        } else if note.is_some() { self.lfo.step(&self.s.synth_vibrato, self.be.lfo_depth, self.clock.hop_s) } else { 0.0 };
 
         // L. Output. The voiced weight ramps in over 5 ms, except where the
         // correction snaps and the PSOLA renders: the shifter fades from the
@@ -529,7 +534,9 @@ impl Corrector {
             self.be.g_s = 0.0;
         }
         self.be.grace = 0;
-        self.lfo.note_on();
+        if !(self.s.direct && transition) {
+            self.lfo.note_on();
+        }
         self.rules.reset();
         self.pc_len = 0;
     }

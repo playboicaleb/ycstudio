@@ -11,6 +11,8 @@ use skato_core::SynthVibrato;
 
 /// Per-note rate/depth variation (fraction).
 const VARIATION: f32 = 0.1;
+/// What `Settings::direct`'s delay is longer than it says, ms.
+const DIRECT_WAIT_MS: f32 = 30.0;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct SynthLfo {
@@ -50,6 +52,19 @@ impl SynthLfo {
         self.t = 0.0;
         self.rate_mul = 1.0 + VARIATION * self.next_unit();
         self.depth_mul = 1.0 + VARIATION * self.next_unit();
+    }
+
+    /// `Settings::direct`'s, as measured on Auto-Tune: it starts downwards once the delay is over, comes in evenly, and
+    /// goes on through a phrase's notes.
+    pub fn step_direct(&mut self, sv: &SynthVibrato, depth: f32, hop_s: f32) -> f32 {
+        self.t += hop_s;
+        let into = self.t - (sv.delay_ms.max(0.0) + DIRECT_WAIT_MS) * 1e-3;
+        if !sv.enabled || into < 0.0 {
+            return 0.0;
+        }
+        self.phase = (self.phase + sv.rate_hz.clamp(0.1, 10.0) * hop_s).fract();
+        let ramp = sv.ramp_ms.max(1.0) * 1e-3;
+        -(into / ramp).min(1.0) * depth.clamp(0.0, 100.0) * (2.0 * core::f32::consts::PI * self.phase).sin()
     }
 
     /// Advance one hop; returns the LFO offset in cents. `depth` is the
