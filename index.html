@@ -516,7 +516,7 @@ const ycLib = (() => {
 })();
 </script>
 <script type="importmap">{"imports":{"./snippets/honeydew-472e52edcdb6a1f5/src/content/web.js":"./snippets/honeydew-472e52edcdb6a1f5/src/content/web.js?v=88f9dc9cc889","./snippets/honeydew-472e52edcdb6a1f5/src/recording/web_input.js":"./snippets/honeydew-472e52edcdb6a1f5/src/recording/web_input.js?v=fa04eb9c77e7"}}</script>
-<script>globalThis.ycEngineFile="./honeydew-93b36455fb62bc6f";
+<script>globalThis.ycEngineFile="./honeydew-d879a51a579a2338";
 // "Beats": pages of ready-made drums and melodies, by genre and tempo. The library shows them in its Beats tab
 // (`ycBeats.mount`) and the editor in a sheet over the song (`ycBeats.studio`), so both pages load this file inline
 // (tools/cloud-site.sh). Who may see or change a page is decided by the API (functions/api, "Beats"); this only offers
@@ -525,6 +525,9 @@ const ycLib = (() => {
 // A beat is { name, genre, type, bpm, swing, bars, open, order, label } with either `rows`, drums of one sound each
 // ({ name, builtin, sound, level, tone, tip, steps }), or `notes` ([step, steps long, key, velocity]) and the `sound`
 // that plays them. A step is 0, or its strength 1 to 3 plus 3 for each hit of a roll past the first.
+//
+// A beat of several channels is its first one with the others in `layers`, each a beat too (`part`: the first one's own
+// name). Notes with `hit`, a key, are a drum played by a sampler: the rack shows them as steps, on that key.
 globalThis.ycBeats = (() => {
   // ---- The beats that come with the page ----
   const GENRES = ["Trap", "Reggaetón", "Drill", "Jersey", "R&B", "Afrobeats", "Boom bap", "House"];
@@ -574,6 +577,12 @@ globalThis.ycBeats = (() => {
   };
   const newId = () => [...crypto.getRandomValues(new Uint8Array(10))].map((b) => b.toString(16).padStart(2, "0")).join("");
   const melody = (b) => Array.isArray(b.notes);
+  const parts = (b) => [b, ...(b.layers ?? [])];
+  const isHit = (part) => melody(part) && Number.isFinite(part.hit);
+  // A beat with no drums in it: its place is a page of notes.
+  const tune = (b) => parts(b).every((p) => melody(p) && !isHit(p));
+  const kitRows = (b) => parts(b).flatMap((p) => p.rows ?? []);
+  const partName = (b, i) => (i ? b.layers[i - 1].name : b.part || b.instrument || b.name);
   const color = (row, i = 0) => COLORS[row.builtin] ?? Object.values(COLORS)[i % 8];
   const same = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
   const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
@@ -697,6 +706,32 @@ globalThis.ycBeats = (() => {
   }
   const BULB = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6M10 21.5h4M8.6 14.6A6 6 0 1 1 15.4 14.6c-.7.6-1 1.3-1 2H9.6c0-.7-.3-1.4-1-2z"/></svg>';
 
+  // ---- What the rack shows: a line for each drum and one for each melody ----
+  function linesOf(beat) {
+    return parts(beat).flatMap((part, at) => {
+      if (part.rows) return part.rows.map((row, i) => ({ part, at, row, name: row.name, color: color(row, i), tip: row }));
+      const name = partName(beat, at);
+      return [{ part, at, name, color: isHit(part) ? COLORS[guess(name)] : NOTE_COLOR, tip: part, melody: !isHit(part) }];
+    });
+  }
+  // The step a note is on: one played a little early is on the next.
+  const stepOf = (n) => Math.floor(n[0] + 0.12);
+  function stepAt(line, s) {
+    if (line.row) return line.row.steps[s] ?? 0;
+    const on = line.part.notes.filter((n) => stepOf(n) === s);
+    if (!on.length) return 0;
+    const vel = Math.max(...on.map((n) => n[3]));
+    return (vel < 0.58 ? 1 : vel < 0.86 ? 2 : 3) + 3 * (Math.min(4, on.length) - 1);
+  }
+  function putStep(line, s, v) {
+    if (line.row) return void (line.row.steps[s] = v);
+    const { part } = line;
+    const was = part.notes.find((n) => stepOf(n) === s);
+    part.notes = part.notes.filter((n) => stepOf(n) !== s);
+    const n = rolls(v);
+    for (let k = 0; k < n; k++) part.notes.push([s + k / n, 1 / n, was?.[2] ?? part.hit, VOLUME[strength(v)]]);
+  }
+
   // ---- Sound: the same steps, swing and rolls the editor plays ----
   let ctx = null;
   let output = null;
@@ -783,7 +818,8 @@ globalThis.ycBeats = (() => {
       return beat.notes.length ? new Map([[beat, await rackAudio(beat)]]) : new Map();
     }
     const ready = new Map();
-    const wanted = beat.preview ? [[beat.preview, "Kick"]] : melody(beat) ? (beat.sound ? [[beat.sound, "Kick"]] : []) : beat.rows.filter((r) => r.steps.some(Boolean)).map((r) => [r.sound, builtinOf(r)]);
+    const alike = isHit(beat) && !beat.sound; // a drum whose own sound is not shown to this user
+    const wanted = alike && !beat.preview ? [[null, guess(beat.name)]] : beat.preview ? [[beat.preview, "Kick"]] : melody(beat) ? (beat.sound ? [[beat.sound, "Kick"]] : []) : beat.rows.filter((r) => r.steps.some(Boolean)).map((r) => [r.sound, builtinOf(r)]);
     await Promise.all(wanted.map(async ([s, b]) => ready.set(soundKey(s, b), await buffer(s, b))));
     return ready;
   }
@@ -874,7 +910,9 @@ globalThis.ycBeats = (() => {
         for (const part of [b, ...(b.layers ?? [])]) {
         if (part.preview || (part.snapshot && melody(part))) {
           const audio = ready.get(part.preview?.hash ?? part);
-          if (s === 0 && audio) voice(audio, at, 1);
+          const loop = (part.preview && part.previewBars ? part.previewBars : b.bars) * 16;
+          const plays = s === 0 || (s % loop === 0 && part.notes?.some((n) => n[0] >= s && n[0] < s + loop));
+          if (plays && audio) voice(audio, at, 1);
           continue;
         }
         const late = s % 2 ? part.swing * 0.5 * len : 0;
@@ -883,7 +921,9 @@ globalThis.ycBeats = (() => {
             if (Math.floor(from) !== s) continue;
             const t = at + (from - s) * len;
             const buf = part.sound && ready.get(soundKey(part.sound, "Kick"));
-            if (buf) voice(buf, t, vel * 0.8, 2 ** ((key - part.root) / 12), t + long * len);
+            const alike = isHit(part) && !buf && ready.get(soundKey(null, guess(part.name)));
+            if (alike) voice(alike, t, vel * 0.8);
+            else if (buf) voice(buf, t, vel * 0.8, 2 ** ((key - part.root) / 12), t + long * len);
             else tone(key, t, long * len, vel);
           }
         } else {
@@ -930,8 +970,8 @@ globalThis.ycBeats = (() => {
     if (!player.beat) return;
     player.beat = beat;
     try {
-      const ready = await gather(beat);
-      if (player.beat === beat) for (const [k, v] of ready) player.ready.set(k, v);
+      const ready = await Promise.all(parts(beat).map(gather));
+      if (player.beat === beat) for (const sounds of ready) for (const [k, v] of sounds) player.ready.set(k, v);
     } catch (err) {
       failed(err);
     }
@@ -963,30 +1003,43 @@ globalThis.ycBeats = (() => {
       for (const [k, v] of Object.entries({ x, y, width: w, height: h, rx: 1.4, fill, opacity })) r.setAttribute(k, v);
       svg.append(r);
     };
-    if (melody(beat)) {
+    const strip = (notes, y, height, thick) => {
+      const keys = notes.map((n) => n[2]);
+      const [low, high] = [Math.min(...keys), Math.max(...keys)];
+      for (const [at, len, key] of notes) if (at < cells) rect(at * 10, y + ((high - key) / Math.max(1, high - low)) * (height - thick), Math.max(4, Math.min(len, cells - at) * 10 - 2), thick, NOTE_COLOR);
+    };
+    if (melody(beat) && !isHit(beat) && !beat.layers?.length) {
       svg.setAttribute("viewBox", `0 0 ${cells * 10} 44`);
       rect(0, 0, cells * 10, 44, "#23272f");
-      const keys = beat.notes.map((n) => n[2]);
-      const [low, high] = [Math.min(...keys), Math.max(...keys)];
-      for (const [at, len, key] of beat.notes) if (at < cells) rect(at * 10, 4 + ((high - key) / Math.max(1, high - low)) * 31, Math.max(4, Math.min(len, cells - at) * 10 - 2), 5, NOTE_COLOR);
+      strip(beat.notes, 4, 36, 5);
       return svg;
     }
-    // The rows that play most of the beat, at most 4.
-    let rows = beat.rows.filter((r) => r.steps.slice(0, cells).some(Boolean));
-    if (rows.length > 4) rows = [...rows].sort((a, b) => (DRUMS.indexOf(builtinOf(a)) + 9) % 9 - ((DRUMS.indexOf(builtinOf(b)) + 9) % 9)).slice(0, 4);
+    // The lines that play most of the beat, at most 4: the drums, and a melody under them.
+    const plays = Array.from({ length: cells }, (_, s) => s);
+    const lines = linesOf(beat).filter((l) => (l.melody ? l.part.notes.some((n) => n[0] < cells) : plays.some((s) => stepAt(l, s))));
+    const rank = (l) => (DRUMS.indexOf(l.row ? builtinOf(l.row) : guess(l.name)) + 9) % 9;
+    const tunes = lines.filter((l) => l.melody);
+    let drums = lines.filter((l) => !l.melody);
+    const room = Math.max(4 - tunes.length, drums.length ? 3 : 0);
+    if (drums.length > room) drums = [...drums].sort((a, b) => rank(a) - rank(b)).slice(0, room);
+    const rows = [...drums, ...tunes].slice(0, 4);
     while (rows.length < 4) rows.push(null);
     svg.setAttribute("viewBox", `0 0 ${cells * 10 - 2} 50`);
-    rows.forEach((r, y) => {
+    rows.forEach((l, y) => {
+      if (l?.melody) {
+        rect(0, y * 13, cells * 10 - 2, 10, "#23272f");
+        return strip(l.part.notes, y * 13 + 1, 8, 2.6);
+      }
       for (let s = 0; s < cells; s++) {
-        const v = r?.steps[s];
-        rect(s * 10, y * 13, 8, 10, v ? color(r, beat.rows.indexOf(r)) : s % 8 < 4 ? "#2b2f37" : "#3a404a", v ? 0.4 + 0.2 * strength(v) : 1);
+        const v = l ? stepAt(l, s) : 0;
+        rect(s * 10, y * 13, 8, 10, v ? l.color : s % 8 < 4 ? "#2b2f37" : "#3a404a", v ? 0.4 + 0.2 * strength(v) : 1);
       }
     });
     return svg;
   }
   const kitName = (beat) => {
     if (beat.snapshot || beat.preview) return beat.instrument || "Audio de Studio";
-    const sounds = melody(beat) ? [beat.sound] : beat.rows.map((r) => r.sound);
+    const sounds = melody(beat) ? [beat.sound] : kitRows(beat).map((r) => r.sound);
     if (sounds.some(Boolean)) return "Kit exacto";
     return beat.kept || beat.rows?.some((r) => r.kept) ? "Kit parecido" : "Kit YC";
   };
@@ -996,12 +1049,40 @@ globalThis.ycBeats = (() => {
   // A place is one page someone has: the user's own, one shared with them, or their copies.
   let user = "";
   let learn = false;
+  let stars = new Set(); // the user's favourites: `beat:owner/page/id` and `sound:hash`
+  function flipStar(key) {
+    const on = !stars.has(key);
+    if (on) stars.add(key);
+    else stars.delete(key);
+    api("beats/stars", "PUT", { keys: [key], on }).catch((err) => {
+      if (on) stars.delete(key);
+      else stars.add(key);
+      failed(err);
+      if (host) render();
+    });
+  }
+  // Those marked while they were kept in this browser alone go to the account.
+  async function moveStars() {
+    const old = new Map();
+    for (const k of Object.keys(localStorage)) {
+      const beat = /^yc\.star\.([^.]+)\.([^.]+)\.(.+)$/.exec(k);
+      const sound = /^yc\.sound\.([^.]+)\.([0-9a-f]{64})$/.exec(k);
+      if (beat) old.set(k, `beat:${beat[1]}/${beat[2]}/${beat[3]}`);
+      else if (sound?.[1] === user) old.set(k, `sound:${sound[2]}`);
+    }
+    if (!old.size) return;
+    const keys = [...old.values()];
+    for (const key of keys) stars.add(key);
+    for (let i = 0; i < keys.length; i += 100) await api("beats/stars", "PUT", { keys: keys.slice(i, i + 100), on: true });
+    for (const k of old.keys()) localStorage.removeItem(k);
+  }
   let places = [];
   const S = { place: null, genre: null, bpm: 0, edit: false, rack: null };
   async function fetchPlaces() {
     const data = await api("beats");
     user = data.user;
     learn = data.learn;
+    stars = new Set(data.stars);
     places = [];
     for (const lib of data.libraries) {
       const pages = lib.pages.some((p) => p.id === "beats") || (!lib.own && lib.page !== "beats") ? lib.pages : [ROOT, ...lib.pages];
@@ -1031,6 +1112,7 @@ globalThis.ycBeats = (() => {
     // A guest who has nothing of their own yet starts on what was shared with them.
     const empty = !data.libraries[0].beats.length && !data.libraries[0].pages.length;
     const last = localStorage.ycBeatPlace;
+    moveStars().catch(() => {}); // tried again the next time
     S.place = places.find((p) => p.key === (S.place?.key ?? last)) ?? (empty ? places.find((p) => !p.own) : undefined) ?? places[0];
   }
   const placeName = (p) => (p.own ? p.page.name : `@${p.owner} · ${p.page.name}`);
@@ -1062,7 +1144,7 @@ globalThis.ycBeats = (() => {
   const tens = (bpm) => Math.floor(bpm / 10) * 10;
   // Where two beats of a group differ, by row name.
   function changes(base, beat) {
-    if (melody(beat) || melody(base)) return [];
+    if (!beat.rows || !base.rows) return [];
     return beat.rows
       .filter((r) => {
         const was = base.rows.find((x) => same(x.name, r.name));
@@ -1183,7 +1265,7 @@ globalThis.ycBeats = (() => {
     box.append(grid);
   }
 
-  const starKey = id => "yc.star." + S.place.owner + "." + S.place.page.id + "." + id;
+  const starKey = (id) => `beat:${S.place.owner}/${S.place.page.id}/${id}`;
   function cards(box) {
     const { place, genre } = S;
     const groups = groupsOf(place, genre);
@@ -1210,7 +1292,7 @@ globalThis.ycBeats = (() => {
     box.append(search,el("button","bt-pink",S.stars ? "Ver todos" : "★ Favoritos",()=>{ S.stars = !S.stars; render(); }));
     const seen = groups.map(g=>g.filter(r=>{
       const b = shown(r);
-      return (!S.stars || localStorage.getItem(starKey(r.id))) && [b.name,b.genre,b.bpm,b.label].join(" ").toLowerCase().includes((S.query||"").toLowerCase().trim());
+      return (!S.stars || stars.has(starKey(r.id))) && [b.name,b.genre,b.bpm,b.label].join(" ").toLowerCase().includes((S.query||"").toLowerCase().trim());
     })).filter(g=>g.length).filter((g) => !S.bpm || g.some((r) => tens(shown(r).bpm) === S.bpm));
     if (!seen.length) box.append(el("p", "bt-dim bt-pad", may(place, "add") ? "Aquí no hay nada todavía. Toca + y salen todos tus drums." : "Aquí no hay nada todavía."));
     let last = null;
@@ -1250,11 +1332,10 @@ globalThis.ycBeats = (() => {
     const text = el("div");
     text.append(el("b", "", b.name), el("small", "", large ? `${b.bpm} BPM · ${kitName(b)}` : group.length > 1 ? `${group.length} beats` : kitName(b)));
     const key = starKey(group[0].id);
-    const star = el("button","bt-round",localStorage.getItem(key) ? "★" : "☆");
+    const star = el("button", "bt-round", stars.has(key) ? "★" : "☆");
     star.onclick = event => {
       event.stopPropagation();
-      if (localStorage.getItem(key)) localStorage.removeItem(key);
-      else localStorage.setItem(key, JSON.stringify({name:b.name, genre:b.genre, bpm:b.bpm}));
+      flipStar(key);
       render();
     };
     top.append(text, star, playButton(() => b));
@@ -1431,7 +1512,7 @@ globalThis.ycBeats = (() => {
       for (const r of p.beats) {
         const b = r.data ?? r.draft;
         if (r.base && !r.removed) continue; // comes with the page
-        if (melody(b) !== (kind === "notes") || (p === place && !r.removed)) continue;
+        if (tune(b) !== (kind === "notes") || (p === place && !r.removed)) continue;
         all.push({ from: p, row: r, beat: b });
       }
     sheet(kind === "notes" ? "Agregar notas" : "Agregar drums", (box, close) => {
@@ -1493,8 +1574,8 @@ globalThis.ycBeats = (() => {
     const allowed = place.own || may(place, "change") || row.fresh;
     const edit = S.edit && allowed && !place.copies;
     stop();
-    S.rack = { place, group, index, row, edit, beat: clone(shown(row, edit)), bar: 0, dirty: false, tip: -1 };
-    S.rack.playbackKey = playbackKey(S.rack.beat); S.rack.previousBars = S.rack.beat.bars;
+    S.rack = { place, group, index, row, edit, beat: clone(shown(row, edit)), bar: 0, dirty: false, tip: -1, open: null };
+    mark(S.rack);
     if (wide.matches) render();
     else drawRack();
   }
@@ -1517,19 +1598,58 @@ globalThis.ycBeats = (() => {
     });
   }
   const playbackKey = b => JSON.stringify([b.notes, b.bpm, b.bars, b.swing, b.sound, b.root, b.rows?.map(r => [r.sound, r.steps, r.tone, r.level])]);
+  // What each channel plays, to tell which ones an edit changes.
+  const mark = (rack) => {
+    for (const p of parts(rack.beat)) p.bpm = rack.beat.bpm;
+    rack.keys = new Map(parts(rack.beat).map((p) => [p, playbackKey(p)]));
+  };
+  let again = 0;
   function touched() {
-    const b = S.rack.beat;
-    if (b.preview && playbackKey(b) !== S.rack.playbackKey &&
-        !(b.previewBars && playbackKey({...b,bars:S.rack.previousBars}) === S.rack.playbackKey)) {
-      delete b.preview; delete b.previewBars;
+    const { rack } = S;
+    const { beat } = rack;
+    let rendered = false;
+    for (const part of parts(beat)) {
+      part.bpm = beat.bpm;
+      const key = playbackKey(part);
+      if (rack.keys.get(part) === key) continue;
+      rack.keys.set(part, key);
+      delete part.preview;
+      delete part.previewBars;
+      rendered ||= Boolean(part.snapshot) && melody(part);
     }
-    if (b.snapshot && player.beat === b && playbackKey(b) !== S.rack.playbackKey) {
-      const on = player.on;
-      play(b, on).catch(failed);
+    rack.dirty = true;
+    if (player.beat !== beat) return;
+    if (!rendered) return void refresh(beat);
+    clearTimeout(again);
+    again = setTimeout(() => player.beat === beat && play(beat, player.on).catch(failed), 350);
+  }
+  // The melody whose notes are open: the only one there is, or the one tapped in the rack.
+  function openPart() {
+    const { beat, open } = S.rack;
+    if (open !== null) return parts(beat)[open] ?? beat;
+    return melody(beat) && !isHit(beat) && !beat.layers?.length ? beat : null;
+  }
+  function openNotes(at) {
+    Object.assign(S.rack, { open: at, tip: -1, roll: null });
+    drawRack();
+  }
+  // Takes a whole channel off the beat; the next one is the first when that goes.
+  function dropPart(at) {
+    const { beat } = S.rack;
+    if (at) beat.layers.splice(at - 1, 1);
+    else {
+      const next = beat.layers.shift();
+      const own = ["rows", "notes", "hit", "sound", "root", "tip", "kept", "snapshot", "preview", "previewBars", "instrument", "swing"];
+      for (const k of own) delete beat[k];
+      for (const k of own) if (next[k] !== undefined) beat[k] = next[k];
+      beat.part = next.name;
     }
-    S.rack.playbackKey = playbackKey(b); S.rack.previousBars = b.bars;
-    S.rack.dirty = true;
-    if (!b.snapshot) refresh(b);
+    if (!beat.layers.length) delete beat.layers;
+    Object.assign(S.rack, { open: null, tip: -1 });
+    if (player.beat === beat) stop();
+    mark(S.rack);
+    touched();
+    drawRack();
   }
 
   function drawRack() {
@@ -1544,25 +1664,31 @@ globalThis.ycBeats = (() => {
     const top = box.querySelector(".bt-body")?.scrollTop ?? 0;
     const head = el("div", "bt-head");
     if (!wide.matches) head.append(el("button", "bt-round", "✕", () => guard(() => { closeRack(); render(); })));
-    head.append(el("h2", "", beat.name));
+    if (rack.open !== null) head.append(el("button", "bt-back", "‹", () => openNotes(null)));
+    head.append(el("h2", "", rack.open !== null ? partName(beat, rack.open) : beat.name));
     if (may(place, "change") || rack.row.fresh) head.append(editorButton());
     if (place.copies || (may(place,"remove") && !rack.row.fresh)) {
-      head.append(el("button", "bt-dots", place.copies ? "Borrar" : "Quitar", () => {
-        if (!confirm(place.copies ? "¿Borrar esta copia?" : "¿Quitar este beat? Puedes recuperarlo desde +.")) return;
-        const task = place.copies ? api("beats/copies/"+rack.row.id, "DELETE") :
-          api("beats/"+rack.row.id+"/remove", "POST", {...ownerOf(place),page:place.page.id});
-        task.then(() => { closeRack(); return reload(); }).catch(failed);
-      }));
+      head.append(el("button", "bt-dots word", place.copies ? "Borrar" : "Quitar", () =>
+        sheet(place.copies ? "¿Borrar esta copia?" : "¿Quitar este beat?", (sh, close) => {
+          if (!place.copies) sh.append(el("p", "bt-dim", "Lo vuelves a poner cuando quieras con el +."));
+          primary(sh, place.copies ? "Borrar" : "Quitar", async () => {
+            if (place.copies) await api(`beats/copies/${rack.row.id}`, "DELETE");
+            else await api(`beats/${rack.row.id}/remove`, "POST", { ...ownerOf(place), page: place.page.id });
+            close();
+            closeRack();
+            await reload();
+          });
+          item(sh, "Cancelar", close);
+        })));
     }
     head.append(el("button", "bt-dots", "⋯", rackMenu));
     const body = el("div", "bt-body");
     if (edit) body.append(el("div", "bt-warn", "Estás cambiando el beat que ven todos"));
     if (group.length > 1 || (edit && !rack.row.fresh)) body.append(versions());
-    if (beat.layers?.length) body.append(el("p","bt-dim","Beat completo · " + [beat,...beat.layers].map(p=>p.name).join(" · ")));
     body.append(transport());
-    if (melody(beat)) body.append(roll());
+    if (openPart()) body.append(roll());
     else body.append(grid());
-    if (edit) body.append(fields());
+    if (edit && rack.open === null) body.append(fields());
     const foot = el("div", "bt-foot");
     if (edit) {
       if (place.own) primary(foot, "Dejar en borrador", async () => { await saveBeat(true); toast("Borrador guardado. Solo lo ves tú ✓"); }, "gray");
@@ -1623,7 +1749,7 @@ globalThis.ycBeats = (() => {
     bar.append(
       button,
       num(String(beat.bpm), "BPM", () => sheet("Velocidad", (box) => slider(box, "BPM", beat.bpm, [50, 200, 1], String, (v) => { beat.bpm = v; touched(); redrawTop(); }))),
-      num(swing(), "Swing", () => sheet("Swing", (box) => slider(box, "Swing", beat.swing, [0, 1, 0.04], swing, (v) => { beat.swing = v; touched(); redrawTop(); }))),
+      num(swing(), "Swing", () => sheet("Swing", (box) => slider(box, "Swing", beat.swing, [0, 1, 0.04], swing, (v) => { for (const p of parts(beat)) p.swing = v; touched(); redrawTop(); }))),
     );
     if (beat.bars > (wide.matches ? 2 : 1)) {
       const bars = el("div", "bt-bars");
@@ -1659,51 +1785,85 @@ globalThis.ycBeats = (() => {
     const [from, to] = barsShown();
     const box = el("div", "bt-rows");
     const differs = index > 0 ? changes(shown(group[0], edit), beat) : [];
-    beat.rows.forEach((row, i) => {
+    const lines = linesOf(beat);
+    lines.forEach((l, i) => {
+      const { row } = l;
       const line = el("div", "bt-row");
-      line.style.setProperty("--c", color(row, i));
-      const name = el("div", `bt-name ${differs.includes(row.name) ? "diff" : ""}`);
-      const text = el("button", "", null, () => rowSheet(i));
-      text.append(el("b", "", row.name));
-      const sub = differs.includes(row.name) ? "Cambia aquí" : row.sound ? ycLib.stem(row.sound.name) : row.kept ? "Parecido" : edit ? "Cambiar" : "";
+      line.style.setProperty("--c", l.color);
+      const other = !l.at && differs.includes(l.name);
+      const name = el("div", `bt-name ${other ? "diff" : ""} ${l.melody ? "tune" : ""}`);
+      const text = el("button", "", null, () => (l.melody ? openNotes(l.at) : lineSheet(l)));
+      text.append(el("b", "", l.name));
+      const sub = other ? "Cambia aquí" : !row ? "" : row.sound ? ycLib.stem(row.sound.name) : row.kept ? "Parecido" : edit ? "Cambiar" : "";
       if (sub) text.append(el("small", "", sub));
       name.append(text);
-      if (row.tip || edit) {
-        const bulb = el("button", `bt-bulb ${row.tip ? "" : "plus"} ${rack.tip === i ? "on" : ""}`, row.tip ? null : "+", () => {
-          if (edit) return tipSheet(row, row.name, color(row, i));
+      const { tip } = l.tip;
+      if (tip || edit) {
+        const bulb = el("button", `bt-bulb ${tip ? "" : "plus"} ${rack.tip === i ? "on" : ""}`, tip ? null : "+", () => {
+          if (edit) return tipSheet(l.tip, l.name, l.color);
           rack.tip = rack.tip === i ? -1 : i;
           drawRack();
         });
-        if (row.tip) bulb.innerHTML = BULB;
-        bulb.setAttribute("aria-label", row.tip ? "Consejo" : "Agregar consejo");
+        if (tip) bulb.innerHTML = BULB;
+        bulb.setAttribute("aria-label", tip ? "Consejo" : "Agregar consejo");
         name.append(bulb);
       }
-      const cells = el("div", "bt-cells");
-      cells.dataset.row = i;
-      cells.style.setProperty("--n", to - from);
-      for (let s = from; s < to; s++) {
-        const c = el("i", s % 8 < 4 ? "" : "alt");
-        c.dataset.s = s;
-        paint(c, row.steps[s]);
-        cells.append(c);
-      }
-      line.append(name, cells);
+      line.append(name, l.melody ? lane(l, from, to, () => openNotes(l.at)) : cells(l, i, from, to));
       box.append(line);
-      if (rack.tip === i && row.tip && !edit) box.append(tipBubble(row.tip, row.name, color(row, i)));
+      if (rack.tip === i && tip && !edit) box.append(tipBubble(tip, l.name, l.color));
     });
-    if (beat.rows.length < 16)
+    const kit = parts(beat).find((p) => p.rows && p.rows.length < 16);
+    if (kit || !parts(beat).some((p) => p.rows))
       box.append(el("button", "bt-more", "+ Agregar sonido", () =>
         soundSheet((sound, builtin) => {
           const name = sound ? ycLib.stem(sound.name).slice(0, 40) : NAMES[builtin] ?? builtin;
+          const to = kit ?? { name: "Drums", genre: "", type: beat.type, bpm: beat.bpm, swing: beat.swing, bars: beat.bars, open: false, order: 0, label: "", rows: [] };
+          if (!kit) (beat.layers ??= []).push(to);
           let free = name;
-          for (let n = 2; beat.rows.some((r) => same(r.name, free)); n++) free = `${name.slice(0, 36)} ${n}`;
-          beat.rows.push({ name: free, builtin: builtin ?? guess(name), sound, level: LEVEL, tone: 0, tip: null, steps: Array(beat.bars * 16).fill(0) });
+          for (let n = 2; to.rows.some((r) => same(r.name, free)); n++) free = `${name.slice(0, 36)} ${n}`;
+          to.rows.push({ name: free, builtin: builtin ?? guess(name), sound, level: LEVEL, tone: 0, tip: null, steps: Array(beat.bars * 16).fill(0) });
           touched();
           drawRack();
         }),
       ));
     box.append(el("p", "bt-dim bt-hint", "Deja apretado un paso para la fuerza y los rolls."));
-    steps(box);
+    steps(box, lines);
+    return box;
+  }
+  // A drum's steps from `from` to `to`.
+  function cells(line, i, from, to) {
+    const box = el("div", "bt-cells");
+    box.dataset.row = i;
+    box.style.setProperty("--n", to - from);
+    for (let s = from; s < to; s++) {
+      const c = el("i", s % 8 < 4 ? "" : "alt");
+      c.dataset.s = s;
+      paint(c, stepAt(line, s));
+      box.append(c);
+    }
+    return box;
+  }
+  // A melody's notes there, small.
+  function lane({ part }, from, to, action) {
+    const box = el("button", "bt-lane", null, action);
+    box.setAttribute("aria-label", "Ver las notas");
+    const notes = part.notes.filter((n) => n[0] < to && n[0] + n[1] > from);
+    const keys = part.notes.map((n) => n[2]);
+    const [low, high] = [Math.min(...keys), Math.max(...keys)];
+    const share = (steps) => `${(100 * steps) / (to - from)}%`;
+    for (let s = from; s < to; s++) {
+      const c = el("s");
+      c.dataset.s = s;
+      c.style.left = share(s - from);
+      c.style.width = share(1);
+      box.append(c);
+    }
+    for (const [at, len, key] of notes) {
+      const n = el("i");
+      const left = Math.max(at, from);
+      Object.assign(n.style, { left: share(left - from), width: share(Math.min(at + len, to) - left), top: `${12 + (68 * (high - key)) / Math.max(1, high - low)}%` });
+      box.append(n);
+    }
     return box;
   }
   function paint(cell, v) {
@@ -1713,30 +1873,30 @@ globalThis.ycBeats = (() => {
   }
   // A tap turns a step on or off, a sideways drag does it to every step it crosses, a long press opens its strength.
   // A vertical drag is the page's scroll (touch-action), which cancels the press.
-  function steps(box) {
+  function steps(box, lines) {
     let press = null;
     const at = (e) => {
       const c = document.elementFromPoint(e.clientX, e.clientY)?.closest?.(".bt-cells i");
       return c && box.contains(c) ? c : null;
     };
     const set = (c, v) => {
-      const row = S.rack.beat.rows[c.parentNode.dataset.row];
-      if (row.steps[c.dataset.s] === v) return;
-      row.steps[c.dataset.s] = v;
+      const line = lines[c.parentNode.dataset.row];
+      if (stepAt(line, +c.dataset.s) === v) return;
+      putStep(line, +c.dataset.s, v);
       paint(c, v);
       touched();
     };
     box.addEventListener("pointerdown", (e) => {
       const c = at(e);
       if (!c) return;
-      const row = S.rack.beat.rows[c.parentNode.dataset.row];
-      press = { c, x: e.clientX, y: e.clientY, line: c.parentNode, v: row.steps[c.dataset.s] ? 0 : 3, drag: false };
+      const on = stepAt(lines[c.parentNode.dataset.row], +c.dataset.s);
+      press = { c, x: e.clientX, y: e.clientY, line: c.parentNode, v: on ? 0 : 3, drag: false };
       S.rack.busy = true;
       press.timer = setTimeout(() => {
         if (!press || press.drag) return;
         const { c } = press;
         end();
-        stepSheet(c);
+        stepSheet(lines[c.parentNode.dataset.row], +c.dataset.s);
       }, 420);
       if (e.pointerType === "touch") c.releasePointerCapture?.(e.pointerId);
     });
@@ -1757,9 +1917,8 @@ globalThis.ycBeats = (() => {
     });
     box.addEventListener("pointerup", () => {
       if (press && !press.drag) {
-        const row = S.rack.beat.rows[press.line.dataset.row];
         set(press.c, press.v);
-        if (press.v && !player.beat) taste(row.sound, builtinOf(row), 2 ** (row.tone / 12));
+        if (press.v && !player.beat) hearLine(lines[press.line.dataset.row]);
       }
       end();
     });
@@ -1767,18 +1926,20 @@ globalThis.ycBeats = (() => {
     box.addEventListener("pointerleave", end);
     box.addEventListener("contextmenu", (e) => e.preventDefault());
   }
-  function stepSheet(cell) {
-    const row = S.rack.beat.rows[cell.parentNode.dataset.row];
-    const s = Number(cell.dataset.s);
+  function hearLine({ row, part }) {
+    if (row) taste(row.sound, builtinOf(row), 2 ** (row.tone / 12));
+    else hearKey(part, part.hit);
+  }
+  function stepSheet(line, s) {
     const set = (power, n) => {
-      row.steps[s] = power + 3 * (n - 1);
+      putStep(line, s, power + 3 * (n - 1));
       touched();
       drawRack();
     };
-    sheet(`${row.name} · paso ${(s % 16) + 1}`, (box) => {
+    sheet(`${line.name} · paso ${(s % 16) + 1}`, (box) => {
       const inner = el("div");
       const draw = () => {
-        const v = row.steps[s] || 3;
+        const v = stepAt(line, s) || 3;
         inner.replaceChildren(
           el("p", "bt-label", "Fuerza"),
           pills([[1, "Suave"], [2, "Media"], [3, "Fuerte"]], strength(v), (p) => { set(p, rolls(v)); draw(); }),
@@ -1821,10 +1982,18 @@ globalThis.ycBeats = (() => {
       setTimeout(() => text.focus(), 50);
     });
   }
-  function rowSheet(i) {
+  function lineSheet(line) {
     const { beat, edit } = S.rack;
-    const row = beat.rows[i];
-    taste(row.sound, builtinOf(row), 2 ** (row.tone / 12));
+    const { part, at, row } = line;
+    hearLine(line);
+    if (!row)
+      return sheet(line.name, (box, close) => {
+        box.append(el("p", "bt-dim", part.instrument || "Sonido de la canción"));
+        item(box, "🎹  Ver las notas en el piano", () => { close(); openNotes(at); });
+        if (edit) item(box, part.tip ? "💡  Cambiar el consejo" : "💡  Agregar un consejo", () => { close(); tipSheet(part, line.name, line.color); });
+        item(box, "Vaciar los pasos", () => { part.notes = []; touched(); close(); drawRack(); });
+        if (beat.layers?.length) item(box, "Quitar esta fila", () => { close(); dropPart(at); }, "danger");
+      });
     sheet(row.name, (box, close) => {
       box.append(el("p", "bt-dim", row.sound ? row.sound.name : row.kept ? "Suena uno parecido: el exacto es de quien hizo la página" : "Sonido de YC Studio"));
       item(box, "🔊  Cambiar el sonido", () => {
@@ -1842,16 +2011,17 @@ globalThis.ycBeats = (() => {
       item(box, "✏️  Cambiar el nombre", () => {
         close();
         ask("Nombre", row.name, (name) => {
-          if (beat.rows.some((r) => r !== row && same(r.name, name))) throw new Error("Ya hay uno con ese nombre");
+          if (part.rows.some((r) => r !== row && same(r.name, name))) throw new Error("Ya hay uno con ese nombre");
           if (row.kept) row.was ??= row.name;
           row.name = name.slice(0, 40);
           touched();
           drawRack();
         });
       });
-      if (edit) item(box, row.tip ? "💡  Cambiar el consejo" : "💡  Agregar un consejo", () => { close(); tipSheet(row, row.name, color(row, i)); });
+      if (edit) item(box, row.tip ? "💡  Cambiar el consejo" : "💡  Agregar un consejo", () => { close(); tipSheet(row, row.name, line.color); });
       item(box, "Vaciar los pasos", () => { row.steps.fill(0); touched(); close(); drawRack(); });
-      if (beat.rows.length > 1) item(box, "Quitar esta fila", () => { beat.rows.splice(i, 1); S.rack.tip = -1; touched(); close(); drawRack(); }, "danger");
+      if (part.rows.length > 1) item(box, "Quitar esta fila", () => { part.rows.splice(part.rows.indexOf(row), 1); S.rack.tip = -1; touched(); close(); drawRack(); }, "danger");
+      else if (beat.layers?.length) item(box, "Quitar esta fila", () => { close(); dropPart(at); }, "danger");
     });
   }
 
@@ -1864,15 +2034,13 @@ globalThis.ycBeats = (() => {
       const list = el("div", "bt-list");
       let folder = null;
       let starred = false;
-      const favorite = hash => "yc.sound." + user + "." + hash;
+      const favorite = (hash) => `sound:${hash}`;
       const line = (label, sub, hear, use, hash) => {
         const row = el("div", "bt-pick");
         const text = el("button", "bt-text", null, hear);
         text.append(el("b", "", label), el("small", "", sub));
-        if (hash) row.append(el("button", "bt-round", localStorage.getItem(favorite(hash)) ? "★" : "☆", () => {
-          const key = favorite(hash);
-          if (localStorage.getItem(key)) localStorage.removeItem(key);
-          else localStorage.setItem(key, JSON.stringify({label, folder: sub}));
+        if (hash) row.append(el("button", "bt-round", stars.has(favorite(hash)) ? "★" : "☆", () => {
+          flipStar(favorite(hash));
           draw();
         }));
         row.append(text, el("button", "bt-pink", "Usar", () => { close(); use(); }));
@@ -1907,7 +2075,7 @@ globalThis.ycBeats = (() => {
         const dirs = new Map();
         const words = q.split(/\s+/);
         const hits = library.filter((s) => {
-          if (starred) return localStorage.getItem(favorite(s.hash)) && words.every(w=>s.path.toLowerCase().includes(w));
+          if (starred) return stars.has(favorite(s.hash)) && words.every(w=>s.path.toLowerCase().includes(w));
           const path = dir(s.path);
           if (path !== folder && !path.startsWith(prefix)) return false;
           if (q) return words.every((w) => s.path.toLowerCase().includes(w));
@@ -1957,9 +2125,25 @@ globalThis.ycBeats = (() => {
   const LOW = 24;
   const HIGH = 96;
   const KEY = 20; // px
+  // One key of a melody's sound.
+  function hearKey(part, k) {
+    wake().catch(failed);
+    if (part.snapshot) {
+      const id = ++audition, seq = player.seq;
+      wake().then(() => rackAudio({ ...part, bars: 1, notes: [[0, 3, k, 0.8]] })).then((buf) => {
+        if (id !== audition || seq !== player.seq) return;
+        if (lastVoice && player.live.has(lastVoice)) lastVoice.src.stop();
+        lastVoice = voice(buf, ctx.currentTime + 0.01, 1);
+      }).catch(failed);
+    } else if (part.sound) taste(part.sound, "Kick", 2 ** ((k - part.root) / 12));
+    else if (isHit(part)) taste(null, guess(part.name));
+    else tone(k, ctx.currentTime + 0.01, 0.3, 0.8);
+  }
   function roll() {
     const { rack } = S;
-    const { beat, edit } = rack;
+    const { edit } = rack;
+    const beat = openPart();
+    const bars = rack.beat.bars;
     const [from, to] = barsShown();
     const box = el("div");
     const head = el("div", "bt-sound");
@@ -1994,18 +2178,7 @@ globalThis.ycBeats = (() => {
       }
     }
     area.style.height = keys.style.height = `${(HIGH - LOW + 1) * KEY}px`;
-    const hear = (k) => {
-      wake();
-      if (beat.snapshot) {
-        const id = ++audition, seq = player.seq;
-        rackAudio({...beat, bars:1, notes:[[0, 3, k, 0.8]]}).then(buf => {
-          if (id !== audition || seq !== player.seq) return;
-          if (lastVoice && player.live.has(lastVoice)) lastVoice.src.stop();
-          lastVoice = voice(buf, ctx.currentTime + 0.01, 1);
-        }).catch(failed);
-      } else if (beat.sound) taste(beat.sound, "Kick", 2 ** ((k - beat.root) / 12));
-      else tone(k, ctx.currentTime + 0.01, 0.3, 0.8);
-    };
+    const hear = (k) => hearKey(beat, k);
     const place = (n) => {
       const e = el("i");
       e.style.cssText = `left:${((n[0] - from) / (to - from)) * 100}%;width:${(n[1] / (to - from)) * 100}%;top:${(HIGH - n[2]) * KEY}px;opacity:${0.4 + 0.6 * n[3]}`;
@@ -2054,7 +2227,7 @@ globalThis.ycBeats = (() => {
           press.el = area.appendChild(place(press.note));
         } else press.el = [...area.querySelectorAll("i")].find((x) => x.note === press.note);
       }
-      press.note[1] = Math.max(1, Math.min(beat.bars * 16, spot(e)[0] + 1) - press.note[0]);
+      press.note[1] = Math.max(1, Math.min(bars * 16, spot(e)[0] + 1) - press.note[0]);
       if (press.el) press.el.style.width = `${(press.note[1] / (to - from)) * 100}%`;
       touched();
     });
@@ -2062,7 +2235,7 @@ globalThis.ycBeats = (() => {
       if (press && !press.drag) {
         if (press.old) beat.notes.splice(beat.notes.indexOf(press.old), 1);
         else {
-          beat.notes.push([press.step, Math.min(2, beat.bars * 16 - press.step), press.key, 0.8]);
+          beat.notes.push([press.step, Math.min(2, bars * 16 - press.step), press.key, 0.8]);
           if (!player.beat) hear(press.key);
         }
         touched();
@@ -2086,7 +2259,7 @@ globalThis.ycBeats = (() => {
       slider(box, "Fuerza", n[3], [0.05, 1, 0.05], (v) => `${Math.round(v * 100)}%`, (v) => { n[3] = v; touched(); });
       primary(box, "Listo", () => { close(); drawRack(); });
       item(box, "Quitar nota", () => {
-        const { notes } = S.rack.beat;
+        const { notes } = openPart();
         notes.splice(notes.indexOf(n), 1);
         touched();
         close();
@@ -2097,7 +2270,7 @@ globalThis.ycBeats = (() => {
   const NOTE_NAMES = ["Do", "Do#", "Re", "Re#", "Mi", "Fa", "Fa#", "Sol", "Sol#", "La", "La#", "Si"];
   const noteName = (k) => `${NOTE_NAMES[k % 12]}${Math.floor(k / 12) - 1}`;
   function noteSound() {
-    const { beat } = S.rack;
+    const beat = openPart();
     sheet("Sonido de las notas", (box, close) => {
       item(box, "🔊  Escoger de mis sonidos", () => {
         close();
@@ -2114,9 +2287,22 @@ globalThis.ycBeats = (() => {
         slider(box, "Nota del sonido original", beat.root, [24, 84, 1], noteName, (v) => { beat.root = v; touched(); });
         item(box, "Usar el sonido básico", () => { beat.sound = null; touched(); close(); drawRack(); });
       }
+      if (isHit(beat)) item(box, "🎹  Es una melodía: dejarla en el piano", () => { delete beat.hit; touched(); close(); drawRack(); });
+      else if (beat.notes.length) item(box, "🥁  Es un drum: verlo con pasos", () => {
+        beat.hit = mainKey(beat.notes);
+        touched();
+        close();
+        openNotes(null);
+      });
+      if (S.rack.open !== null && S.rack.beat.layers?.length) item(box, "Quitar del beat", () => { close(); dropPart(S.rack.open); }, "danger");
       item(box, "Cerrar", close);
     });
   }
+  const mainKey = (notes) => {
+    const times = new Map();
+    for (const n of notes) times.set(n[2], (times.get(n[2]) ?? 0) + 1);
+    return [...times].sort((a, b) => b[1] - a[1])[0][0];
+  };
 
   // ---- What the owner says of a beat ----
   function fields() {
@@ -2163,9 +2349,9 @@ globalThis.ycBeats = (() => {
           failed(err);
         }
       }, cls);
-      if (!melody(beat)) act("🥁  Cambiar todo el kit, mismo ritmo", kitSheet);
+      if (kitRows(beat).length) act("🥁  Cambiar todo el kit, mismo ritmo", kitSheet);
       act("↔️  Largo: " + plural(beat.bars, "compás", "compases"), () =>
-        sheet("Largo", (sh, done) => sh.append(pills([1, 2, 4, 8, 16].map((n) => [n, plural(n, "compás", "compases")]), beat.bars, (n) => { resize(beat, n); rack.bar = 0; touched(); done(); drawRack(); }))));
+        sheet("Largo", (sh, done) => sh.append(pills([1, 2, 4, 8, 16, 32].map((n) => [n, plural(n, "compás", "compases")]), beat.bars, (n) => { resize(beat, n); rack.bar = 0; touched(); done(); drawRack(); }))));
       if (edit) act("💾  Guardar mi copia", async () => { await saveCopy(); toast("Guardado en Mis copias ✓"); });
       if (edit && !row.fresh && place.own) act("🕘  Versiones anteriores", () => historySheet(row));
       if (place.own && !place.copies && row.draft && row.data) act("Botar el borrador", async () => { rack.dirty = false; await api(`beats/${row.id}`, "PUT", { page: place.page.id, beat: row.data }); await afterSave(row.id); });
@@ -2180,28 +2366,39 @@ globalThis.ycBeats = (() => {
       item(box, "Cerrar", close);
     });
   }
+  // Longer, it repeats what there was; with it, the audio of what it plays.
   function resize(beat, bars) {
-    const n = bars * 16;
-    if (melody(beat)) beat.notes = beat.notes.filter((x) => x[0] < n);
-    // Longer, it repeats what there was.
-    else for (const r of beat.rows) r.steps = Array.from({ length: n }, (_, i) => r.steps[i % r.steps.length]);
-    if (beat.bars !== bars && beat.preview) {
-      if (melody(beat) && bars > beat.bars) beat.previewBars ??= beat.bars;
-      else delete beat.preview;
+    const { rack } = S;
+    for (const part of parts(beat)) {
+      const was = beat.bars * 16;
+      const n = bars * 16;
+      if (melody(part)) {
+        const notes = part.notes.filter((x) => x[0] < was);
+        part.notes = [];
+        for (let at = 0; at < n; at += was) for (const x of notes) if (x[0] + at < n) part.notes.push([x[0] + at, ...x.slice(1)]);
+      } else for (const r of part.rows) r.steps = Array.from({ length: n }, (_, i) => r.steps[i % r.steps.length]);
+      const heard = part.previewBars ?? beat.bars;
+      if (part.preview && bars > beat.bars && bars % heard === 0) part.previewBars = heard;
+      else if (bars !== beat.bars) {
+        delete part.preview;
+        delete part.previewBars;
+      }
     }
-    beat.bars = bars;
-    for (const layer of beat.layers ?? []) resize(layer, bars);
+    for (const part of parts(beat)) {
+      part.bars = bars;
+      if (part.preview) rack.keys.set(part, playbackKey(part));
+    }
   }
   function kitSheet() {
     const { beat } = S.rack;
     const kits = [];
     for (const p of places) for (const r of visible(p)) {
       const b = shown(r);
-      if (!melody(b) && b.rows.some((x) => x.sound) && !kits.some((k) => k.name === b.name)) kits.push({ name: b.name, where: placeName(p), rows: b.rows });
+      if (kitRows(b).some((x) => x.sound) && !kits.some((k) => k.name === b.name)) kits.push({ name: b.name, where: placeName(p), rows: kitRows(b) });
     }
     sheet("Usar el kit de…", (box, close) => {
       const use = (rows) => {
-        for (const r of beat.rows) {
+        for (const r of kitRows(beat)) {
           const from = rows?.find((x) => same(x.name, r.name)) ?? rows?.find((x) => builtinOf(x) === builtinOf(r));
           if (rows && !from?.sound) continue;
           Object.assign(r, { sound: rows ? from.sound : null, tone: from?.tone ?? 0, level: from?.level ?? LEVEL });
@@ -2223,8 +2420,9 @@ globalThis.ycBeats = (() => {
       for (const v of versions)
         item(box, `${new Date(v.created).toLocaleString("es", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })} · @${v.by}`, () => {
           close();
-          S.rack.beat = clone(v.beat);
-          S.rack.bar = 0;
+          stop();
+          Object.assign(S.rack, { beat: clone(v.beat), bar: 0, open: null });
+          mark(S.rack);
           touched();
           drawRack();
           toast("Óyela, y si es la que quieres, toca Guardar en la página", 4500);
@@ -2247,7 +2445,7 @@ globalThis.ycBeats = (() => {
   }
   // The rack goes on open on what was saved.
   async function afterSave(id) {
-    const { bar } = S.rack;
+    const { bar, open } = S.rack;
     const playing = player.beat === S.rack.beat;
     await fetchPlaces();
     const group = groupsOf(S.place, null).find((g) => g.some((r) => r.id === id));
@@ -2256,8 +2454,8 @@ globalThis.ycBeats = (() => {
       const index = group.findIndex((r) => r.id === id);
       const row = group[index];
       const edit = S.edit && !S.place.copies;
-      S.rack = { place: S.place, group, index, row, edit, beat: clone(shown(row, edit)), bar, dirty: false, tip: -1 };
-      S.rack.playbackKey = playbackKey(S.rack.beat); S.rack.previousBars = S.rack.beat.bars;
+      S.rack = { place: S.place, group, index, row, edit, beat: clone(shown(row, edit)), bar, dirty: false, tip: -1, open };
+      mark(S.rack);
       if (playing) player.beat = S.rack.beat;
       const genre = S.rack.beat.genre;
       if (S.genre && genre && !same(S.genre, genre)) S.genre = genre;
@@ -2287,7 +2485,13 @@ globalThis.ycBeats = (() => {
       return path;
     };
     async function channel(beat) {
-    const json = { ...options, name: beat.name, bars: beat.bars, swing: beat.swing };
+    // A drum whose own sound is not shown to this user goes as the one that comes with the page.
+    if (isHit(beat) && !beat.snapshot && !beat.sound) {
+      const line = { part: beat };
+      const steps = Array.from({ length: beat.bars * 16 }, (_, s) => stepAt(line, s));
+      beat = { ...beat, notes: undefined, rows: [{ name: beat.name, builtin: guess(beat.name), sound: null, level: LEVEL, tone: 0, steps }] };
+    }
+    const json = { ...options, name: (beat.layers?.length && beat.part) || beat.name, bars: beat.bars, swing: beat.swing };
     if (beat.snapshot) {
       json.snapshot = "rack-" + beat.snapshot.hash + ".flm";
       files.set(json.snapshot, ycLib.getBlob(beat.snapshot.hash));
@@ -2319,10 +2523,11 @@ globalThis.ycBeats = (() => {
   async function toStudio() {
     const { rack } = S;
     const { beat, row } = rack;
+    const len = Math.max(8, beat.bars);
     // The Mac app makes the song itself.
     if (globalThis.ycPane) {
       stop();
-      await ycPane.newSong(beat.name, await pack(beat, { mode: "new", tempo: beat.bpm, at: 0, len: 8 }));
+      await ycPane.newSong(beat.name, await pack(beat, { mode: "new", tempo: beat.bpm, at: 0, len }));
       return void api("beats/used", "POST", { beat, source: row.id }).catch(() => {});
     }
     const { song } = await api("songs", "POST", { name: beat.name, folder: null });
@@ -2336,22 +2541,41 @@ globalThis.ycBeats = (() => {
   async function handed(id) {
     const sent = JSON.parse(sessionStorage.getItem(HANDOVER) ?? "null");
     if (sent?.song !== id) return null;
-    const file = await pack(sent.beat, { mode: "new", tempo: sent.beat.bpm, at: 0, len: 8 });
+    const file = await pack(sent.beat, { mode: "new", tempo: sent.beat.bpm, at: 0, len: Math.max(8, sent.beat.bars) });
     return { file, done: () => sessionStorage.removeItem(HANDOVER) };
   }
 
   // ---- Over the song ----
   // `state` and `files` are what `src/app/beats.rs` (`export`) says the song plays; `drop` hands a file to the editor.
+  const answers = new Map(); // number → who asked the editor for some bars
+  let asked = 0;
+  const command = (mode, more) => new File([ycLib.writeZip([{ path: "beat.json", bytes: new TextEncoder().encode(JSON.stringify({ mode, ...more })) }])], "beat.ycbeat");
+  // What the song plays in `bars` bars from `at` on; its racks and audio too with `sound`, of what is in `picks`.
+  function askSong(drop, at, bars, more = {}) {
+    const reply = ++asked;
+    asking++;
+    return new Promise((ok, no) => {
+      const timer = setTimeout(() => no(new Error("El Studio no respondió. Inténtalo otra vez.")), 90000);
+      answers.set(reply, (answer) => {
+        clearTimeout(timer);
+        ok(answer);
+      });
+      drop(command("export", { at, bars, reply, ...more }));
+    }).finally(() => {
+      answers.delete(reply);
+      asking--;
+    });
+  }
   function studio({ state, files, drop }) {
     const song = JSON.parse(state);
+    if (song.reply) return void answers.get(song.reply)?.({ song, files });
     sheet("Beats", (box, close) => {
       const big = (title, sub, action, cls) => {
         const b = item(box, "", () => { close(); action(); }, `two ${cls}`);
         b.replaceChildren(el("b", "", title), el("small", "", sub));
       };
       big("Usar un beat listo", "Drums o melodías de tus páginas", () => trySheet(song, drop), "strong");
-      if (song.channels.length) big("Guardar de esta canción", "Pásalo a una de tus páginas", () => keepSheet(song, files), "");
-      else box.append(el("p", "bt-dim", `Para guardar uno de esta canción, ponte en el compás donde suena. Ahora estás en el ${song.bar + 1}.`));
+      big("Guardar de esta canción", "Escoge los drums y melodías, y óyelos antes", () => keepSheet(song, files, drop), "");
     });
   }
 
@@ -2365,21 +2589,24 @@ globalThis.ycBeats = (() => {
     let genre = genresOf(place)[0] ?? null;
     let on = null; // { group, index }
     let len = 8;
+    const lengths = [4, 8, 16];
     let from = song.bar;
     let replace = Boolean(song.drums);
     let trying = false;
     let turn = 0;
     const cancel = async () => {
       turn++;
-      if (trying) drop(await command("cancel"));
+      if (trying) drop(command("cancel"));
       trying = false;
     };
-    const command = async (mode) => new File([ycLib.writeZip([{ path: "beat.json", bytes: new TextEncoder().encode(JSON.stringify({ mode })) }])], "beat.ycbeat");
     const start = async () => {
       const mine = ++turn;
       const beat = shown(on.group[on.index], false);
+      // A long one goes in whole.
+      if (len && len < beat.bars) len = beat.bars;
+      if (len && !lengths.includes(len)) lengths.push(len);
       try {
-        const file = await pack(beat, { mode: "try", at: from, len, replace: replace && !melody(beat) });
+        const file = await pack(beat, { mode: "try", at: from, len, replace: replace && !tune(beat) });
         if (mine !== turn) return;
         drop(file);
         trying = true;
@@ -2433,7 +2660,7 @@ globalThis.ycBeats = (() => {
           // Half or double time counts as the same tempo.
           const ratio = song.bpm / b.bpm;
           if (Math.min(...[0.5, 1, 2].map((r) => Math.abs(Math.log2(ratio / r)))) > 0.25) list.append(el("p", "bt-note", `Este se hizo a ${b.bpm} BPM y tu canción va a ${Math.round(song.bpm)}: puede sonar distinto.`));
-          if (b.tip || b.rows?.some((r) => r.tip)) for (const r of melody(b) ? [b] : b.rows) if (r.tip) list.append(el("p", "bt-note", `💡 ${r.name}: ${r.tip.text}`));
+          for (const r of parts(b).flatMap((p) => p.rows ?? [p])) if (r.tip) list.append(el("p", "bt-note", `💡 ${r.name}: ${r.tip.text}`));
         }
       }
       if (!list.children.length) list.append(el("p", "bt-dim", "Aquí no hay nada todavía."));
@@ -2444,14 +2671,14 @@ globalThis.ycBeats = (() => {
         if (on) start();
       };
       where.append(el("span", "", "Empieza en el compás"), el("button", "", "−", () => move(-1)), el("b", "", String(from + 1)), el("button", "", "+", () => move(1)));
-      parts.push(list, where, pills([[4, "4 compases"], [8, "8 compases"], [0, "Toda"]], len, (n) => { len = n; draw(); if (on) start(); }));
+      parts.push(list, where, pills([...lengths.map((n) => [n, plural(n, "compás", "compases")]), [0, "Toda"]], len, (n) => { len = n; draw(); if (on) start(); }));
       if (song.drums) parts.push(el("p", "bt-label", "Tu canción ya tiene drums"), pills([[true, "Reemplazar"], [false, "Sumar"]], replace, (v) => { replace = v; draw(); if (on) start(); }));
       box.replaceChildren(...parts);
       const put = primary(box, "Poner en la canción", async () => {
         if (!on || !trying) return toast("Escoge uno primero");
         const row = on.group[on.index];
         turn++;
-        drop(await command("keep"));
+        drop(command("keep"));
         close(true);
         api("beats/used", "POST", { beat: shown(row, false), source: row.id }).catch(() => {});
         toast("Listo ✓ Lo puedes editar en el rack");
@@ -2476,122 +2703,315 @@ globalThis.ycBeats = (() => {
     return steps;
   }
   const plainName = (name) => name.replace(/ \([0-9a-f]{6}\)(?=\.[^.]+$|$)/, "");
-  function fromSong(ch, bpm) {
-    const beat = { name: ch.name, genre: "", type: "estilo", bpm, swing: ch.swing ?? 0, bars: 2, open: false, order: Date.now(), label: "" };
+  const DRUM = /kick|snare|clap|\bsnaps?\b|\brim|\bhats?\b|hi-?hat|\b(hh|oh|ch|sd|bd)\b|perc|crash|\bride\b|cymbal|\btoms?\b|shaker|conga|bongo|tambo/i;
+  function fromSong(ch, bpm, bars = 2) {
+    const beat = { name: ch.name, genre: "", type: "estilo", bpm, swing: ch.swing ?? 0, bars, open: false, order: Date.now(), label: "" };
     if (ch.snapshot) Object.assign(beat, {snapshotFile: ch.snapshot, previewFile: ch.preview, instrument: ch.instrument});
-    if (ch.notes) return { ...beat, notes: ch.notes.map((n,i) => ch.expression?.[i] ? [...n, ch.expression[i][0], +ch.expression[i][1]] : n), sound: null, root: 60, tip: null };
+    if (ch.notes) {
+      const notes = ch.notes.map((n, i) => (ch.expression?.[i] ? [...n, ch.expression[i][0], +ch.expression[i][1]] : n));
+      // The editor says when it is a sample on a single key; one that slides or changes key is told by its name.
+      const hit = ch.hit ?? (DRUM.test(ch.name) ? mainKey(notes) : null);
+      return { ...beat, notes, sound: null, root: 60, tip: null, ...(hit === null ? {} : { hit }) };
+    }
     const names = new Set();
     beat.rows = ch.rows.slice(0, 16).map((r) => {
       let name = plainName(r.name).slice(0, 36);
       for (let n = 2; names.has(name.toLowerCase()); n++) name = `${plainName(r.name).slice(0, 36)} ${n}`;
       names.add(name.toLowerCase());
-      return { name, builtin: r.builtin || guess(`${r.name} ${r.sample}`), file: r.file, sound: null, level: r.level, tone: r.tone, tip: null, steps: toSteps(r.hits, 2) };
+      return { name, builtin: r.builtin || guess(`${r.name} ${r.sample}`), file: r.file, sound: null, level: r.level, tone: r.tone, tip: null, steps: toSteps(r.hits, bars) };
     });
     return beat;
   }
 
-  async function keepSheet(song, files) {
+  // The song's channels as the channel rack shows them, each line with a box: the bars, what of them, and how it sounds
+  // are picked before anything is kept. The studio itself plays what is picked (`listen`, `src/app/beats.rs`).
+  const LENGTHS = [1, 2, 4, 8, 16, 32];
+  async function keepSheet(song, files, drop) {
+    // An app from before it could be asked for other bars sends two, with their sounds.
+    const old = song.total === undefined;
     try {
       await fetchPlaces();
     } catch (err) {
       return failed(err);
     }
-    const found = song.channels.map((ch) => fromSong(ch, song.bpm));
-    const first = Math.max(0, found.findIndex((b) => !melody(b)));
-    let pick = first;
-    let whole = found.length > 1;
-    let page = null;
-    let genre = null;
-    const NEW = "Melodías";
+    if (old) song.channels.forEach((ch, i) => { ch.id = i; ch.rows?.forEach((r, pad) => (r.pad = pad)); });
+    const S0 = { at: song.bar, bars: old ? 2 : song.bars, view: 0, all: true };
+    const flipped = new Set(); // the lines that are not as `all` says
+    let heard = null; // what plays: "all", or the key of one line
+    let found = [];
+    let turn = 0;
     const bg = shell("bt-rack bt-over bt-keep");
     document.body.append(bg);
-    const name = el("input", "bt-field");
-    name.placeholder = "Nombre";
-    name.maxLength = 60;
-    name.value = "Mi beat";
-    let created = null;
-    const draw = () => {
-      const beat = found[pick];
-      const kind = melody(beat) ? "notes" : "steps";
-      const pages = places.filter((p) => p.own && !p.copies && p.page.kind === kind);
-      if (created && created.kind !== kind) created = null;
-      if (!created && !pages.includes(page)) page = pages[0] ?? null;
-      if (!page && !created) created = { name: NEW, kind };
-      const head = el("div", "bt-head");
-      head.append(el("button", "bt-round", "✕", () => bg.remove()), el("h2", "", "Guardar en una página"));
-      const body = el("div", "bt-body");
-      body.append(el("p", "bt-label", "¿Qué guardas?"));
-      if (found.length > 1) body.append(el("button", "bt-pick bt-what" + (whole ? " on" : ""), "Beat completo · " + found.length + " canales", () => { whole = true; pick = first; draw(); }));
-      found.forEach((b, i) => {
-        const row = el("button", `bt-pick bt-what ${!whole && i === pick ? "on" : ""}`, null, () => { whole = false; pick = i; genre = null; draw(); });
-        const text = el("div");
-        text.append(el("b", "", song.channels[i].name), el("small", "", melody(b) ? plural(b.notes.length, "nota", "notas") : plural(b.rows.length, "sonido", "sonidos")));
-        row.append(el("i", "bt-check", !whole && i === pick ? "✓" : ""), text, mini(b));
-        body.append(row);
-      });
-      body.append(el("p", "bt-label", "¿En qué página?"));
-      const where = pills(pages.map((p) => [p, p.page.name]), created ? null : page, (p) => { page = p; created = null; genre = null; draw(); }, "wrap");
-      if (created) where.append(el("button", "on", created.name));
-      where.append(el("button", "line", "+ Nueva", () => ask("Nueva página", "", (n) => { created = { name: n.slice(0, 40), kind }; genre = null; draw(); }, { hint: "Por ejemplo Mis drums" })));
-      body.append(where);
-      const gs = created ? [] : genresOf(page);
-      genre ??= gs[0] ?? "";
-      const which = pills([...new Set([...gs, ...(genre ? [genre] : [])])].map((g) => [g, g]), genre, (g) => { genre = g; draw(); }, "wrap");
-      which.append(el("button", "line", "+ Otro", () => ask("Género", "", (g) => { genre = g.slice(0, 40); draw(); })));
-      body.append(el("p", "bt-label", "Género"), which, el("p", "bt-label", "Nombre"), name);
-      if (whole) body.append(el("p","bt-dim","Se guardan los canales de estos dos compases. Cada canal conserva su rack cuando está disponible."));
-      if (!whole && beat.snapshotFile && beat.notes && page && !created) {
-        const matches = visible(page).filter(r => {
-          const old = shown(r, true);
-          return old && !old.snapshot && !old.sound && !old.layers?.length &&
-            old.bpm === beat.bpm && old.bars === beat.bars &&
-            JSON.stringify(old.notes) === JSON.stringify(beat.notes);
-        });
-        for (const r of matches) {
-          const old = shown(r, true);
-          body.append(el("button", "bt-pick", "Recuperar como copia de «" + old.name + "»", () => {
-            name.value = (old.name.slice(0, 46) + " · recuperado");
-            toast("Guarda la copia con el rack de esta pista. Se conserva el original.");
-          }));
-        }
+
+    const keyOf = (l) => (l.row ? `${l.part.id}/${l.row.pad}` : String(l.part.id));
+    const lines = () => found.flatMap((part) => linesOf(part));
+    const on = (l) => S0.all !== flipped.has(keyOf(l));
+    const picks = (some) => {
+      const out = new Map();
+      for (const l of some) {
+        if (!l.row) out.set(l.part.id, null);
+        else out.set(l.part.id, [...(out.get(l.part.id) ?? []), l.row.pad]);
       }
-      const lost = beat.rows?.filter((r) => !r.file && !song.channels[pick].rows.some((x) => plainName(x.name) === r.name && x.builtin)).length;
-      body.append(el("p", "bt-dim", `Se guarda ${kind === "notes" ? "con sus notas y el rack disponible," : "con sus mismos sonidos"} a ${beat.bpm} BPM: los compases ${song.bar + 1} y ${song.bar + 2}. Solo lo ves tú hasta que lo publiques.${lost ? ` ${plural(lost, "sonido viene", "sonidos vienen")} de un paquete y se ${lost === 1 ? "cambia" : "cambian"} por uno parecido.` : ""}`));
-      const foot = el("div", "bt-foot");
-      primary(foot, "Guardar", async () => {
-        if (!name.value.trim()) return name.focus();
-        const out = { ...clone(beat), name: name.value.trim(), genre };
-        if (whole) out.layers = clone(found.filter((_, i) => i !== pick));
-        for (const part of [out, ...(out.layers ?? [])]) {
-          for (const key of ["snapshot", "preview"]) {
-            const path = part[key+"File"];
-            if (!path) continue;
-            const file = files.find(f => f.path === path);
-            if (!file) throw new Error("No se recibió " + path);
-            part[key] = await keepSound(path, file.bytes);
-            delete part[key+"File"];
-          }
-        }
-        for (const part of [out, ...(out.layers ?? [])]) for (const r of part.rows ?? []) {
-          const file = r.file && files.find((f) => f.path === r.file);
-          if (file) r.sound = await keepSound(plainName(r.file.split("/").pop()), file.bytes);
-          delete r.file;
-        }
-        let id = page?.page.id;
-        if (created) {
-          id = newId();
-          await api(`beats/pages/${id}`, "PUT", { ...created, genres: genre ? [genre] : [] });
-        }
-        const beatId = newId();
-        await api(`beats/${beatId}`, "PUT", { page: id, beat: out, draft: true });
-        api("beats/used", "POST", { beat: out, source: beatId, kind: "song" }).catch(() => {});
-        bg.remove();
-        toast(`Guardado en ${created?.name ?? page.page.name} ✓ Está en Biblioteca > Beats`, 4500);
-      });
-      const scroll = bg.querySelector(".bt-body")?.scrollTop ?? 0;
-      bg.replaceChildren(head, body, foot);
-      body.scrollTop = scroll;
+      return [...out];
     };
+    const read = (from) => {
+      song = from;
+      found = song.channels.map((ch) => {
+        const part = fromSong(ch, song.bpm, S0.bars);
+        part.id = ch.id;
+        part.rows?.forEach((r, i) => (r.pad = ch.rows[i].pad));
+        return part;
+      });
+      // Drums over melodies, as in the rack that is made of them.
+      found.sort((a, b) => Boolean(a.notes && !isHit(a)) - Boolean(b.notes && !isHit(b)));
+    };
+    read(song);
+    const hush = () => {
+      if (heard !== null) drop(command("hush"));
+      heard = null;
+    };
+    const listen = () => {
+      const some = heard === "all" ? lines().filter(on) : lines().filter((l) => keyOf(l) === heard);
+      if (!some.length) return hush();
+      drop(command("listen", { at: S0.at, bars: S0.bars, picks: picks(some) }));
+    };
+    const close = () => {
+      hush();
+      bg.remove();
+    };
+    // Other bars: what plays in them comes from the editor.
+    const move = async (at, bars) => {
+      const mine = ++turn;
+      Object.assign(S0, { at: Math.max(0, at), bars: Math.min(32, Math.max(1, bars)) });
+      S0.view = Math.min(S0.view, S0.bars - 1);
+      draw();
+      try {
+        const answer = await askSong(drop, S0.at, S0.bars);
+        if (mine !== turn || !bg.isConnected) return;
+        read(answer.song);
+        draw();
+        if (heard !== null) listen();
+      } catch (err) {
+        if (mine === turn) failed(err);
+      }
+    };
+    const header = (title, back) => {
+      const head = el("div", "bt-head");
+      if (back) head.append(el("button", "bt-back", "‹", back));
+      head.append(el("h2", "", title), el("button", "bt-round", "✕", close));
+      return head;
+    };
+    const stepper = (label, value, down, up) => {
+      const box = el("div", "bt-from");
+      const minus = el("button", "", "−", down);
+      const plus = el("button", "", "+", up);
+      minus.setAttribute("aria-label", `${label}: menos`);
+      plus.setAttribute("aria-label", `${label}: más`);
+      box.append(el("span", "", label), minus, el("b", "", String(value)), plus);
+      return box;
+    };
+
+    // First, what: the rack with its boxes.
+    function draw() {
+      const all = lines();
+      const picked = all.filter(on);
+      const body = el("div", "bt-body");
+      if (!old) {
+        const range = el("div", "bt-range");
+        range.append(
+          stepper("Desde el compás", S0.at + 1, () => move(S0.at - 1, S0.bars), () => move(S0.at + 1, S0.bars)),
+          stepper("Cuántos compases", S0.bars, () => move(S0.at, S0.bars - 1), () => move(S0.at, S0.bars + 1)),
+        );
+        body.append(range, pills(LENGTHS.map((n) => [n, String(n)]), S0.bars, (n) => move(S0.at, n), "even"));
+      } else body.append(el("p", "bt-note", "Actualiza la app de Mac para escoger los compases y oír lo que marcas."));
+      const bar = el("div", "bt-transport");
+      if (!old) {
+        const play = el("button", `bt-play big ${heard === "all" ? "on" : ""}`, null, () => {
+          if (heard === "all") hush();
+          else if (!picked.length) return toast("Marca algo primero");
+          else {
+            heard = "all";
+            listen();
+          }
+          draw();
+        });
+        play.setAttribute("aria-label", "Oír lo marcado");
+        bar.append(play);
+      }
+      const says = el("div", "bt-count");
+      says.append(el("b", "", plural(picked.length, "marcado", "marcados")), el("small", "", `de ${all.length}`));
+      bar.append(says);
+      const every = all.length > 0 && picked.length === all.length;
+      bar.append(el("button", "bt-pink", every ? "Quitar todo" : "Marcar todo", () => {
+        S0.all = !every;
+        flipped.clear();
+        if (heard === "all") listen();
+        draw();
+      }));
+      body.append(bar);
+      const count = wide.matches && bg.clientWidth >= 900 ? 2 : 1;
+      const first = Math.min(S0.view, Math.max(0, S0.bars - count));
+      if (S0.bars > count) {
+        const tabs = el("div", "bt-bars bt-scroll");
+        for (let i = 0; i < S0.bars; i++) tabs.append(el("button", i >= first && i < first + count ? "on" : "", String(S0.at + i + 1), () => { S0.view = i; draw(); }));
+        body.append(tabs);
+      }
+      const rows = el("div", "bt-rows");
+      const [from, to] = [first * 16, Math.min(S0.bars, first + count) * 16];
+      all.forEach((l, i) => {
+        const key = keyOf(l);
+        const line = el("div", `bt-row bt-choose ${on(l) ? "on" : ""} ${heard === key ? "alone" : ""}`);
+        line.style.setProperty("--c", l.color);
+        const flip = () => {
+          if (flipped.has(key)) flipped.delete(key);
+          else flipped.add(key);
+          if (heard === "all") listen();
+          draw();
+        };
+        const box = el("button", "bt-tick", null, flip);
+        box.setAttribute("role", "checkbox");
+        box.setAttribute("aria-checked", String(on(l)));
+        box.setAttribute("aria-label", l.name);
+        box.append(el("i", "bt-check", on(l) ? "✓" : ""));
+        const name = el("div", "bt-name");
+        const text = el("button", "", null, flip);
+        text.append(el("b", "", l.name));
+        if (l.melody) text.append(el("small", "", "Melodía"));
+        name.append(text);
+        const alone = () => {
+          if (old) return;
+          if (heard === key) hush();
+          else {
+            heard = key;
+            listen();
+          }
+          draw();
+        };
+        const steps = l.melody ? lane(l, from, to, alone) : cells(l, i, from, to);
+        if (!l.melody) steps.addEventListener("click", alone);
+        line.append(box, name, steps);
+        rows.append(line);
+      });
+      body.append(rows);
+      if (!all.length) body.append(el("p", "bt-dim bt-pad", "Aquí no suena nada. Cambia el compás de arriba."));
+      else if (!old) body.append(el("p", "bt-dim bt-hint", "Toca los pasos de una fila para oírla sola."));
+      const foot = el("div", "bt-foot");
+      const next = primary(foot, "Seguir", () => {
+        if (!picked.length) return toast("Marca algo primero");
+        hush();
+        where(picked);
+      });
+      next.classList.toggle("off", !picked.length);
+      const top = bg.querySelector(".bt-body")?.scrollTop ?? 0;
+      const side = bg.querySelector(".bt-scroll")?.scrollLeft ?? 0;
+      bg.replaceChildren(header("Escoge qué guardar"), body, foot);
+      body.scrollTop = top;
+      const tabs = bg.querySelector(".bt-scroll");
+      if (tabs) tabs.scrollLeft = side;
+    }
+
+    // Then, where: the page, the genre and the name.
+    function where(picked) {
+      const melodies = picked.every((l) => l.melody);
+      const kind = melodies ? "notes" : "steps";
+      let page = null;
+      let created = null;
+      let genre = null;
+      const name = el("input", "bt-field");
+      name.placeholder = "Nombre";
+      name.maxLength = 60;
+      name.value = picked.length === 1 ? picked[0].name.slice(0, 60) : "Mi beat";
+      const drawWhere = () => {
+        const pages = places.filter((p) => p.own && !p.copies && p.page.kind === kind);
+        if (!created && !pages.includes(page)) page = pages[0] ?? null;
+        if (!page && !created) created = { name: "Melodías", kind };
+        const body = el("div", "bt-body");
+        body.append(el("p", "bt-dim", `${plural(picked.length, "sonido", "sonidos")}, ${plural(S0.bars, "compás", "compases")} desde el ${S0.at + 1}, a ${Math.round(song.bpm)} BPM`), el("p", "bt-label", "¿En qué página?"));
+        const which = pills(pages.map((p) => [p, p.page.name]), created ? null : page, (p) => { page = p; created = null; genre = null; drawWhere(); }, "wrap");
+        if (created) which.append(el("button", "on", created.name));
+        which.append(el("button", "line", "+ Nueva", () => ask("Nueva página", "", (n) => { created = { name: n.slice(0, 40), kind }; genre = null; drawWhere(); }, { hint: "Por ejemplo Mis drums" })));
+        body.append(which);
+        const gs = created ? [] : genresOf(page);
+        genre ??= gs[0] ?? "";
+        const genres = pills([...new Set([...gs, ...(genre ? [genre] : [])])].map((g) => [g, g]), genre, (g) => { genre = g; drawWhere(); }, "wrap");
+        genres.append(el("button", "line", "+ Otro", () => ask("Género", "", (g) => { genre = g.slice(0, 40); drawWhere(); })));
+        body.append(el("p", "bt-label", "Género"), genres, el("p", "bt-label", "Nombre"), name);
+        // One kept before its instrument was, of these same notes: this one can stand beside it.
+        const alone = picked.length === 1 && picked[0].part.notes;
+        if (alone && page && !created)
+          for (const r of visible(page)) {
+            const was = shown(r, true);
+            if (was.snapshot || was.sound || was.layers?.length || was.bars !== S0.bars || JSON.stringify(was.notes) !== JSON.stringify(alone)) continue;
+            body.append(el("button", "bt-pick", `Recuperar como copia de «${was.name}»`, () => {
+              name.value = `${was.name.slice(0, 46)} · recuperado`;
+              toast("Toca Guardar: se conserva el original.");
+            }));
+          }
+        const lost = picked.filter((l) => l.row && !l.row.file && !song.channels.some((ch) => ch.id === l.part.id && ch.rows.some((x) => x.pad === l.row.pad && x.builtin))).length;
+        body.append(el("p", "bt-dim", `Se guarda con sus mismos sonidos. Solo lo ves tú hasta que lo publiques.${lost ? ` ${plural(lost, "sonido viene", "sonidos vienen")} de un paquete y se ${lost === 1 ? "cambia" : "cambian"} por uno parecido.` : ""}`));
+        const foot = el("div", "bt-foot");
+        primary(foot, "Guardar", async () => {
+          if (!name.value.trim()) return name.focus();
+          toast("Preparando el sonido…", 4000);
+          // Seen before the studio stops to render it.
+          await new Promise((ok) => setTimeout(ok, 60));
+          const out = await gatherPicked(picked);
+          Object.assign(out, { part: out.name.slice(0, 60), name: name.value.trim(), genre });
+          let id = page?.page.id;
+          if (created) {
+            id = newId();
+            await api(`beats/pages/${id}`, "PUT", { ...created, genres: genre ? [genre] : [] });
+          }
+          const beatId = newId();
+          await api(`beats/${beatId}`, "PUT", { page: id, beat: out, draft: true });
+          api("beats/used", "POST", { beat: out, source: beatId, kind: "song" }).catch(() => {});
+          bg.remove();
+          toast(`Guardado en ${created?.name ?? page.page.name} ✓ Está en Biblioteca > Beats`, 4500);
+        });
+        bg.replaceChildren(header("Guardar", draw), body, foot);
+      };
+      drawWhere();
+    }
+
+    // The beat of what is picked, its racks, samples and audio in the cloud.
+    async function gatherPicked(picked) {
+      let sent = files;
+      let chosen;
+      if (old) {
+        chosen = found.flatMap((part) => {
+          const mine = picked.filter((l) => l.part === part);
+          if (!mine.length) return [];
+          const rows = part.rows && mine.map((l) => l.row);
+          const whole = !rows || rows.length === part.rows.length;
+          return [{ ...part, ...(rows ? { rows } : {}), ...(whole ? {} : { previewFile: undefined }) }];
+        });
+      } else {
+        const answer = await askSong(drop, S0.at, S0.bars, { sound: true, picks: picks(picked) });
+        sent = answer.files;
+        read(answer.song);
+        chosen = found;
+      }
+      if (!chosen.length) throw new Error("Ya no suena nada de eso en estos compases");
+      const file = (path) => sent.find((f) => f.path === path);
+      const list = chosen.map((part) => ({ ...clone(part) }));
+      for (const part of list) {
+        for (const key of ["snapshot", "preview"]) {
+          const path = part[`${key}File`];
+          delete part[`${key}File`];
+          if (!path) continue;
+          if (!file(path)) throw new Error(`No se recibió ${path}`);
+          part[key] = await keepSound(path, file(path).bytes);
+        }
+        for (const r of part.rows ?? []) {
+          if (r.file && file(r.file)) r.sound = await keepSound(plainName(r.file.split("/").pop()), file(r.file).bytes);
+          delete r.file;
+          delete r.pad;
+        }
+        delete part.id;
+      }
+      const [first, ...layers] = list;
+      return layers.length ? { ...first, layers } : first;
+    }
     draw();
   }
 
@@ -2630,7 +3050,7 @@ globalThis.ycBeats = (() => {
   .bt-share b, .bt-share small { display: block; overflow: hidden; text-overflow: ellipsis; }
   .bt .bt-pink { background: var(--pink); color: #fff; font-weight: 700; font-size: 14px; border-radius: 999px; padding: 9px 16px; flex: none; }
   .bt .bt-pink:disabled { background: #2d323b; }
-  .bt .bt-dots { font-size: 22px; line-height: 1; color: var(--dim); padding: 8px 6px; flex: none; }
+  .bt .bt-dots { font-size: 22px; line-height: 1; color: var(--dim); padding: 8px 6px; flex: none; } .bt .bt-dots.word { font-size: 15px; }
   .bt-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
   .bt .bt-card { position: relative; display: block; background: var(--card); border-radius: 16px; padding: 14px; min-width: 0; cursor: pointer; }
   .bt-card b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -2685,6 +3105,17 @@ globalThis.ycBeats = (() => {
   .bt .bt-bulb { width: 28px; height: 28px; border-radius: 50%; margin-right: 6px; flex: none; display: grid; place-items: center; color: var(--c); background: color-mix(in srgb, var(--c) 26%, transparent); position: relative; }
   .bt-bulb::after { content: ""; position: absolute; inset: -10px -6px; }
   .bt .bt-bulb.on { background: var(--c); color: #101114; } .bt .bt-bulb.plus { background: none; border: 1.5px dashed #5b6370; color: var(--dim); }
+  .bt-name.tune b { text-decoration: underline; text-underline-offset: 3px; }
+  .bt .bt-lane { flex: 1; position: relative; overflow: hidden; background: #1a1d23; border-radius: 6px; min-width: 0; }
+  .bt-lane s { position: absolute; top: 0; bottom: 0; } .bt-lane s.now { background: rgba(255,255,255,.14); }
+  .bt-lane i { position: absolute; height: 5px; border-radius: 2px; background: var(--c); }
+  .bt .bt-back { width: 38px; height: 38px; border-radius: 50%; background: #2d323b; font-size: 24px; line-height: 1; text-align: center; flex: none; }
+  .bt-range { display: grid; gap: 2px 28px; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); } .bt-pills.even button { flex: 1; text-align: center; }
+  .bt-count { flex: 1; } .bt-count b, .bt-count small { display: block; }
+  .bt-scroll { margin: 0 0 10px; overflow-x: auto; scrollbar-width: none; } .bt .bt-scroll button { flex: none; padding: 7px 10px; min-width: 36px; }
+  .bt-choose { opacity: .45; } .bt-choose.on, .bt-choose.alone { opacity: 1; } .bt-choose.alone { box-shadow: 0 0 0 2px var(--orange); border-radius: 10px; }
+  .bt .bt-tick { width: 34px; flex: none; display: grid; place-items: center; } .bt-choose.on .bt-check { background: var(--pink); border-color: var(--pink); }
+  .bt-choose .bt-name { width: 104px; } .bt-choose .bt-cells { cursor: pointer; }
   .bt-cells { flex: 1; display: grid; grid-template-columns: repeat(var(--n), 1fr); gap: 2px; touch-action: pan-y; }
   .bt-cells i { font-style: normal; background: #2b2f37; border-radius: 4px; display: grid; place-items: end center; font-size: 10px; font-weight: 800; color: #101114; padding-bottom: 3px; }
   .bt-cells i.alt { background: #3a404a; }

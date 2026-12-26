@@ -145,6 +145,7 @@ async function route(request, env, path, user) {
     if (id === "copies" && sub && method === "PUT") return putBeatCopy(request, env, user, sub);
     if (id === "copies" && sub && method === "DELETE") return deleteBeatCopy(env, user, sub);
     if (id === "learn" && method === "PUT") return setBeatLearn(request, env, user);
+    if (id === "stars" && !sub && method === "PUT") return setBeatStars(request, env, user);
     if (id === "used" && method === "POST") return beatUsed(request, env, user);
     if (id && !sub && method === "PUT") return putBeat(request, env, user, id);
     if (id && sub === "remove" && method === "POST") return removeBeat(request, env, user, id, true);
@@ -1613,8 +1614,8 @@ function cleanBeat(b, stored = null, nested = false) {
   const text = (v, max) => String(v ?? "").replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, "").trim().slice(0, max);
   const num = (v, low, high, or) => (Number.isFinite(v) ? Math.min(high, Math.max(low, v)) : or);
   const sound = (s) => (s && /^[0-9a-f]{64}$/.test(s.hash) ? { hash: s.hash, name: text(s.name, 120) || "sonido.wav" } : null);
-  const tip = (t) => (t && text(t.text, 1000) ? { text: text(t.text, 1000), bar: num(t.bar, 0, 8, 0) } : null);
-  const bars = num(b.bars, 1, 16, 2) | 0;
+  const tip = (t) => (t && text(t.text, 1000) ? { text: text(t.text, 1000), bar: num(t.bar, 0, 32, 0) } : null);
+  const bars = num(b.bars, 1, 32, 2) | 0;
   const out = {
     name: cleanName(b.name, 60),
     genre: text(b.genre, 40),
@@ -1626,6 +1627,7 @@ function cleanBeat(b, stored = null, nested = false) {
     order: num(b.order, -1e15, 1e15, 0),
     label: text(b.label, 40),
   };
+  if (b.part) out.part = text(b.part, 60);
   if (b.snapshot || (b.kept && stored?.snapshot)) {
     const source = b.kept && stored?.snapshot ? stored : b;
     out.snapshot = sound(source.snapshot);
@@ -1641,6 +1643,8 @@ function cleanBeat(b, stored = null, nested = false) {
     out.sound = b.kept && stored?.sound ? stored.sound : sound(b.sound);
     out.root = num(b.root, 0, 127, 60) | 0;
     out.tip = tip(b.tip);
+    // Shown as a drum's steps, on this key.
+    if (Number.isFinite(b.hit)) out.hit = num(b.hit, 0, 127, 60) | 0;
   } else {
     out.rows = (Array.isArray(b.rows) ? b.rows : []).slice(0, 16).map((r) => ({
       name: text(r?.name, 40) || "Sonido",
@@ -1691,7 +1695,7 @@ async function beatAccess(env, user, owner, page) {
 
 async function beatLibrary(env, user) {
   const all = async (sql, ...args) => (await env.DB.prepare(sql).bind(...args).all()).results;
-  const [mine, pages, shares, waiting, theirs, copies, learner, asked] = await Promise.all([
+  const [mine, pages, shares, waiting, theirs, copies, learner, asked, stars] = await Promise.all([
     all("SELECT id, page, data, draft, removed, by, updated FROM beats WHERE owner_id = ?", user.id),
     all("SELECT id, data FROM beat_pages WHERE owner_id = ? ORDER BY created", user.id),
     all("SELECT page, username, can FROM beat_shares JOIN users ON users.id = user_id WHERE owner_id = ? ORDER BY username", user.id),
@@ -1700,6 +1704,7 @@ async function beatLibrary(env, user) {
     all("SELECT id, data FROM beat_copies WHERE user_id = ? ORDER BY updated DESC", user.id),
     env.DB.prepare("SELECT 1 AS yes FROM beat_learners WHERE user_id = ?").bind(user.id).first(),
     env.DB.prepare("SELECT COUNT(*) AS n FROM share_requests WHERE to_id = ?").bind(user.id).first(),
+    all("SELECT key FROM beat_stars WHERE user_id = ?", user.id),
   ]);
   const parse = (r) => ({ id: r.id, ...JSON.parse(r.data) });
   const read = (r, can, own) => ({
@@ -1720,7 +1725,21 @@ async function beatLibrary(env, user) {
     ]);
     libraries.push({ owner: s.username, own: false, can: s.can, page: s.page, pages: page ? [parse(page)] : [], beats: rows.map((r) => read(r, s.can, false)) });
   }
-  return json({ user: user.username, libraries, copies: copies.map(parse), learn: Boolean(learner), requests: asked.n });
+  return json({ user: user.username, libraries, copies: copies.map(parse), learn: Boolean(learner), requests: asked.n, stars: stars.map((s) => s.key) });
+}
+
+async function setBeatStars(request, env, user) {
+  const { keys, on } = await body(request);
+  const good = (k) => typeof k === "string" && k.length <= 200 && /^(beat|sound):/.test(k);
+  if (!Array.isArray(keys) || !keys.length || keys.length > 100 || !keys.every(good)) fail(400, "Favorito no válido");
+  await env.DB.batch(
+    keys.map((key) =>
+      on
+        ? env.DB.prepare("INSERT OR IGNORE INTO beat_stars (user_id, key, created) VALUES (?, ?, ?)").bind(user.id, key, now())
+        : env.DB.prepare("DELETE FROM beat_stars WHERE user_id = ? AND key = ?").bind(user.id, key),
+    ),
+  );
+  return json({ ok: true });
 }
 
 async function putBeat(request, env, user, id) {
