@@ -1,9 +1,9 @@
-//! Autotune (`honeydew_audio::autotune`), UIHeight 9.5 U: YC Studio's own panel. The song's key and the voice over the
-//! correction's knobs, then the sound's.
+//! Autotune (`honeydew_audio::autotune`), UIHeight 12 U: YC Studio's own panel. The song's key and the voice over the
+//! correction's knobs, then the sound's and the vibrato it makes.
 
 use honeydew_audio::autotune::{
-    AMOUNT, FLEX, FORMANT, HUMANIZE, KEEP_VIBRATO, KEY, MODE, RETUNE, SCALE, TRACKING, TRANSPOSE,
-    VIBRATO, VOICE,
+    AMOUNT, DETUNE, FLEX, FORMANT, HUMANIZE, KEEP_VIBRATO, KEY, MADE_DELAY, MADE_DEPTH, MADE_RAMP,
+    MADE_RATE, MODE, NOTES, RETUNE, SCALE, TRACKING, TRANSPOSE, VIBRATO, VOICE,
 };
 
 use crate::panels::build::*;
@@ -28,9 +28,17 @@ pub(in crate::panels) fn panel() -> Panel {
             toggle_right(10, "Keep Vibrato")
                 .p(KEEP_VIBRATO)
                 .w(Size::Flex(2.0)),
+            spinner(14, "Notes").p(NOTES).w(Size::Flex(1.5)),
             knob(11, "Vibrato").p(VIBRATO),
             knob(12, "Formant").p(FORMANT),
             knob(13, "Transpose").p(TRANSPOSE),
+            knob(15, "Detune").p(DETUNE),
+        ]),
+        hstack([
+            knob(16, "Vib Depth").p(MADE_DEPTH),
+            knob(17, "Vib Rate").p(MADE_RATE),
+            knob(18, "Vib Delay").p(MADE_DELAY),
+            knob(19, "Vib Ramp").p(MADE_RAMP),
         ]),
     ]))
 }

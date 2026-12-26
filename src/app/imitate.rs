@@ -26,6 +26,8 @@ use crate::ui::save_dialog::{ExportFormat, RenderPage};
 
 const SILENT: &str = "Esta pista no suena. Pon una voz antes de imitar.";
 const NO_VOICE: &str = "No se oye una voz cantando en esta pista. Pon una voz sola, sin beat.";
+const NOT_CORRECTED: &str =
+    "También pasa cuando el plugin casi no cambia la voz. Prueba con una voz desafinada.";
 const FAILED_MAP: &str = "No se pudo mapear el plugin";
 const FAILED: &str = "No se pudo imitar el plugin";
 
@@ -432,7 +434,7 @@ impl HoneydewApp {
                 }
                 Ok(Some(found)) => return self.fitted(&fitting.kept, &found),
                 Ok(None) => {
-                    self.files.message = Some(vec![NO_VOICE.into()]);
+                    self.files.message = Some(vec![NO_VOICE.into(), NOT_CORRECTED.into()]);
                     return;
                 }
                 Err(TryRecvError::Disconnected) => {
@@ -487,7 +489,7 @@ impl HoneydewApp {
             self.files.message = Some(vec![FAILED.into(), err.to_string()]);
             return;
         }
-        let percent = (100.0 * found.likeness).round() as u8;
+        let percent = (100.0 * found.share).round() as u8;
         let uploads = self.cloud.upload_captured(Captured {
             name: name.clone(),
             // Listed as a preset of our autotune, by its engine's name.
@@ -498,7 +500,7 @@ impl HoneydewApp {
         });
         self.files.message = Some(vec![
             format!("«{name}» quedó imitado"),
-            format!("Se parece {percent}% con esta voz"),
+            format!("Con esta voz hace el {percent}% de lo que hace el original"),
             match uploads {
                 true => "Se está subiendo a tu cuenta, en Plugins".into(),
                 false => "Inicia sesión en la Biblioteca para tenerlo en el celular".into(),

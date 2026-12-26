@@ -69,7 +69,10 @@ pub fn map(
             )
         }
         false if autotune_map::corrects(listed) => {
-            corrector(name, listed, &mut |ask| remote.take(ask), tell)
+            let made = corrector(name, listed, &mut |ask| remote.take(ask), tell);
+            Some(made.ok_or(
+                "No le está haciendo nada a la voz. Ponle una corrección que se note y prueba otra vez.",
+            )?)
         }
         false => {
             let made = equalizer(name, listed, &mut |ask| remote.take(ask), tell);
@@ -227,19 +230,34 @@ fn corrector(
     play: &mut Play,
     tell: &dyn Fn(&str, f32),
 ) -> Option<Mapped> {
-    let mut through = |moved: &[(usize, f32)]| {
-        play(Ask {
-            state: 0,
-            feed: Feed::Voice,
-            clean: Clean::Knobs,
-            manner: Manner::default(),
-            moved: moved.iter().map(|&(i, v)| (i, f64::from(v))).collect(),
-            key: 0,
-            velocity: 0,
-            hold: 0,
-            length: 0,
-        })
+    let ask = |clean, moved: &[(usize, f32)]| Ask {
+        state: 0,
+        feed: Feed::Voice,
+        clean,
+        manner: Manner::default(),
+        moved: moved.iter().map(|&(i, v)| (i, f64::from(v))).collect(),
+        key: 0,
+        velocity: 0,
+        hold: 0,
+        length: 0,
     };
+    // A knob can leave it letting the voice through until its state is loaded again (Auto-Tune's "Target Notes via
+    // MIDI"), and every take after it would say that the copy is perfect. One that even so is not the same twice is
+    // opened anew for each take, if that is quick.
+    let mut twice = |clean| -> Option<(bool, f64)> {
+        let first = play(ask(clean, &[])).ok()?;
+        let from = std::time::Instant::now();
+        let second = play(ask(clean, &[])).ok()?;
+        Some((first == second, from.elapsed().as_secs_f64()))
+    };
+    let clean = match twice(Clean::State)? {
+        (true, _) => Clean::State,
+        (false, _) => match twice(Clean::Instance) {
+            Some((true, seconds)) if seconds < 4.0 => Clean::Instance,
+            _ => Clean::State,
+        },
+    };
+    let mut through = |moved: &[(usize, f32)]| play(ask(clean, moved));
     let (map, report) = autotune_map::make(name, listed, &mut through, &mut |what, done| {
         tell(what, done)
     })?;
@@ -253,8 +271,9 @@ fn corrector(
     }
     Some(Mapped {
         likeness: map.likeness,
-        itself: 1.0,
-        untouched: automap_make::mean(&report.untouched),
+        itself: report.itself,
+        // A copy that lets the voice through is this share's zero.
+        untouched: 0.0,
         knobs: knobs.len(),
         notes,
         data: [autotune_map::MAGIC, &serde_json::to_vec(&map).ok()?].concat(),

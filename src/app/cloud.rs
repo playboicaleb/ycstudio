@@ -150,8 +150,16 @@ pub(super) struct Cloud {
     save_generation: u64,
 }
 
-/// Where the session token is kept between launches: the app's own settings folder, readable by this user only.
+/// Where the session token is kept between launches: the app's own settings folder, readable by this user only. The
+/// tests have a folder of their own, or the app would send what they make to the account of whoever runs them.
 fn session_path() -> Option<std::path::PathBuf> {
+    #[cfg(test)]
+    return Some(
+        std::env::temp_dir()
+            .join(format!("yc-cloud-{}", std::process::id()))
+            .join("cloud-session"),
+    );
+    #[cfg(not(test))]
     Some(crate::settings::mcp_token_path()?.with_file_name("cloud-session"))
 }
 

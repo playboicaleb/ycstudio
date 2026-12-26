@@ -7,12 +7,20 @@
 //! - Flex, Humanize, Amount, Tracking `100v` %.
 //! - Vibrato `200v` %: the depth of the sung vibrato, while Keep Vibrato has the correction follow the note's centre.
 //! - Formant and Transpose `24v − 12` semitones.
+//! - Notes ([`NOTES`]): Smooth waits until the voice is clearly on another note, so that a tremble stays on its own;
+//!   Direct goes to the nearest note at once, vibrato and all, which is what Auto-Tune does.
+//! - Detune `200v − 100` cents.
+//! - The vibrato it makes: Depth `100v` cents, 0 for none; Rate `0.1 + 9.9v` Hz; Delay and Ramp `2000v²` ms, from each
+//!   note on.
 //! - Mode: Modern (PSOLA, keeps the formants) or Classic (cycle splicing). Voice: the range it listens in.
 //!
 //! **Latency.** 7 ms ([`LATENCY_MS`]) for every Voice, so that switching it only fades the voice out and in, on the
 //! audio thread. Nothing allocates while it runs.
 
-use skato_core::{EngineConfig, EngineKind, LatencyMode, ScaleKind, Settings, VoiceRange};
+use skato_core::{
+    EngineConfig, EngineKind, LatencyMode, QualityTier, ScaleKind, Settings, SynthVibrato,
+    VoiceRange,
+};
 use skato_engine::Engine;
 
 /// The module type: YC Studio's own id, which a song file keeps apart from FL Studio Mobile's modules.
@@ -31,12 +39,25 @@ pub const MODE: usize = 10;
 pub const VOICE: usize = 11;
 pub const AMOUNT: usize = 12;
 pub const TRACKING: usize = 13;
-pub const PARAMS: usize = 14;
+pub const NOTES: usize = 14;
+pub const DETUNE: usize = 15;
+/// The vibrato it makes itself.
+pub const MADE_DEPTH: usize = 16;
+pub const MADE_RATE: usize = 17;
+pub const MADE_DELAY: usize = 18;
+pub const MADE_RAMP: usize = 19;
+pub const PARAMS: usize = 20;
 
 /// Retune's slowest, ms.
 pub const RETUNE_MS: f32 = 400.0;
 /// Formant and Transpose reach this far either way, semitones.
 pub const SEMITONES: f32 = 12.0;
+/// Detune reaches this far either way, cents.
+pub const DETUNE_CENTS: f32 = 100.0;
+/// The made vibrato's deepest, cents, its slowest and fastest, Hz, and its longest delay and ramp, ms.
+pub const MADE_CENTS: f32 = 100.0;
+pub const MADE_HZ: [f32; 2] = [0.1, 10.0];
+pub const MADE_MS: f32 = 2000.0;
 /// The lowest that every Voice's grains fit in.
 const LATENCY_MS: f32 = 7.0;
 /// The frames [`AutotuneState::prepare_block`] runs ahead at once; a longer block's others run one by one.
@@ -53,6 +74,7 @@ pub const SCALES: [&str; 24] = {
     names
 };
 pub const MODES: [&str; 2] = ["Modern", "Classic"];
+pub const NOTES_KINDS: [&str; 2] = ["Smooth", "Direct"];
 pub const VOICES: [&str; 4] = ["Low Male", "Alto/Tenor", "Soprano", "Wide"];
 const RANGES: [VoiceRange; 4] = [
     VoiceRange::LowMale,
@@ -61,7 +83,7 @@ const RANGES: [VoiceRange; 4] = [
     VoiceRange::Wide,
 ];
 
-/// A new module's params: chromatic, a 16 ms Retune, the sung vibrato corrected with the rest, Modern, Alto/Tenor.
+/// A new module's params: chromatic, a 16 ms Retune, the sung vibrato corrected with the rest, Modern, Alto/Tenor, Smooth.
 pub const DEFAULTS: [f32; PARAMS] = [
     1.0,
     0.0,
@@ -77,6 +99,12 @@ pub const DEFAULTS: [f32; PARAMS] = [
     1.0 / 3.0,
     1.0,
     0.5,
+    0.0,
+    0.5,
+    0.0,
+    0.55,
+    0.35,
+    0.35,
 ];
 
 /// The item of `n` that `v` picks.
@@ -89,6 +117,7 @@ fn settings(params: &[f32]) -> Settings {
     let scale = ScaleKind::ALL[item(params[SCALE], ScaleKind::ALL.len())];
     let key = item(params[KEY], 12) as u8;
     let semitones = |v: f32| (2.0 * v - 1.0) * SEMITONES;
+    let direct = item(params[NOTES], 2) == 1;
     Settings {
         engine: [EngineKind::Natural, EngineKind::Classic][item(params[MODE], 2)],
         key,
@@ -103,7 +132,24 @@ fn settings(params: &[f32]) -> Settings {
         transpose_st: semitones(params[TRANSPOSE]),
         amount: params[AMOUNT],
         tracking: 100.0 * params[TRACKING],
-        ..Settings::default()
+        detune_cents: (2.0 * params[DETUNE] - 1.0) * DETUNE_CENTS,
+        synth_vibrato: SynthVibrato {
+            enabled: params[MADE_DEPTH] > 0.0,
+            rate_hz: MADE_HZ[0] + (MADE_HZ[1] - MADE_HZ[0]) * params[MADE_RATE],
+            depth_cents: MADE_CENTS * params[MADE_DEPTH],
+            delay_ms: MADE_MS * params[MADE_DELAY] * params[MADE_DELAY],
+            ramp_ms: MADE_MS * params[MADE_RAMP] * params[MADE_RAMP],
+        },
+        ..if direct {
+            Settings {
+                tier: QualityTier::Eco,
+                tolerance_cents: 0.0,
+                ignore_vibrato: false,
+                ..Settings::default()
+            }
+        } else {
+            Settings::default()
+        }
     }
 }
 

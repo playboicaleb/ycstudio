@@ -6,8 +6,8 @@
 //! spectra are ([`crate::multisample::likeness`]).
 
 use crate::autotune::{
-    AMOUNT, AutotuneState, DEFAULTS, FLEX, FORMANT, HUMANIZE, KEEP_VIBRATO, KEY, MODE, PARAMS,
-    RETUNE, SCALE, SCALES, SEMITONES, TRACKING, TRANSPOSE, VIBRATO, VOICE,
+    AMOUNT, AutotuneState, DEFAULTS, FLEX, FORMANT, HUMANIZE, KEEP_VIBRATO, KEY, MODE, NOTES,
+    PARAMS, RETUNE, SCALE, SCALES, SEMITONES, TRACKING, TRANSPOSE, VIBRATO, VOICE,
 };
 use crate::multisample::{BANDS, bands, bands_alike};
 
@@ -37,10 +37,20 @@ pub struct Fit {
     pub params: [f32; PARAMS],
     /// How alike they sound, 0 to 1.
     pub likeness: f32,
+    /// How much of what the other did to the voice this does, 0 to 1 ([`share`]).
+    pub share: f32,
+}
+
+/// How much of the way from the voice left alone, `untouched`, to as alike as can be, `most`, a copy comes. A voice a
+/// little out of tune is mostly itself after any corrector, so `alike` alone is high for a copy that does nothing.
+/// `None` where the corrector did nothing to hear.
+pub fn share(alike: f32, untouched: f32, most: f32) -> Option<f32> {
+    let way = most - untouched;
+    (way > 0.02).then(|| ((alike - untouched) / way).clamp(0.0, 1.0))
 }
 
 /// The settings that make of the voice `dry` what is most like `wet`, both at `rate`, telling `progress` how far it is,
-/// 0 to 1. `None` without a voice in them.
+/// 0 to 1. `None` without a voice in them, or where nothing was done to it.
 pub fn fit(
     dry: [&[f32]; 2],
     wet: [&[f32]; 2],
@@ -78,9 +88,11 @@ pub fn fit(
         rate,
         bands: bands(wet, rate),
     };
-    let steps: [(usize, &[f32]); 10] = [
+    let untouched = target.against(dry);
+    // Together: how a corrector takes its notes is only heard at about its own speed.
+    let speeds = [0.0, 0.1, 0.16, 0.22, 0.3, 0.4, 0.55, 0.75, 1.0];
+    let steps: [(usize, &[f32]); 9] = [
         (VOICE, &[0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0]),
-        (RETUNE, &[0.0, 0.1, 0.16, 0.22, 0.3, 0.4, 0.55, 0.75, 1.0]),
         (MODE, &[0.0, 1.0]),
         (AMOUNT, &[0.4, 0.7, 0.85, 1.0]),
         (KEEP_VIBRATO, &[0.0, 1.0]),
@@ -99,7 +111,8 @@ pub fn fit(
         (VIBRATO, 0.12),
         (AMOUNT, 0.07),
     ];
-    let total = 1 + steps.iter().map(|(_, v)| v.len()).sum::<usize>() + 2 * finer.len();
+    let total =
+        1 + 2 * speeds.len() + steps.iter().map(|(_, v)| v.len()).sum::<usize>() + 2 * finer.len();
     let mut tried = 0;
     let mut hear = |params: &[f32; PARAMS]| {
         let alike = target.likeness(params);
@@ -110,14 +123,24 @@ pub fn fit(
     let mut best = Fit {
         params,
         likeness: hear(&params),
+        share: 0.0,
     };
+    for notes in [0.0, 1.0] {
+        for speed in speeds {
+            (params[NOTES], params[RETUNE]) = (notes, speed);
+            let likeness = hear(&params);
+            if likeness > best.likeness {
+                (best.params, best.likeness) = (params, likeness);
+            }
+        }
+    }
     let mut attempt = |best: &mut Fit, index: usize, value: f32| {
         let mut params = best.params;
         params[index] = value.clamp(0.0, 1.0);
         let likeness = hear(&params);
         // A knob stays where it was unless moving it is heard.
         if likeness > best.likeness + 5e-4 {
-            *best = Fit { params, likeness };
+            (best.params, best.likeness) = (params, likeness);
         }
     };
     for (index, values) in steps {
@@ -130,6 +153,7 @@ pub fn fit(
         attempt(&mut best, index, at - step);
         attempt(&mut best, index, at + step);
     }
+    best.share = share(best.likeness, untouched, 1.0)?;
     Some(best)
 }
 
@@ -196,11 +220,24 @@ pub(crate) fn mono([l, r]: [&[f32]; 2], frames: usize) -> Vec<f32> {
         .collect()
 }
 
-/// The mean level of each millisecond of `x`.
+/// The level around each millisecond of `x`, over about a period of the lowest voice: its shorter ups and downs are the
+/// waveform's own, which a corrector changes.
 fn levels(x: &[f32], hz: f64) -> Vec<f64> {
+    const AROUND: usize = 5;
     let n = ((hz / 1000.0) as usize).max(1);
-    let level = |c: &[f32]| c.iter().map(|x| f64::from(x.abs())).sum::<f64>() / n as f64;
-    x.chunks_exact(n).map(level).collect()
+    let power = |c: &[f32]| c.iter().map(|x| f64::from(x * x)).sum::<f64>() / n as f64;
+    let power: Vec<f64> = x.chunks_exact(n).map(power).collect();
+    let weight = |far: usize| {
+        let at = std::f64::consts::PI * far as f64 / (AROUND + 1) as f64;
+        0.5 + 0.5 * at.cos()
+    };
+    (0..power.len())
+        .map(|i| {
+            let near = i.saturating_sub(AROUND)..(i + AROUND + 1).min(power.len());
+            let sum: f64 = near.map(|j| weight(j.abs_diff(i)) * power[j]).sum();
+            sum.sqrt()
+        })
+        .collect()
 }
 
 /// How many frames `wet` lags `dry`: where their levels go together the most, to a millisecond.

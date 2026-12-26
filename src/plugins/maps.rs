@@ -207,7 +207,8 @@ pub(crate) fn likeness(module: &ModuleInstance) -> Option<f32> {
     match module.type_id {
         PLUGIN_INSTRUMENT => automap::likeness(data),
         _ if data.starts_with(eqmap::MAGIC) => eqmap::Map::head(data).map(|(m, _)| m.likeness),
-        _ => corrector(module).map(|m| m.likeness),
+        // An older one's says little (a copy that did nothing could have 1), so that any new map is better.
+        _ => corrector(module).map(|m| if m.strict { m.likeness } else { 0.0 }),
     }
 }
 
