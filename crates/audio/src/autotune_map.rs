@@ -976,7 +976,9 @@ pub fn make(
         (report.notes).push(format!("{part} ({made:.3}, dry {dry:.3}) {names}"));
     }
     // Only its key and scale are known, by their names: it does nothing to the voice that ours does.
-    if shares.is_empty() || (map.links.iter()).all(|l| matches!(l.ours, KEY | SCALE) || named.contains(&l.knob)) {
+    if shares.is_empty()
+        || (map.links.iter()).all(|l| matches!(l.ours, KEY | SCALE) || named.contains(&l.knob))
+    {
         return None;
     }
     map.likeness = shares.iter().sum::<f32>() / shares.len() as f32;
