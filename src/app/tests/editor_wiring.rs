@@ -1591,7 +1591,7 @@ fn the_playlists_playhead_shows_only_over_the_grid_and_fades_in_there() {
         }
         playlist_playhead(rig)
     };
-    // On the grid, from its left edge to near its right one (1170 points).
+    // On the grid, from its left edge to near the ruler's zoom buttons (the disc), and to its right edge (the line).
     let shown = |x: f32| Some((r3(x), 255));
     assert_eq!(at(&mut rig, 0, 0.0), (shown(grid_left), true));
     assert_eq!(
@@ -1599,9 +1599,11 @@ fn the_playlists_playhead_shows_only_over_the_grid_and_fades_in_there() {
         (shown(grid_left + 9.0 * beat), true)
     );
     assert_eq!(
-        at(&mut rig, 29 * 128, 0.0),
-        (shown(grid_left + 29.0 * beat), true)
+        at(&mut rig, 24 * 128, 0.0),
+        (shown(grid_left + 24.0 * beat), true)
     );
+    // Under the zoom buttons the disc hides; the line still shows over the tracks.
+    assert_eq!(at(&mut rig, 29 * 128, 0.0), (None, true));
     assert_eq!(at(&mut rig, 4 * 128, 4.0), (shown(grid_left), true));
     // Past the right edge, or scrolled off left over the headers: no line and no disc, which tracks the live playhead
     // and is not drawn off the ruler; it fades out meanwhile (`timeline::PlayheadKnob`).
@@ -3672,14 +3674,14 @@ mod samples {
             rig.kit().slots[1].file.path,
             user("My Samples/Kick 01 (1).wav")
         );
-        // The desktop's picker has no `Import`.
+        // Desktop offers the native Import dialog too.
         rig.app.files =
             ProjectFiles::on_disk(&std::env::temp_dir().join("honeydew-u09-no-such-folder"));
         // It opens at the pad's sample's folder, which this user folder lacks.
         row_item(&mut rig, STEPS, 1, (0, 0));
         rig.frame(vec![]);
         rig.frame(vec![]);
-        assert!(rig.color_of("Search").is_some() && rig.color_of("Import").is_none());
+        assert!(rig.color_of("Search").is_some() && rig.color_of("Import").is_some());
     }
 }
 

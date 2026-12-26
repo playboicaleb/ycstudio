@@ -17,6 +17,34 @@ ATTRIBUTION; see [`assets/branding/README.md`](assets/branding/README.md).
   channel's sample settings, a new channel's key zone). `src/flp/mixer.rs` ports its new-mixer writer and Fruity
   Parametric EQ 2's saved state image (from `plugins/lemon-parametric-eq-2`), keeping the copyright and SPDX header.
 
+## Skatotune (Autotune)
+
+- Source: Skatotune by Scott Dunifon (<https://github.com/sdunifon/skatotune>, commit b214e6f), the crates
+  `skato_core`, `skato_detect`, `skato_control`, `skato_shift` and `skato_engine`, in `vendor/skatotune`.
+- License: ISC, below. Modified: only the manifests (no dev-dependencies or benches).
+- `skato_control/models` holds model weights trained on "vocadito: A dataset of solo vocals with f0, note, and lyric
+  annotations" (Rachel M. Bittner, Katherine Pasalo, Juan José Bosch, Gabriel Meseguer-Brocal, David Rubinstein, 2021,
+  <https://zenodo.org/records/5578807>), CC BY 4.0 (<https://creativecommons.org/licenses/by/4.0/>). No audio or
+  annotation of it is included.
+
+```text
+ISC License
+
+Copyright (c) 2026 Scott Dunifon
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+```
+
 ## rusty_mp3 1.0.0 (MP3 export)
 
 - Source: the `rusty_mp3` 1.0.0 crate from crates.io (<https://github.com/Remade-With-Rust/remade_ffmpeg_rs>,
@@ -510,3 +538,8 @@ Redistribution and use in source and binary forms, with or without modification,
 
 THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
+
+## wry (web view)
+
+- Source: <https://github.com/tauri-apps/wry>, by the Tauri Programme within The Commons Conservancy. The macOS app only.
+- License: Apache-2.0 OR MIT.

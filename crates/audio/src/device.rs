@@ -601,6 +601,18 @@ pub fn clock() -> Option<i64> {
     None
 }
 
+/// The page's clock in seconds (`performance.now()`), which the web's input is stamped with too.
+#[cfg(target_arch = "wasm32")]
+pub fn web_clock() -> f64 {
+    use wasm_bindgen::prelude::*;
+    #[wasm_bindgen]
+    extern "C" {
+        #[wasm_bindgen(js_namespace = performance)]
+        fn now() -> f64;
+    }
+    now() / 1000.0
+}
+
 /// A [`PingReport`] in one word, so a reader never sees half of one: the id above bit 32, then a state byte (1 running,
 /// 2 done, 3 noise, 4 timeout, 5 unknown error), then the frames (< 2^24, under a second at any rate).
 fn pack((id, result): PingReport) -> u64 {
@@ -1378,7 +1390,18 @@ where
                 Ordering::AcqRel,
                 Ordering::Acquire,
             );
+            let stamp = info.timestamp();
+            let latency = stamp.playback.duration_since(stamp.callback);
+            // The web: when this callback's first frame is heard, for the takes ([`crate::input::set_heard`]).
+            #[cfg(target_arch = "wasm32")]
+            let heard = web_clock() + latency.as_secs_f64();
+            #[cfg(target_arch = "wasm32")]
+            crate::input::set_heard(heard);
             let out = |at: usize, rendered: &[f32]| {
+                #[cfg(target_arch = "wasm32")]
+                crate::input::set_heard(
+                    heard + (at + rendered.len() / channels.max(1)) as f64 / f64::from(sample_rate),
+                );
                 for (output, sample) in data[at * channels..].iter_mut().zip(rendered) {
                     *output = T::from_sample(if sample.is_finite() {
                         sample.clamp(-1.0, 1.0)
@@ -1388,8 +1411,6 @@ where
                 }
             };
             // The latency the host reports (AAudio's both times are on CLOCK_MONOTONIC since cpal 0.18).
-            let stamp = info.timestamp();
-            let latency = stamp.playback.duration_since(stamp.callback);
             let now = clock().map(|now| (now, latency));
             state.callback(frames, channels, sample_rate, now, &mut scratch, out);
         },

@@ -90,7 +90,7 @@ pub fn mcp_token_path() -> Option<std::path::PathBuf> {
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let app_dir = "honeydew";
     #[cfg(any(target_os = "macos", target_os = "windows"))]
-    let app_dir = "Honeydew";
+    let app_dir = option_env!("YC_PREVIEW").unwrap_or("Honeydew");
     Some(base.join(app_dir).join("control-token"))
 }
 
@@ -365,10 +365,18 @@ pub struct Settings {
     /// tag fields into the file ([`crate::project_files::export::tags`]). On by default.
     #[serde(rename = "writeTagsOnExport")]
     pub write_tags: bool,
+    /// The library's `Grabar mientras uso` (YC Studio's own key): a plugin in use is recorded key by key in the
+    /// background (`app/capture.rs`). On by default.
+    #[serde(rename = "recordPluginsInUse")]
+    pub record_plugins: bool,
     /// `Input gain` (our own key; Honeydew change, #129), in dB within [`INPUT_GAIN_DB`]: the audio input is raised or
     /// lowered by it before monitoring, recording and `Calibrate` hear it. 0 by default.
     #[serde(rename = "recInputGainDb")]
     pub input_gain_db: f32,
+    /// What the last `Calibrate` found beyond the browser's own latency figures, in ms (our own key; the web only,
+    /// [`honeydew_audio::input::InputRing::set_trim`]): kept, so one calibration a device is enough. 0 by default.
+    #[serde(rename = "recLatencyTrimMs")]
+    pub latency_trim_ms: f32,
     /// `Show value while dragging` (our own key; Honeydew change, #171): a dragged knob or slider shows its value in a
     /// bubble by the finger or pointer (`ui::widgets::set_value_bubble`). On by default.
     #[serde(rename = "showValueWhileDragging")]
@@ -378,6 +386,9 @@ pub struct Settings {
     #[serde(rename = "libraryFolders")]
     pub library_folders: Vec<String>,
 }
+
+/// The range of [`Settings::latency_trim_ms`]: past it a calibration heard something else.
+pub const LATENCY_TRIM_MS: std::ops::RangeInclusive<f32> = -300.0..=300.0;
 
 /// `Input gain`'s range in dB.
 pub const INPUT_GAIN_DB: std::ops::RangeInclusive<f32> = -12.0..=24.0;
@@ -458,7 +469,9 @@ impl Default for Settings {
             picker_keys: true,
             rack_tab_place: 0.5,
             write_tags: true,
+            record_plugins: true,
             input_gain_db: 0.0,
+            latency_trim_ms: 0.0,
             value_bubble: true,
             library_folders: Vec::new(),
         }
@@ -569,6 +582,9 @@ impl Settings {
         }
         if !INPUT_GAIN_DB.contains(&s.input_gain_db) {
             s.input_gain_db = d.input_gain_db;
+        }
+        if !LATENCY_TRIM_MS.contains(&s.latency_trim_ms) {
+            s.latency_trim_ms = d.latency_trim_ms;
         }
         s
     }
@@ -699,10 +715,13 @@ pub const SETTINGS_FILE: &str = "storage.json";
 /// the first time ([`crate::migrate_legacy_dir_once`]), with the values of the former keys carried over.
 #[cfg(not(target_arch = "wasm32"))]
 fn open_storage(dir: &std::path::Path) -> Box<dyn eframe::Storage> {
-    let app = crate::migrate_legacy_dir_once(
-        &dir.join(crate::LEGACY_APP_NAME),
-        &dir.join(crate::APP_NAME),
-    );
+    let app = match option_env!("YC_PREVIEW") {
+        Some(name) => dir.join(name),
+        None => crate::migrate_legacy_dir_once(
+            &dir.join(crate::LEGACY_APP_NAME),
+            &dir.join(crate::APP_NAME),
+        ),
+    };
     let mut storage = FileStorage::open(app.join(SETTINGS_FILE));
     migrate_legacy_keys(&mut storage);
     Box::new(storage)
@@ -930,7 +949,9 @@ mod tests {
             picker_keys: !d.picker_keys,
             rack_tab_place: 0.25,
             write_tags: !d.write_tags,
+            record_plugins: !d.record_plugins,
             input_gain_db: 6.5,
+            latency_trim_ms: -12.5,
             value_bubble: !d.value_bubble,
             library_folders: vec!["/storage/emulated/0/Music".into()],
         }
@@ -1096,7 +1117,7 @@ mod tests {
     #[test]
     fn out_of_range_values_load_as_defaults() {
         let s = Settings::load(&stored(
-            r#"{"theme": 9, "uiscale": 9, "soundModeAndr": 4, "mtmlevel": 1.5, "recInputGainDb": 30, "ghostnotes": false}"#,
+            r#"{"theme": 9, "uiscale": 9, "soundModeAndr": 4, "mtmlevel": 1.5, "recInputGainDb": 30, "recLatencyTrimMs": 900, "ghostnotes": false}"#,
         ));
         assert_eq!(
             s,
@@ -1225,9 +1246,11 @@ mod tests {
                 "rackTabShift",
                 "recInputGainDb",
                 "recLatencyCompensation",
+                "recLatencyTrimMs",
                 "recMetronome",
                 "reccount",
                 "recentKbdSizeCells",
+                "recordPluginsInUse",
                 "sampleMemoryLimit",
                 "screenOrientation",
                 "showHardwareMeters",

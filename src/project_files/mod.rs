@@ -24,8 +24,10 @@
 //! The Save dialog's other formats (ZIP, MIDI, the audio renders) and `Quick Render` are [`export`]'s.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use eframe::egui::{Context, Key, KeyboardShortcut, Modifiers};
 
@@ -50,12 +52,22 @@ pub use presets::{
 #[cfg(target_arch = "wasm32")]
 mod web;
 #[cfg(target_arch = "wasm32")]
-pub(crate) use web::download;
+pub(crate) use web::{
+    cloud_beats, cloud_drop_plugin, cloud_has_beats, cloud_keep_plugin, cloud_lift, download,
+};
+/// The ready-made beats are the web page's, which the Mac app opens in its window (`app/cloud/pane.rs`).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn cloud_has_beats() -> bool {
+    cfg!(target_os = "macos")
+}
+#[cfg(not(any(target_arch = "wasm32", target_os = "macos")))]
+pub(crate) fn cloud_beats(_state: &str, _samples: &[(String, Vec<u8>)]) {}
 mod soundfonts;
 mod themes;
 pub use soundfonts::{SF2_EXT, SFZ_EXT, SOUNDFONT_EXTS, SOUNDFONTS_FOLDER};
 pub(crate) use soundfonts::{in_library, in_user_folder, is_sfz, is_soundfont};
 mod samples;
+pub(crate) use samples::CAPTURED;
 pub use samples::{RECORDINGS_FOLDER, SAMPLE_EXTS, SAMPLES_FOLDER};
 pub(crate) mod content;
 #[cfg(not(target_arch = "wasm32"))]
@@ -71,7 +83,11 @@ mod verify;
 pub use picks::{DWP_EXT, SPECTRA_EXT, WAVESHAPES_FOLDER, fits, is_audio, load_pick, read_spectra};
 pub(crate) mod fst;
 pub use fst::{FST_EXT, FstImport, import_fst};
+mod copies;
+pub(crate) use copies::{Swap, is_preset as is_knob_path};
+mod cloud_missing;
 mod flp;
+pub(crate) use flp::load_sample;
 pub use flp::{LOCATE, LOCATE_TAG};
 mod archive;
 pub mod export;
@@ -208,6 +224,8 @@ impl Pick {
                 "mp3",
                 "ogg",
                 "m4a",
+                "aif",
+                "aiff",
                 SF2_EXT,
                 SFZ_EXT,
                 PRESET_EXT,
@@ -220,7 +238,9 @@ impl Pick {
             Pick::Sample => &SAMPLE_EXTS,
             Pick::Midi => FileKind::Midi.extensions(),
             Pick::Theme => &["json"],
-            Pick::Program => &["wav", "flac", "mp3", "ogg", "m4a", DWP_EXT, SFZ_EXT],
+            Pick::Program => &[
+                "wav", "flac", "mp3", "ogg", "m4a", "aif", "aiff", DWP_EXT, SFZ_EXT,
+            ],
         }
     }
 }
@@ -308,6 +328,12 @@ pub enum FileEvent {
     Folder(Vec<(String, String)>),
     /// A folder import's copy ([`FileProvider::copy`]) ended: `None` once every file is in, else why it stopped.
     Copied(Option<String>),
+    /// The web's cloud library lists its sounds: each one's path below the samples folder's [`CLOUD_FOLDER`]. The
+    /// pickers list them, and one's bytes come once it is asked for ([`FileProvider::fetch`]).
+    Library(Vec<String>),
+    /// A sound of the cloud library that was asked for, by the path [`FileEvent::Library`] gave it: its bytes, or why
+    /// it did not come.
+    Fetched(String, Result<Vec<u8>, String>),
 }
 
 /// Where project files come from and go to. Requests may finish later (the web reads files asynchronously, and the
@@ -342,6 +368,9 @@ pub trait FileProvider {
     /// `Import folder`: asks for a folder and finishes with [`FileEvent::Folder`]. A provider without folders does
     /// nothing.
     fn open_folder(&mut self) {}
+    /// Asks for the bytes of a sound [`FileEvent::Library`] listed: finishes with [`FileEvent::Fetched`]. A provider
+    /// without a cloud library does nothing.
+    fn fetch(&mut self, _path: String) {}
     /// Copies a folder import's files, each from where [`FileEvent::Folder`] said to the user file it becomes, off the
     /// UI thread, and finishes with [`FileEvent::Copied`].
     fn copy(&mut self, _files: Vec<(String, PathBuf)>) {}
@@ -376,7 +405,7 @@ pub struct ProjectFiles {
     /// The Save dialog to open, with the file name it proposes, until [`Self::take_overlay`] hands it over.
     dialog: Option<String>,
     /// A message to show, until [`Self::take_overlay`] hands it over.
-    message: Option<Vec<String>>,
+    pub(crate) message: Option<Vec<String>>,
     /// A project saved by a newer version, waiting for `Yes` / `Cancel` in the [`NEWER_TAG`] message.
     pending: Option<(PathBuf, Vec<u8>)>,
     /// What replaces the song once the [`DISCARD_TAG`] message is answered `Discard changes` or `Save`.
@@ -384,6 +413,12 @@ pub struct ProjectFiles {
     /// The song-changed flag: set by [`Self::song_changed`],
     /// cleared by [`Self::saved`].
     changed: bool,
+    /// Which cloud song this one is, for the recent state to keep (`app/cloud.rs`): its details, or empty for one the
+    /// cloud does not have yet.
+    pub(crate) cloud_song: Option<String>,
+    /// A save was asked for of a [`Self::cloud_song`], which the cloud takes.
+    #[cfg(desktop)]
+    pub(crate) cloud_save: bool,
     /// What replaces the song once the unsaved-changes question's `Save` is written.
     after_save: Option<Replace>,
     /// The folder open in the SONGS tab (`None`: its root). The app keeps it current.
@@ -416,6 +451,24 @@ pub struct ProjectFiles {
     /// The user files kept this session where `copies` (the web): the presets saved, at their paths below the user
     /// folder (the empty path), what [`Self::user_files`] lists there and the preset pickers' file actions change.
     user_copies: MemoryLibrary,
+    /// The cloud library's sounds not here yet, whose copy in `user_copies` is empty: whether each is on its way.
+    remote: BTreeMap<PathBuf, bool>,
+    /// The effect a card's `Imitar autotune` asks the app to fit our Autotune to: its channel's id and its instance id.
+    pub(crate) imitate: Option<(i32, i32)>,
+    /// What a mapped plugin's card asked of its presets: its channel's id, its instance id and what.
+    pub(crate) preset_asked: Option<(i32, i32, crate::ui::rack::PresetAsk)>,
+    /// A mapped plugin's preset the dialog named: its channel's id, the module and the name.
+    pub(crate) mapped_named: Option<(i32, crate::song::ModuleInstance, String)>,
+    /// `Mapear perillas` was asked for on this channel's module (ids).
+    pub(crate) map_knobs: Option<(i32, i32)>,
+    /// The recorded instrument the cloud library's page opened the editor to play ([`CLOUD_USE`]).
+    use_plugin: Option<PathBuf>,
+    /// The recorded instruments the cloud library lists, by the plugin each was recorded from ([`CLOUD_SOURCE`]).
+    recorded: Vec<copies::Recorded>,
+    /// The cloud Plugins' presets and their names in the plugin lists, by where each is kept.
+    presets: std::collections::HashMap<PathBuf, String>,
+    /// The channels of the last FLP opened that play a stand-in for a plugin ([`Self::take_copy`]).
+    wanted: Vec<copies::Wanted>,
     /// The export waiting for the [`OVERWRITE_TAG`] question.
     export_asked: Option<export::Asked>,
     /// The export that went ahead, until [`Self::take_export`] hands it over.
@@ -467,6 +520,14 @@ pub struct ProjectFiles {
     recent_due: Option<f64>,
     /// The samples the last FLP open could not find, for `Locate samples…`.
     missing: Vec<flp::Missing>,
+    /// The account's sounds, on the desktop ([`cloud_missing`]).
+    cloud_list: Vec<String>,
+    /// The [`Self::library_changes`] the missing samples were last looked for at.
+    sought: u64,
+    /// How many of them came from the cloud since the last flash of it.
+    from_cloud: usize,
+    /// The window of the missing samples is asked for.
+    pub(crate) lost_open: bool,
     /// The FLP summary with `Locate samples…` waits for its answer ([`LOCATE_TAG`]).
     locate_asked: bool,
     /// The render (its file, or its stems' folder) whose message waits for `Open My Tracks` / `OK`
@@ -523,6 +584,10 @@ impl Default for ProjectFiles {
     }
 }
 
+/// A song's file plus the sound files it plays, keyed by name, ready for the cloud.
+#[cfg(desktop)]
+pub(crate) type CloudSnapshot = (Vec<u8>, std::collections::BTreeMap<String, Vec<u8>>);
+
 impl ProjectFiles {
     /// With `provider`, and an in-memory library that keeps a copy of every song opened or saved (as on the web).
     pub fn with_provider(provider: Box<dyn FileProvider>) -> Self {
@@ -541,6 +606,9 @@ impl ProjectFiles {
             pending: None,
             discarding: None,
             changed: false,
+            cloud_song: None,
+            #[cfg(desktop)]
+            cloud_save: false,
             after_save: None,
             songs_folder: None,
             restore_demos: false,
@@ -550,11 +618,20 @@ impl ProjectFiles {
             user: Some(PathBuf::new()),
             preset: None,
             preset_dialog: None,
+            imitate: None,
+            preset_asked: None,
+            mapped_named: None,
+            map_knobs: None,
             overwrite: None,
             preset_saving: None,
             preset_card: None,
             preset_named: false,
             user_copies: MemoryLibrary::default(),
+            remote: BTreeMap::new(),
+            use_plugin: None,
+            recorded: Vec::new(),
+            presets: Default::default(),
+            wanted: Vec::new(),
             export_asked: None,
             exported: None,
             export_saving: None,
@@ -581,6 +658,10 @@ impl ProjectFiles {
             recent_touched: false,
             recent_due: None,
             missing: Vec::new(),
+            cloud_list: Vec::new(),
+            sought: u64::MAX,
+            from_cloud: 0,
+            lost_open: false,
             locate_asked: false,
             rendered: None,
             open_tracks: None,
@@ -685,7 +766,9 @@ impl ProjectFiles {
             };
             let mut head = RECENT_HEAD.to_vec();
             head.push(if self.changed { b'1' } else { b'0' });
-            if let Some(file) = &self.path {
+            if let Some(song) = &self.cloud_song {
+                head.extend(format!("{CLOUD_SONG}{song}").as_bytes());
+            } else if let Some(file) = &self.path {
                 head.extend(file.to_string_lossy().as_bytes());
             }
             head.push(0);
@@ -706,8 +789,236 @@ impl ProjectFiles {
                 }
             }));
         }
+        // The web keeps no recent state; under the cloud library's page, the cloud takes the song's unsaved changes.
         #[cfg(target_arch = "wasm32")]
-        let _ = song;
+        if self.changed && web::cloud_autosaves() {
+            self.cloud_sounds(&song);
+            match (self.codec.write)(&song) {
+                Ok(bytes) => {
+                    let name = self.path.as_deref().and_then(Path::file_name);
+                    web::cloud_autosave(name.map(|n| n.to_string_lossy()).as_deref(), &bytes);
+                }
+                Err(err) => web_sys::console::error_1(&format!("autosave: {err}").into()),
+            }
+        }
+    }
+
+    /// Hands the cloud the user files `song` plays ([`web::cloud_sounds`]): every path, and the bytes of those not
+    /// sent before in this session.
+    #[cfg(target_arch = "wasm32")]
+    fn cloud_sounds(&self, song: &Song) {
+        let (files, _) = self.user_files_of(&mut song.clone());
+        web::cloud_sounds(files);
+    }
+
+    /// Where the cloud library's sounds are listed: the samples folder's [`CLOUD_FOLDER`].
+    fn cloud_dir(&self) -> Option<PathBuf> {
+        Some(self.user.as_ref()?.join(SAMPLES_FOLDER).join(CLOUD_FOLDER))
+    }
+
+    /// The cloud library's sounds ([`FileEvent::Library`]): listed in [`Self::cloud_dir`], empty until each is asked
+    /// for ([`Self::fetch`]), as a big kit is more than a phone's tab can hold.
+    fn cloud_library(&mut self, files: Vec<String>) {
+        for path in files {
+            if let Some(path) = path.strip_prefix(CLOUD_USE) {
+                self.use_plugin = self.cloud_target(path);
+                continue;
+            }
+            if let Some((source, main)) = (path.strip_prefix(CLOUD_SOURCE))
+                .and_then(|rest| rest.split_at_checked(rest.find('\u{1}')?))
+            {
+                // A preset is listed among the plugins once its bytes come ([`Self::cloud_fetched`]); a copy now.
+                // Either may take a stand-in's place ([`Self::take_copy`]).
+                if let Some(target) = self.cloud_target(main) {
+                    let name = cloud_title(source, main);
+                    if is_preset(main) {
+                        self.presets.insert(target.clone(), name);
+                    } else {
+                        let kind = crate::plugins::cloud::Kind::Copy(target.clone());
+                        crate::plugins::cloud::register(main, &name, true, kind);
+                    }
+                    let source = source.to_owned();
+                    self.recorded.push(copies::Recorded {
+                        source,
+                        path: target,
+                    });
+                }
+                continue;
+            }
+            let Some(target) = self.cloud_target(&path) else {
+                continue;
+            };
+            if self.user_file_exists(&target) {
+                continue;
+            }
+            match self.write_user_file(&target, Vec::new()) {
+                Ok(()) => {
+                    self.remote.insert(target.clone(), false);
+                    // A preset is a few hundred bytes, and its picker reads it at once.
+                    if is_preset(&path) {
+                        self.fetch(&target);
+                    }
+                }
+                Err(err) => eprintln!("{}: {err}", target.display()),
+            }
+        }
+        self.library_changes += 1;
+    }
+
+    /// Where the cloud library's file `path` is listed: a recorded instrument's ([`CLOUD_PLUGINS`]) in the folder the
+    /// Mac keeps its own in, any other in [`Self::cloud_dir`]. `None` for a path that would leave it.
+    fn cloud_target(&self, path: &str) -> Option<PathBuf> {
+        let (dir, path) = match path.strip_prefix(CLOUD_PLUGINS) {
+            Some(path) if is_preset(path) => (self.captured_presets()?, path),
+            Some(path) => (self.soundfonts_dir()?.join(CAPTURED), path),
+            None => (self.cloud_dir()?, path),
+        };
+        Self::stays_inside(Path::new(path)).then(|| dir.join(path))
+    }
+
+    /// Where the presets fitted to a plugin are kept ([`honeydew_audio::autotune_fit`]): among our Autotune's.
+    pub(crate) fn captured_presets(&self) -> Option<PathBuf> {
+        let dir = self.presets_dir(honeydew_audio::autotune::AUTOTUNE)?;
+        Some(dir.join(CAPTURED))
+    }
+
+    /// Lists the mapped plugins' presets this computer keeps, which the cloud library may not have.
+    pub(crate) fn list_mapped(&self) {
+        #[cfg(desktop)]
+        for path in (self.captured_presets().iter()).flat_map(|dir| files_below(dir)) {
+            let (Some(cloud), Ok(bytes)) = (self.cloud_path(&path), std::fs::read(&path)) else {
+                continue;
+            };
+            let Ok(module) = crate::flm::read_preset(&bytes, None) else {
+                continue;
+            };
+            use crate::plugins::maps;
+            if maps::has(&module) || maps::shares(&module) {
+                let instrument = module.type_id == crate::song::plugin::PLUGIN_INSTRUMENT;
+                let kind = crate::plugins::cloud::Kind::Preset(Arc::new(module));
+                crate::plugins::cloud::register(&cloud, "", instrument, kind);
+            }
+        }
+    }
+
+    /// Lets go of the mapped plugin's preset the cloud library lists at `path`.
+    pub(crate) fn drop_mapped(&mut self, path: &str) {
+        let Some(target) = self.cloud_target(path) else {
+            return;
+        };
+        self.remote.remove(&target);
+        self.presets.remove(&target);
+        self.recorded.retain(|r| r.path != target);
+        #[cfg(desktop)]
+        if let Err(err) = std::fs::remove_file(&target) {
+            eprintln!("{}: {err}", target.display());
+        }
+        self.library_changes += 1;
+    }
+
+    /// The path [`Self::cloud_target`] put at `target`.
+    fn cloud_path(&self, target: &Path) -> Option<String> {
+        let plugins = self.soundfonts_dir()?.join(CAPTURED);
+        let presets = self.captured_presets()?;
+        let captured = (target.strip_prefix(plugins)).or_else(|_| target.strip_prefix(presets));
+        let (prefix, relative) = match captured {
+            Ok(relative) => (CLOUD_PLUGINS, relative),
+            Err(_) => ("", target.strip_prefix(self.cloud_dir()?).ok()?),
+        };
+        let parts: Vec<_> = relative.iter().map(|p| p.to_string_lossy()).collect();
+        Some(format!("{prefix}{}", parts.join("/")))
+    }
+
+    /// The files still in the cloud library that the one at `path` needs to play: itself, and all an instrument's (an
+    /// SFZ's samples, which the cloud lists in a folder with it).
+    fn remote_of(&self, path: &Path) -> Vec<PathBuf> {
+        let plugins = self.soundfonts_dir().map(|dir| dir.join(CAPTURED));
+        let whole = |dir: &&Path| {
+            is_sfz(path)
+                && plugins
+                    .as_ref()
+                    .is_some_and(|p| dir.starts_with(p) && *dir != p)
+        };
+        match path.parent().filter(whole) {
+            Some(dir) => (self.remote.keys())
+                .filter(|p| p.starts_with(dir))
+                .cloned()
+                .collect(),
+            None => (self.remote.get_key_value(path).into_iter())
+                .map(|(p, _)| p.clone())
+                .collect(),
+        }
+    }
+
+    /// Asks the cloud library for the sound at `path` ([`Self::remote_of`]) if it is not here yet; returns whether it
+    /// is still to come.
+    pub fn fetch(&mut self, path: &Path) -> bool {
+        let needed = self.remote_of(path);
+        for path in &needed {
+            let asked = self.remote.insert(path.clone(), true);
+            if asked != Some(true)
+                && let Some(path) = self.cloud_path(path)
+            {
+                self.provider.fetch(path);
+            }
+        }
+        !needed.is_empty()
+    }
+
+    /// Whether the sound at `path` is only listed: its bytes are still in the cloud library.
+    pub fn is_remote(&self, path: &Path) -> bool {
+        !self.remote_of(path).is_empty()
+    }
+
+    /// Whether the sound at `path` was asked for ([`Self::fetch`]) and is still on its way.
+    pub fn fetching(&self, path: &Path) -> bool {
+        (self.remote_of(path).iter()).any(|p| self.remote.get(p) == Some(&true))
+    }
+
+    /// The recorded instrument to open the editor with, once all of it is here: given once.
+    pub(crate) fn take_use_plugin(&mut self) -> Option<PathBuf> {
+        let path = self.use_plugin.clone()?;
+        if self.fetch(&path) {
+            return None;
+        }
+        self.use_plugin.take()
+    }
+
+    /// A sound [`Self::fetch`] asked for came, or did not: then it can be asked for again.
+    fn cloud_fetched(&mut self, path: &str, bytes: Result<Vec<u8>, String>) {
+        let Some(target) = self.cloud_target(path) else {
+            return;
+        };
+        let Some(asked) = self.remote.get_mut(&target) else {
+            return;
+        };
+        *asked = false;
+        let preset = self.presets.get(&target).cloned();
+        let kept = bytes.and_then(|bytes| {
+            if let Some(name) = preset
+                && let Ok(mut module) = crate::flm::read_preset(&bytes, None)
+            {
+                // Its card says which preset it is.
+                if let Some(folder) = path.rsplit('/').nth(1) {
+                    module.file.preset_name = folder.to_owned();
+                }
+                let instrument = crate::params::module_spec(module.type_id)
+                    .is_some_and(|s| s.role == crate::params::Role::Instrument);
+                let kind = crate::plugins::cloud::Kind::Preset(Arc::new(module));
+                crate::plugins::cloud::register(path, &name, instrument, kind);
+            }
+            self.write_user_file(&target, bytes)
+                .map_err(|err| err.to_string())
+        });
+        match kept {
+            Ok(()) => drop(self.remote.remove(&target)),
+            Err(err) => {
+                // Not asked for again each frame.
+                self.use_plugin = None;
+                self.wanted.clear();
+                self.fail(READ_FAILED, format!("{path}: {err}"));
+            }
+        }
     }
 
     /// Where the recent state goes: [`RECENT_STATE`] in the user root, on disk only. Tests write into temp folders
@@ -725,7 +1036,9 @@ impl ProjectFiles {
     /// a focus loss, a close, Android's `onPause`, iOS's resign-active). Nothing is written while nothing changed.
     /// Returns how long until it is due, for a repaint then.
     pub fn keep_recent(&mut self, song: &Song, now: f64, leaving: bool) -> Option<f64> {
-        if std::mem::take(&mut self.recent_touched) && self.recent_path().is_some() {
+        if std::mem::take(&mut self.recent_touched)
+            && (self.recent_path().is_some() || cloud_autosaves())
+        {
             self.recent_due = Some(now + AUTOSAVE_SECS);
         }
         let due = self.recent_due?;
@@ -759,7 +1072,11 @@ impl ProjectFiles {
             return None;
         }
         crate::panels::cstm::load_dw_programs(&mut song, &crate::sample_cache::reader(self));
-        match path {
+        let cloud = path
+            .as_ref()
+            .and_then(|p| p.to_str()?.strip_prefix(CLOUD_SONG));
+        self.cloud_song = cloud.map(str::to_owned);
+        match path.filter(|_| self.cloud_song.is_none()) {
             Some(path) => {
                 song.title = stem(&path);
                 self.set_path(path);
@@ -768,6 +1085,12 @@ impl ProjectFiles {
         }
         (self.changed, self.recent_touched) = (true, false);
         Some(song)
+    }
+
+    /// Which cloud song this one is changed, or its save reached the cloud: the recent state takes it.
+    #[cfg(desktop)]
+    pub(crate) fn set_cloud_song(&mut self, song: Option<String>) {
+        (self.cloud_song, self.recent_touched) = (song, true);
     }
 
     /// Waits for the [`RECENT_STATE`] write under way (at exit, before the process ends).
@@ -901,6 +1224,11 @@ impl ProjectFiles {
     /// Quick save (`Ctrl+S`, PROJECT `Save`, a swipe on SONGS `Save`): [`Self::quick_save`], or the Save dialog when
     /// the song is untitled.
     pub fn save(&mut self, song: &Song) {
+        #[cfg(desktop)]
+        if self.cloud_song.is_some() {
+            self.cloud_save = true;
+            return;
+        }
         match self.path {
             Some(_) => self.quick_save(song),
             None => self.save_as(song),
@@ -952,7 +1280,7 @@ impl ProjectFiles {
 
     /// A file is at `file`: on disk, or (on the web) a song or preset this session keeps there. The web's provider
     /// cannot tell: the downloads folder cannot be listed.
-    fn taken(&self, file: &Path) -> bool {
+    pub(crate) fn taken(&self, file: &Path) -> bool {
         self.provider.exists(file)
             || self.copies && (self.library.exists(file) || self.user_copies.exists(file))
             || self.folder.as_ref().is_some_and(|f| f.takes(file))
@@ -966,6 +1294,10 @@ impl ProjectFiles {
             Ok(bytes) if bytes.len() as u64 > MAX_FILE_BYTES => self.save_failed(too_large()),
             Ok(bytes) => {
                 let copy = self.copies.then(|| bytes.clone());
+                #[cfg(target_arch = "wasm32")]
+                if web::cloud_autosaves() {
+                    self.cloud_sounds(&stamped);
+                }
                 self.saving = Some((path.to_owned(), copy, stamped, send));
                 self.provider.save(path, ask, bytes);
             }
@@ -1154,6 +1486,8 @@ impl ProjectFiles {
                 }
                 FileEvent::Failed(title, err) => self.fail(title, err),
                 FileEvent::Located(files) => self.located(song, files),
+                FileEvent::Library(files) => self.cloud_library(files),
+                FileEvent::Fetched(path, bytes) => self.cloud_fetched(&path, bytes),
                 FileEvent::Folder(files) => self.folder_picked(files),
                 FileEvent::Copied(error) => self.folder_copied(error),
                 // Issue #128: an archive too large to read whole opens streamed from disk.
@@ -1166,6 +1500,28 @@ impl ProjectFiles {
             }
         }
         opened
+    }
+
+    /// A sound from the cloud library, into the user folder that takes its kind, as a dropped file goes.
+    #[cfg(desktop)]
+    pub(crate) fn import_cloud_sound(&mut self, name: String, data: Vec<u8>) {
+        self.import_files(vec![Entry { path: name, data }]);
+    }
+
+    #[cfg(desktop)]
+    pub(crate) fn open_cloud(&mut self, name: String, bytes: Vec<u8>) -> Option<(Song, bool)> {
+        let song = self.opened(name.into(), bytes)?;
+        // A native Save must choose a local destination. Only a clean parse may bind cloud writes.
+        self.path = None;
+        Some((song, self.message.is_none()))
+    }
+
+    #[cfg(desktop)]
+    pub(crate) fn cloud_snapshot(&self, song: &Song) -> Result<CloudSnapshot, String> {
+        let mut stamped = stamped(song, song.title.clone());
+        let (sounds, _) = self.user_files_of(&mut stamped);
+        let bytes = (self.codec.write)(&stamped)?;
+        Ok((bytes, sounds))
     }
 
     /// Checks the file type and version, then loads it; a newer version asks first. `.mid` opens as a new song
@@ -1615,6 +1971,57 @@ pub(crate) fn read_limited(reader: impl Read, max: u64) -> Result<Vec<u8>, Strin
 /// The file in the user root the recent state goes to ([`ProjectFiles::autosave`]).
 pub(crate) const RECENT_STATE: &str = "recent.state";
 
+/// The host page's cloud keeps the song as edits settle ([`ProjectFiles::keep_recent`]); only on the web.
+#[cfg(target_arch = "wasm32")]
+fn cloud_autosaves() -> bool {
+    web::cloud_autosaves()
+}
+#[cfg(not(target_arch = "wasm32"))]
+fn cloud_autosaves() -> bool {
+    false
+}
+
+/// The folder in the samples folder that holds the web's cloud library ([`FileEvent::Library`]).
+pub const CLOUD_FOLDER: &str = "Mis sonidos";
+
+/// Whether the cloud library's file `path` is a module preset.
+/// A cloud plugin's name in the plugin lists, from its source and its main file's listed path
+/// (`…/<source>/<folder>/<file>`).
+fn cloud_title(source: &str, main: &str) -> String {
+    let folder = main.rsplit('/').nth(1).unwrap_or(main);
+    crate::plugins::cloud::title(source, folder)
+}
+
+/// The presets in `dir`'s folders, `<plugin>/<preset>/<file>`.
+#[cfg(desktop)]
+fn files_below(dir: &Path) -> Vec<PathBuf> {
+    let read = |dir: &Path| {
+        (std::fs::read_dir(dir).into_iter().flatten().flatten())
+            .map(|e| e.path())
+            .collect::<Vec<_>>()
+    };
+    (read(dir).iter())
+        .flat_map(|plugin| read(plugin))
+        .flat_map(|preset| read(&preset))
+        .filter(|f| f.to_str().is_some_and(is_preset))
+        .collect()
+}
+
+fn is_preset(path: &str) -> bool {
+    path.ends_with(&format!(".{PRESET_EXT}"))
+}
+
+/// Starts the path of a recorded instrument's file in the cloud library's list ([`FileEvent::Library`]): each instrument
+/// is a folder with its SFZ and samples. No sound's path has a control character.
+pub(crate) const CLOUD_PLUGINS: &str = "\u{1}plugins/";
+/// Starts an entry of that list that is no file: the instrument (its SFZ's path) the editor was opened to play.
+const CLOUD_USE: &str = "\u{1}use/";
+/// Starts another: the plugin an instrument was recorded from, then its SFZ's path ([`CLOUD_PLUGINS`]).
+const CLOUD_SOURCE: &str = "\u{1}source/";
+
+/// Why a sound of the cloud library does not read before it came ([`ProjectFiles::fetch`]).
+pub const NOT_HERE: &str = "Se está bajando. Tócalo otra vez en un momento.";
+
 /// How long after the last edit the recent state is written ([`ProjectFiles::keep_recent`]).
 pub const AUTOSAVE_SECS: f64 = 1.0;
 
@@ -1632,6 +2039,9 @@ pub(crate) fn recent_parts(state: &[u8]) -> Option<(bool, Option<PathBuf>, &[u8]
         .filter(|p| !p.is_empty());
     Some((unsaved == b'1', path.map(PathBuf::from), &rest[end + 1..]))
 }
+
+/// Before a [`ProjectFiles::cloud_song`], in the place of a [`RECENT_STATE`] file's path.
+const CLOUD_SONG: &str = "\u{1}cloud/";
 
 /// The app leaves the screen: Android's `onPause` and iOS's resign-active set it from their own threads ([`leave`]),
 /// and the next frame takes it ([`take_leaving`]) and writes the recent state at once.

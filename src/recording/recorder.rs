@@ -296,8 +296,9 @@ impl Recorder {
     fn end_takes(&mut self) -> io::Result<()> {
         let mut closed = Ok(());
         for take in self.running.iter_mut().filter_map(Option::take) {
-            if let Some(writer) = self.takes[take].writer.take() {
-                closed = closed.and(writer.finish().map(drop));
+            let take = &mut self.takes[take];
+            if let Some(writer) = take.writer.take() {
+                closed = closed.and(super::files::finish_take(&take.path, writer));
             }
         }
         closed

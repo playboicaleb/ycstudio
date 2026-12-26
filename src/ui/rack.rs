@@ -173,6 +173,8 @@ pub fn ui_height(type_id: u16) -> Option<f32> {
         honeydew_audio::modulator::MODULATOR => 8.5,
         honeydew_audio::de_esser::DE_ESSER | honeydew_audio::denoise::DENOISE => 7.5,
         honeydew_audio::half_time::HALF_TIME => 6.0,
+        honeydew_audio::autotune::AUTOTUNE => 12.0,
+        honeydew_audio::mapped::MAPPED => 13.0,
         _ => return None,
     })
 }
@@ -193,7 +195,7 @@ pub(crate) fn instrument(type_id: u16) -> Option<SynthKind> {
 /// The keys instrument module `module` plays, `None` for an effect. A plugin instrument plays every key.
 pub(crate) fn key_range(module: &ModuleInstance) -> Option<(i8, i8)> {
     match module.type_id {
-        crate::song::plugin::PLUGIN_INSTRUMENT => Some((0, 127)),
+        crate::song::plugin::PLUGIN_INSTRUMENT | honeydew_audio::mapped::MAPPED => Some((0, 127)),
         t => instrument(t).map(|_| (module.file.key_low, module.file.key_high)),
     }
 }
@@ -220,6 +222,7 @@ pub(crate) fn lemon_plugin(
 /// A card's height in U: its UI height, or the header alone when it is minimized or its type is unknown.
 pub fn card_height(module: &ModuleInstance) -> f32 {
     match ui_height(module.type_id) {
+        Some(_) if !module.minimized && plugin_card::mapped(module) => plugin_card::MAPPED_H,
         Some(h) if !module.minimized => h,
         _ => CARD_HEADER,
     }
@@ -516,6 +519,19 @@ pub enum CardAction {
     ClearTarget,
     /// A DW Sampler's `New from samples…`: the instrument builder ([`builder_item`]).
     NewFromSamples,
+    /// `Imitar autotune`, on a third-party effect: our Autotune is fitted to it, for where it cannot run.
+    Imitate,
+    /// `Mapear perillas`, on a third-party plugin: every knob is learned by turning it ([`crate::plugins::mapping`]).
+    MapKnobs,
+}
+
+/// What a mapped plugin's card asks of one of its presets, by its uid ([`crate::plugins::cloud::of`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PresetAsk {
+    Load(&'static str),
+    /// Load it and play a key.
+    Hear(&'static str),
+    Delete(&'static str),
 }
 
 /// What a preset picker loads into.
@@ -589,7 +605,9 @@ pub fn apply(rack: &mut Rack, instance_id: i32, action: CardAction) -> Outcome {
         | CardAction::Sidechain
         | CardAction::Modulate
         | CardAction::ClearTarget
-        | CardAction::NewFromSamples => Outcome::Nothing,
+        | CardAction::NewFromSamples
+        | CardAction::Imitate
+        | CardAction::MapKnobs => Outcome::Nothing,
         // The engine reads the key range at build.
         CardAction::SetFullRange => {
             let file = &mut rack.modules[index].file;
@@ -1097,6 +1115,7 @@ enum RackItem {
     ClearRack,
     MinimizeAll,
     MaximizeAll,
+    AiPreset,
 }
 
 /// The rack ≡ menu, one column. `Load Drumset` is only there for a drums channel. `Save Rack preset` is disabled
@@ -1112,6 +1131,7 @@ fn rack_menu(drums: bool, empty: bool) -> Vec<PopupItem<RackItem>> {
         (ClearRack, "Clear Rack"),
         (MinimizeAll, "Minimize all"),
         (MaximizeAll, "Maximize all"),
+        (AiPreset, "Presets de voz"),
     ]
     .into_iter()
     .filter(|&(item, _)| drums || item != LoadDrumset)
@@ -1171,6 +1191,7 @@ impl SettingChange {
 /// pass's actions.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RackActions {
+    pub ai_preset: bool,
     /// Param edits of this pass, in order.
     pub params: Vec<ParamChange>,
     /// MIDI CC moves of this pass (channel params 7 + n, instance 0): a SoundFont Player's SFZ controls. The song keeps
@@ -1231,6 +1252,12 @@ pub struct RackActions {
     pub create_send: Option<usize>,
     /// A DW Sampler's `New from samples…`: open the instrument builder for the module with this instance id.
     pub builder: Option<i32>,
+    /// A third-party effect's `Imitar autotune`: fit our Autotune to the module with this instance id.
+    pub imitate: Option<i32>,
+    /// What a mapped plugin's card asks of its presets, by its instance id.
+    pub preset_ask: Option<(i32, PresetAsk)>,
+    /// `Mapear perillas` on the module with this instance id.
+    pub map_knobs: Option<i32>,
     /// Issue #68: a Lemon card's full screen button: show the editor of the module with this instance id full screen.
     pub lemon_full: Option<i32>,
     /// A Honeydew change (#183, #184): a tap on a send row's target name: make the channel with this id current, whose rack the
@@ -1275,6 +1302,10 @@ struct CardEdits {
     header: gesture::Press,
     /// A double tap on the module-name label.
     double_tap: bool,
+    /// What a mapped plugin's card asked of its presets.
+    ask: Option<PresetAsk>,
+    /// Its `+ Guardar preset` was clicked.
+    save: bool,
     /// Issue #68: a Lemon card's full screen button was clicked.
     full: bool,
 }
@@ -2212,11 +2243,29 @@ impl RackPanel {
                 key,
                 value,
             }));
-        if edits.presets {
+        // A mapped plugin's presets are on its card.
+        let presets = plugin_card::presets(module);
+        if edits.presets && presets.is_empty() {
             actions.picker = Some(PresetTarget::Module(id));
+        } else if edits.presets {
+            let card = self.plugin_cards.entry((index, id)).or_default();
+            card.list = !card.list;
         }
-        if edits.step != 0 {
+        if edits.step != 0 && presets.is_empty() {
             actions.step_preset = Some((id, edits.step));
+        } else if edits.step != 0 {
+            let name = &module.file.preset_name;
+            let at = presets.iter().position(|(_, n)| n == name);
+            let next = at.map_or(0, |i| {
+                (i as i32 + edits.step).rem_euclid(presets.len() as i32) as usize
+            });
+            actions.preset_ask = Some((id, PresetAsk::Load(presets[next].0)));
+        }
+        if let Some(ask) = edits.ask {
+            actions.preset_ask = Some((id, ask));
+        }
+        if edits.save {
+            actions.preset = Some(PresetSource::Module(module.clone()));
         }
         if edits.full {
             actions.lemon_full = Some(id);
@@ -2312,7 +2361,14 @@ impl RackPanel {
         // Issue #68: a Lemon card showing its editor has the full screen button in that cell.
         let full = lemon.is_some() && crate::plugins::lemon_open(self.channel_id, id).is_some();
         let has_popout = window.is_some() || full;
-        let preset = module.file.preset_name.clone();
+        let preset = if !plugin_card::presets(module).is_empty() {
+            match module.file.preset_name.trim() {
+                "" => "Presets ▾".to_owned(),
+                n => format!("{n} ▾"),
+            }
+        } else {
+            module.file.preset_name.clone()
+        };
         let preset_w = preset_width(text_width(ui, &preset, m.font_id(FontSize::Pt10)), m.u(1.0));
         let [
             toggle,
@@ -2375,12 +2431,16 @@ impl RackPanel {
             self.dialog = Some((id, icon.center()));
         }
         // Truncated, keeping 5 tail characters.
-        let label = if plugin {
-            module.title()
-        } else {
-            module_name(module.type_id)
+        let mapped = (module.type_id == honeydew_audio::mapped::MAPPED)
+            .then(|| crate::plugins::cloud::plugin_of(module))
+            .flatten();
+        let label = match mapped {
+            // The Knobs are the plugin they were mapped from.
+            Some(plugin) => plugin,
+            None if plugin => module.title().to_owned(),
+            None => module_name(module.type_id).to_owned(),
         };
-        let (label, font) = (label.to_owned(), m.font_id(FontSize::Pt12));
+        let (label, font) = (label, m.font_id(FontSize::Pt12));
         // A sidechain's source and a Modulator's target, by name: 10 pt in the channel colour, at the label cell's right
         // 0.5 U short of the preset button, in at most half the cell, or with a target what the title leaves of it.
         let source = (module.key_source())
@@ -2473,10 +2533,11 @@ impl RackPanel {
             if plugin {
                 let key = (self.channel, id);
                 let state = self.plugin_cards.entry(key).or_default();
-                let (moved, pressed) =
-                    plugin_card::show(ui, cx, content, self.channel_id, module, state, ink);
-                edits.changed.extend(moved);
-                if let Some(p) = pressed {
+                let done = plugin_card::show(ui, cx, content, self.channel_id, module, state, ink);
+                edits.changed.extend(done.moved);
+                edits.ask = done.ask;
+                edits.save |= done.save;
+                if let Some(p) = done.pressed {
                     edits.touch = Some(Touch {
                         target: AutomationTarget {
                             instance_id: id,
@@ -2486,7 +2547,14 @@ impl RackPanel {
                     });
                 }
             } else {
-                self.body(ui, cx, content, module, ink, channel_kind, &mut edits);
+                let state = self.plugin_cards.entry((self.channel, id)).or_default();
+                match plugin_card::over(ui, cx, content, self.channel_id, module, state, ink) {
+                    Some(done) => {
+                        edits.ask = done.ask;
+                        edits.save |= done.save;
+                    }
+                    None => self.body(ui, cx, content, module, ink, channel_kind, &mut edits),
+                }
             }
         }
         edits
@@ -2762,6 +2830,17 @@ impl RackPanel {
             if instrument(module.type_id) == Some(SynthKind::DwSampler) {
                 items.extend(builder_item(full_range(module)));
             }
+            if cfg!(plugin_host) && crate::song::freeze::third_party(module) {
+                items.push(PopupItem::new(
+                    CardAction::MapKnobs,
+                    1,
+                    5,
+                    "Mapear perillas",
+                ));
+                if !is_instrument(module.type_id) {
+                    items.push(PopupItem::new(CardAction::Imitate, 1, 5, "Imitar autotune"));
+                }
+            }
             let menu_id = ui.id().with(("rack card menu", id));
             let r = popup::show(ctx, menu_id, at, screen, &items, cx);
             if r.close {
@@ -2782,6 +2861,12 @@ impl RackPanel {
             }
             if selected == Some(CardAction::NewFromSamples) {
                 actions.builder = Some(id);
+            }
+            if selected == Some(CardAction::Imitate) {
+                actions.imitate = Some(id);
+            }
+            if selected == Some(CardAction::MapKnobs) {
+                actions.map_knobs = Some(id);
             }
             let to = match selected {
                 Some(CardAction::Modulate) => Some(self.recent),
@@ -2855,6 +2940,7 @@ impl RackPanel {
                     }
                     actions.minimized = true;
                 }
+                Some(RackItem::AiPreset) => actions.ai_preset = true,
                 Some(RackItem::ClearRack) => {
                     let before = channel.clone();
                     if clear(&mut channel.rack) == Outcome::ChainChanged {

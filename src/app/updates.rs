@@ -20,7 +20,8 @@ const SOUNDS_TAG: &str = "update_sounds";
 impl HoneydewApp {
     pub(super) fn updates_at_start(&mut self) {
         update::allow_mobile_data(self.settings.sounds_mobile_data);
-        if self.settings.check_updates {
+        // The Mac build updates itself from YC Studio's own release (`app/mac_update.rs`), never from upstream's.
+        if self.settings.check_updates && !cfg!(target_os = "macos") {
             update::check(true);
         }
         let bundle = self.files.factory.bundle.as_deref();

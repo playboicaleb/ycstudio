@@ -1,0 +1,571 @@
+// The API's sounds in a user's Google Drive, against an SQLite database and a stand-in for Google.
+// `node --test cloud/test.mjs` (Node 22.5 or later).
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { beforeEach, test } from "node:test";
+import { pathToFileURL } from "node:url";
+
+const here = new URL(".", import.meta.url).pathname;
+// The functions are .js modules for Pages; Node reads them so only under a package that says it.
+const dir = mkdtempSync(join(tmpdir(), "yc-api-"));
+mkdirSync(join(dir, "api"));
+writeFileSync(join(dir, "package.json"), '{"type":"module"}');
+copyFileSync(join(here, "functions/_google.js"), join(dir, "_google.js"));
+copyFileSync(join(here, "functions/api/[[path]].js"), join(dir, "api/path.js"));
+const { onRequest } = await import(pathToFileURL(join(dir, "api/path.js")));
+
+const sha = (b) => createHash("sha256").update(b).digest("hex");
+
+function d1() {
+  const db = new DatabaseSync(":memory:");
+  db.exec("PRAGMA foreign_keys = ON");
+  db.exec(readFileSync(join(here, "schema.sql"), "utf8"));
+  const statement = (sql, args = []) => {
+    const run = () => {
+      const s = db.prepare(sql);
+      const results = s.columns().length ? s.all(...args) : (s.run(...args), []);
+      return { results, meta: {} };
+    };
+    return { bind: (...a) => statement(sql, a), all: async () => run(), run: async () => run(), first: async () => run().results[0] ?? null, now: run };
+  };
+  return {
+    db,
+    prepare: statement,
+    batch: async (list) => {
+      db.exec("BEGIN");
+      try {
+        const out = list.map((s) => s.now());
+        db.exec("COMMIT");
+        return out;
+      } catch (err) {
+        db.exec("ROLLBACK");
+        throw err;
+      }
+    },
+  };
+}
+
+let env, google;
+beforeEach(() => {
+  env = { DB: d1(), GOOGLE_CLIENT_ID: "id", GOOGLE_CLIENT_SECRET: "secret" };
+  google = { files: new Map(), folders: 0, refresh: 0, down: false, revoked: false, corrupt: false };
+});
+
+globalThis.fetch = async (input, init = {}) => {
+  const url = new URL(input);
+  const answer = (body, status = 200) => new Response(JSON.stringify(body), { status });
+  if (url.host === "oauth2.googleapis.com") {
+    if (init.body.get("grant_type") === "refresh_token") {
+      google.refresh++;
+      if (google.revoked) return answer({ error: "invalid_grant" }, 400);
+    }
+    return answer({ access_token: "a", refresh_token: "r", expires_in: 3600, scope: google.scope ?? "https://www.googleapis.com/auth/drive.file" });
+  }
+  if (url.host === "drive.usercontent.google.com") {
+    const [from, to] = /(\d+)-(\d+)/.exec(init.headers.range).slice(1).map(Number);
+    const part = SHARED.subarray(from, to + 1);
+    return new Response(part, { status: 206, headers: { "content-disposition": "attachment", "content-range": `bytes ${from}-${from + part.length - 1}/${SHARED.length}` } });
+  }
+  assert.equal(url.host, "www.googleapis.com");
+  assert.equal(init.headers.authorization, "Bearer a");
+  if (google.down) return answer({ error: "down" }, 500);
+  if (url.pathname.startsWith("/upload/")) {
+    const raw = Buffer.from(await init.body.arrayBuffer());
+    const boundary = /boundary=(.*)/.exec(init.headers["content-type"])[1];
+    const start = raw.indexOf("\r\n\r\n", raw.indexOf("octet-stream\r\n\r\n", raw.indexOf(`--${boundary}`, 5))) + 4;
+    const bytes = raw.subarray(start, raw.lastIndexOf(`\r\n--${boundary}--`));
+    const id = `file${google.files.size}`;
+    google.files.set(id, bytes);
+    return answer({ id, sha256Checksum: google.corrupt ? "0" : sha(bytes) });
+  }
+  if (url.pathname.endsWith("/about")) return answer({ storageQuota: { usage: "5", limit: "15" } });
+  if (url.searchParams.get("alt") === "media") {
+    const bytes = google.files.get(url.pathname.split("/").pop());
+    return bytes ? new Response(bytes) : answer({}, 404);
+  }
+  if (init.method === "POST") return answer({ id: `folder${++google.folders}` });
+  return answer({ files: google.folders ? [{ id: "folder1" }] : [] });
+};
+
+function client() {
+  let cookie = "";
+  return async (method, path, body, headers = {}) => {
+    const raw = body instanceof Uint8Array;
+    const url = `https://yc.test/api/${path}`;
+    const request = new Request(url, { method, headers: { cookie, ...headers }, body: raw ? body : body && JSON.stringify(body) });
+    const res = await onRequest({ request, env, params: { path: new URL(url).pathname.split("/").slice(2) } });
+    if (res.headers.get("set-cookie")) cookie = res.headers.get("set-cookie").split(";")[0];
+    return res;
+  };
+}
+const ok = async (res) => {
+  assert.ok(res.status < 400, `${res.status} ${await res.clone().text()}`);
+  return res.json();
+};
+async function signUp(username) {
+  const call = client();
+  await ok(await call("POST", "signup", { username, password: "12345678" }));
+  return call;
+}
+async function connect(call) {
+  const to = new URL((await call("GET", "google/connect")).headers.get("location"));
+  const back = await call("GET", `google/callback?code=c&state=${to.searchParams.get("state")}`);
+  return new URL(back.headers.get("location")).search;
+}
+const noise = (n, seed) => Uint8Array.from({ length: n }, (_, i) => (i * 31 + seed + (i >> 8)) & 255);
+
+const SHARED = noise(1_200_000, 8); // what a shared Drive link holds
+
+async function upload(call, bytes, name = "kick.wav") {
+  const hash = sha(bytes);
+  if (bytes.length <= 1e6) await ok(await call("PUT", `blobs/${hash}`, bytes));
+  else {
+    const parts = Math.ceil(bytes.length / 1e6);
+    for (let i = 0; i < parts; i++) {
+      const part = bytes.subarray(i * 1e6, (i + 1) * 1e6);
+      await ok(await call("PUT", `blobs/${hash}/${i}`, part, { "x-part-sha256": sha(part) }));
+    }
+    await ok(await call("POST", `blobs/${hash}/done`, { size: bytes.length, parts }));
+  }
+  await ok(await call("POST", "sounds", { name, hash }));
+  return hash;
+}
+const count = (table) => env.DB.db.prepare(`SELECT count(*) n FROM ${table}`).get().n;
+const download = async (call, hash) => {
+  const res = await call("GET", `blobs/${hash}`);
+  return res.ok ? sha(new Uint8Array(await res.arrayBuffer())) : res.status;
+};
+
+test("new sounds go to the Drive and come back, for a friend too", async () => {
+  const call = await signUp("ana");
+  assert.equal(await connect(call), "?drive=ok");
+  const small = await upload(call, noise(1000, 1));
+  const big = await upload(call, noise(2_300_000, 2));
+  assert.deepEqual([count("blob_chunks"), count("drive_chunks"), google.files.size], [0, 4, 4]);
+  const friend = await signUp("beto");
+  assert.equal(await download(friend, small), small);
+  assert.equal(await download(friend, big), big);
+  const part = await friend("GET", `blobs/${big}/2`);
+  assert.equal((await part.arrayBuffer()).byteLength, 300_000);
+  const at = await ok(await call("GET", "google"));
+  assert.deepEqual([at.state, at.room], ["on", { used: 5, limit: 15 }]);
+});
+
+test("tokens are not in the database as they are, and an answer to another session is refused", async () => {
+  const call = await signUp("ana");
+  const other = await signUp("beto");
+  const to = new URL((await other("GET", "google/connect")).headers.get("location"));
+  const res = await call("GET", `google/callback?code=c&state=${to.searchParams.get("state")}`);
+  assert.match(res.headers.get("location"), /drive=no$/);
+  google.scope = "openid";
+  assert.equal(await connect(call), "?drive=scope");
+  assert.equal(count("google_accounts"), 0);
+  google.scope = undefined;
+  await connect(call);
+  const row = env.DB.db.prepare("SELECT * FROM google_accounts").get();
+  assert.ok(row.refresh_token.length > 20 && row.access_token.length > 20);
+});
+
+test("sounds move from the database, and only once Google holds them", async () => {
+  const call = await signUp("ana");
+  const big = await upload(call, noise(1_500_000, 3));
+  const other = await signUp("beto");
+  const theirs = await upload(other, noise(500, 9));
+  assert.equal((await call("POST", "google/move")).status, 409);
+  await connect(call);
+  const { import: job } = await ok(await call("POST", "google/move"));
+  assert.deepEqual([job.total, job.state], [2, "running"]);
+  assert.equal((await ok(await call("POST", "google/move"))).import.id, job.id, "one at a time");
+  // With the page closed the background Worker asks for the steps, by the job's token.
+  const { token } = env.DB.db.prepare("SELECT token FROM drive_imports").get();
+  const step = async () => {
+    const request = new Request(`https://yc.test/api/drive-imports/${job.id}/step`, { method: "POST", headers: { "x-import-token": token } });
+    return ok(await onRequest({ request, env, params: { path: ["drive-imports", job.id, "step"] } }));
+  };
+  google.corrupt = true;
+  assert.equal((await step()).wait, true);
+  assert.equal(count("blob_chunks"), 3);
+  google.corrupt = false;
+  env.DB.db.exec("UPDATE drive_import_items SET lease = 0");
+  await step();
+  assert.equal((await step()).import.state, "done");
+  assert.equal((await ok(await call("POST", "google/move"))).done, true);
+  assert.deepEqual([count("blob_chunks"), count("drive_chunks")], [1, 2], "another user's stay");
+  assert.equal(await download(call, big), big);
+  assert.equal(await download(call, theirs), theirs);
+});
+
+test("without Google a sound still saves; a lost connection says so and comes back", async () => {
+  const call = await signUp("ana");
+  await connect(call);
+  const kept = await upload(call, noise(100, 4));
+  google.down = true;
+  const fallback = await upload(call, noise(100, 5));
+  assert.equal(count("blob_chunks"), 1);
+  assert.equal(await download(call, fallback), fallback);
+  assert.equal(await download(call, kept), 503);
+  google.down = false;
+  env.DB.db.exec("UPDATE google_accounts SET expires = 0");
+  google.revoked = true;
+  assert.equal(await download(call, kept), 404);
+  assert.equal((await ok(await call("GET", "google"))).state, "lost");
+  google.revoked = false;
+  await connect(call);
+  assert.equal(await download(call, kept), kept);
+  assert.equal(google.folders, 1, "the same folder again");
+  await ok(await call("PATCH", "google", { on: false }));
+  await upload(call, noise(100, 6));
+  assert.equal(count("blob_chunks"), 2);
+});
+
+test("without the secrets nothing changes", async () => {
+  delete env.GOOGLE_CLIENT_SECRET;
+  const call = await signUp("ana");
+  assert.deepEqual(await ok(await call("GET", "google")), { available: false });
+  const hash = await upload(call, noise(100, 7));
+  assert.equal(await download(call, hash), hash);
+});
+
+test("a shared folder's sounds are copied into the user's Drive, past a full database", async () => {
+  const call = await signUp("ana");
+  await connect(call);
+  const { prepare } = env.DB;
+  env.DB.prepare = (sql) => {
+    const made = prepare(sql);
+    if (!sql.includes("SET lease = ?1")) return made;
+    return { bind: (...a) => ({ all: async () => ({ ...(await made.bind(...a).all()), meta: { size_after: 499_000_000 } }) }) };
+  };
+  const made = await ok(await call("POST", "drive-imports", { name: "Kit", files: [{ id: "abcdefghijkl", name: "loop.wav", dir: "" }] }));
+  for (let i = 0; i < 2; i++) await ok(await call("POST", `drive-imports/${made.import.id}/step`));
+  const { sounds } = await ok(await call("GET", "sounds/all"));
+  assert.deepEqual([count("blob_chunks"), count("drive_chunks"), count("sounds")], [0, 2, 1]);
+  assert.ok(sounds);
+  const { hash } = env.DB.db.prepare("SELECT hash FROM sounds").get();
+  assert.equal(await download(call, hash), sha(SHARED));
+});
+
+test("a recorded plugin is shared, listed for the editor, and answers a friend's request", async () => {
+  const ana = await signUp("ana");
+  const beto = await signUp("beto");
+  const make = async (more = {}) => {
+    const files = [];
+    for (const [path, bytes] of [["Pad.sfz", noise(50, 1)], ["Pad/C3 40.ogg", noise(80, 2)]]) {
+      await ok(await ana("PUT", `blobs/${sha(bytes)}`, bytes));
+      files.push({ path, hash: sha(bytes) });
+    }
+    return ok(await ana("POST", "plugins", { name: "Pad", source: "Serum", percent: 97, files, ...more }));
+  };
+  await make();
+  await make();
+  const font = noise(90, 3);
+  await ok(await ana("PUT", `blobs/${sha(font)}`, font));
+  const { plugin } = await ok(await ana("POST", "plugins", { name: "Keys", source: "Instalado", files: [{ path: "Keys.sf2", hash: sha(font) }] }));
+  assert.equal((await ok(await ana("GET", "sounds/all"))).plugins.find((p) => p.id === plugin.id).main, "Keys.sf2");
+  // One with that name in another plugin is not one of them.
+  const other = (await ok(await ana("POST", "plugins", { name: "Pad", source: "Hybrid", files: [{ path: "Pad.sf2", hash: sha(font) }] }))).plugin;
+  assert.equal((await ok(await ana("GET", "sounds/all"))).plugins.find((p) => p.id === other.id).folder, "Pad");
+  await ok(await ana("DELETE", `sound-folders/${other.id}`));
+  await ok(await ana("DELETE", `sound-folders/${plugin.id}`));
+  const library = await ok(await ana("GET", "plugins"));
+  assert.deepEqual(library.plugins.map((p) => [p.folder, p.source, p.percent]), [["Pad", "Serum", 97], ["Pad (2)", "Serum", 97]]);
+  const all = await ok(await ana("GET", "sounds/all"));
+  assert.deepEqual([all.sounds.length, all.plugins.length, all.plugins[0].main, all.plugins[0].source], [0, 2, "Pad.sfz", "Serum"]);
+  assert.deepEqual(all.plugins[0].files.map((f) => f.path).sort(), ["Pad.sfz", "Pad/C3 40.ogg"]);
+  assert.equal((await ok(await ana("GET", "sounds"))).folders.length, 0, "no kit");
+  assert.equal((await ok(await beto("GET", "plugins"))).plugins.length, 0, "private");
+
+  await ok(await ana("PUT", "plugins/pc", { plugins: [{ name: "Serum", vendor: "Xfer" }] }));
+  const { user } = await ok(await ana("GET", "me"));
+  assert.equal((await beto("GET", `plugins/pc/${user.id}`)).status, 404);
+  assert.equal((await beto("POST", "plugins/requests", { to: user.id, plugin: "Serum", note: "" })).status, 403);
+  await ok(await ana("POST", "plugins/viewers", { username: "beto" }));
+  const seen = await ok(await beto("GET", "plugins"));
+  assert.deepEqual(seen.pcs.map((p) => p.username), ["ana"]);
+  assert.equal((await ok(await beto("GET", `plugins/pc/${user.id}`))).plugins[0].name, "Serum");
+  await ok(await beto("POST", "plugins/requests", { to: user.id, plugin: "Serum", note: "un pad oscuro" }));
+  const [wish] = (await ok(await ana("GET", "plugins"))).requests;
+  assert.deepEqual([wish.received, wish.username, wish.note], [1, "beto", "un pad oscuro"]);
+  await make({ request: wish.id, name: "Pad oscuro" });
+  const got = await ok(await beto("GET", "plugins"));
+  assert.deepEqual([got.plugins.map((p) => p.folder), got.requests[0].state], [["Pad oscuro (@ana)"], "done"]);
+  assert.equal((await ok(await beto("GET", "sounds/all"))).plugins.length, 1);
+  assert.equal((await ok(await beto("GET", "sounds?folder=shared"))).folders.length, 0);
+});
+
+test("a preset saved again takes its own place, and is deleted by its name", async () => {
+  const ana = await signUp("ana");
+  const beto = await signUp("beto");
+  const save = async (name, bytes) => {
+    await ok(await ana("PUT", `blobs/${sha(bytes)}`, bytes));
+    return ok(await ana("POST", "plugins", { name, source: "Hybrid", percent: 80, files: [{ path: `${name}.flmpst`, hash: sha(bytes) }] }));
+  };
+  const { plugin } = await save("General", noise(50, 1));
+  await save("Whistle", noise(50, 2));
+  const again = await save("General", noise(50, 3));
+  assert.equal(again.plugin.id, plugin.id);
+  const names = async () => (await ok(await ana("GET", "sounds/all"))).plugins.map((p) => [p.folder, p.files.map((f) => f.hash)]).sort();
+  assert.deepEqual(await names(), [["General", [sha(noise(50, 3))]], ["Whistle", [sha(noise(50, 2))]]]);
+  await ok(await beto("DELETE", "plugins", { source: "Hybrid", name: "Whistle" }));
+  assert.equal((await names()).length, 2, "somebody else's stays");
+  await ok(await ana("DELETE", "plugins", { source: "Hybrid", name: "Whistle" }));
+  assert.deepEqual((await names()).map((n) => n[0]), ["General"]);
+});
+
+test("one plugin under two names stays one", async () => {
+  const ana = await signUp("ana");
+  const text = (s) => { const b = Buffer.alloc(2 + s.length); b.writeUInt16LE(s.length); b.write(s, 2); return b; };
+  const preset = (id, seed) => {
+    const chunk = Buffer.concat([text("VST3"), text(id), noise(20, seed)]);
+    const head = Buffer.alloc(8);
+    head.write("PLUG");
+    head.writeUInt32LE(chunk.length, 4);
+    return Buffer.concat([head, chunk]);
+  };
+  const save = async (source, name, bytes) => {
+    await ok(await ana("PUT", `blobs/${sha(bytes)}`, bytes));
+    return ok(await ana("POST", "plugins", { name, source, percent: 80, files: [{ path: "x.flmpst", hash: sha(bytes) }] }));
+  };
+  await save("Hybrid", "General", preset("abc", 1));
+  await save("Hybrid Test", "Whistle", preset("abc", 2));
+  await save("Hybrid Test", "General", preset("abc", 3));
+  await save("Twin", "General", preset("def", 4));
+  const { plugins } = await ok(await ana("GET", "plugins"));
+  assert.deepEqual(plugins.map((p) => [p.source, p.name]).sort(), [["Hybrid", "General"], ["Hybrid", "Whistle"], ["Twin", "General"]]);
+});
+
+test("a plugin's files stay inside its folder", async () => {
+  const ana = await signUp("ana");
+  const hash = await upload(ana, noise(10, 1));
+  for (const path of ["../x.sfz", "a/b/c.sfz", "x.wav", "/x.sfz", ".sfz", "a\\b.sfz"])
+    assert.equal((await ana("POST", "plugins", { name: "x", source: "x", files: [{ path, hash }] })).status, 400, path);
+});
+
+test("a note becomes an instrument in tune, looped when it holds", () => {
+  const lib = new Function(`${readFileSync(join(here, "site/yc-lib.js"), "utf8")}; return ycLib;`)();
+  const tone = (hz, seconds, level = () => 0.5) =>
+    Float32Array.from({ length: 44100 * seconds }, (_, i) => level(i / 44100) * (Math.sin((2 * Math.PI * hz * i) / 44100) + 0.4 * Math.sin((4 * Math.PI * hz * i) / 44100)));
+  for (const [hz, key, note] of [[55, 33, "La1"], [265, 60, "Do4"], [1046.5, 84, "Do6"]]) {
+    const { files, note: heard } = lib.noteInstrument("Pad", [tone(hz, 2)], 44100);
+    const sfz = new TextDecoder().decode(files[0].bytes);
+    assert.equal(heard, note);
+    const tune = Number(/tune=(-?\d+)/.exec(sfz)[1]);
+    const right = -1200 * Math.log2(hz / (440 * 2 ** ((key - 69) / 12)));
+    assert.ok(sfz.includes(`pitch_keycenter=${key} `) && Math.abs(tune - right) <= 3, `${hz}: ${sfz} ${right}`);
+    const [from, to] = [/loop_start=(\d+)/, /loop_end=(\d+)/].map((r) => Number(r.exec(sfz)[1]));
+    const pcm = new Int16Array(files[1].bytes.buffer, 44);
+    // The jump back is no bigger than the wave's own steps.
+    const steepest = Math.max(...pcm.subarray(from, from + 2000).map((x, i) => Math.abs(pcm[from + i + 1] - x)));
+    assert.ok(Math.abs(pcm[from] - pcm[to]) <= steepest * 1.6, `${hz}: click`);
+  }
+  const pluck = lib.noteInstrument("Bell", [tone(440, 2, (t) => Math.exp(-4 * t))], 44100);
+  assert.ok(!new TextDecoder().decode(pluck.files[0].bytes).includes("loop"));
+  let seed = 1;
+  const hiss = Float32Array.from({ length: 44100 }, () => ((seed = (seed * 16807) % 2147483647) / 2147483647) - 0.5);
+  assert.throws(() => lib.noteInstrument("x", [hiss], 44100), /nota clara/);
+  assert.throws(() => lib.noteInstrument("x", [new Float32Array(1000)], 44100), /silencio/);
+});
+
+test("a .zip with an SFZ installs: its includes read in, its samples in one folder", async () => {
+  const lib = new Function(`${readFileSync(new URL("./site/yc-lib.js", import.meta.url), "utf8")}; return ycLib;`)();
+  const text = new TextEncoder();
+  const zip = lib.writeZip([
+    { path: "Pack/Presets/Soft Keys.sfz", bytes: text.encode('#define $DIR ../Samples\n<control> default_path=$DIR/\n#include "map/keys.inc"\n<region> sample=*sine key=1') },
+    { path: "Pack/Presets/map/keys.inc", bytes: text.encode("// comment\r\n<region> sample=Soft C4.WAV key=60 <region> key=62 sample=soft c4.wav\r\n") },
+    { path: "Pack/Samples/Soft C4.wav", bytes: noise(40, 1) },
+    { path: "Pack/Samples/unused.wav", bytes: noise(40, 2) },
+  ]);
+  const [found, ...more] = await lib.instruments(new File([zip], "Pack.zip"));
+  assert.deepEqual([found.name, more.length], ["Soft Keys", 0]);
+  const files = await found.files("Teclas");
+  assert.deepEqual(files.map((f) => f.path), ["Teclas.sfz", "Teclas/1.wav"]);
+  const sfz = new TextDecoder().decode(files[0].bytes);
+  assert.match(sfz, /<region> sample=Teclas\/1\.wav key=60 <region> key=62 sample=Teclas\/1\.wav/);
+  assert.match(sfz, /sample=\*sine key=1/);
+  assert.doesNotMatch(sfz, /default_path|include/);
+  await assert.rejects(lib.instruments(new File([zip], "Serum.vst3")), /Mac/);
+});
+
+test("beats: a page's owner says who sees it and what they may do", async () => {
+  const [ana, bob, eve] = [await signUp("beats_ana"), await signUp("beats_bob"), await signUp("beats_eve")];
+  const hash = "a".repeat(64);
+  const row = { name: "808 Kick", sound: { hash, name: "kick 1.wav" }, steps: [3, 0, 7], tip: { text: "llénalo de hats", bar: 1 } };
+  const beat = (name, more) => ({ name, genre: "Trap", type: "replica", bpm: 120, bars: 2, rows: [row], evil: 1, ...more });
+  const get = async (call) => ok(await call("GET", "beats"));
+  const put = (call, id, body) => call("PUT", `beats/${id}`, { page: "beats", ...body });
+  const status = async (res) => (await res).status;
+
+  assert.equal(await status(put(ana, "tk", { beat: beat("  ") })), 400);
+  await ok(await put(ana, "tk", { beat: beat("Tay Keith", {snapshot: {hash, name:"p.flm"}, preview:{hash, name:"p.wav"}, instrument:"Hybrid"}) }));
+  await ok(await put(ana, "tk", { beat: beat("Tay Keith 2"), draft: true }));
+  await ok(await put(ana, "new", { beat: beat("Secreto"), draft: true }));
+  await ok(await put(ana, "open", { beat: beat("Abierto", { open: true }) }));
+  await ok(await ana("PUT", "beats/pages/mis", { name: "Mis drums", kind: "steps", genres: ["Trap"] }));
+  await ok(await ana("PUT", "beats/mio", { page: "mis", beat: beat("Mío") }));
+  let mine = (await get(ana)).libraries[0];
+  const of = (lib, id) => lib.beats.find((b) => b.id === id);
+  const tk = of(mine, "tk");
+  assert.equal(tk.data.snapshot.hash, hash);
+  assert.equal(tk.data.preview.hash, hash);
+  assert.deepEqual([tk.data.name, tk.draft.name, tk.data.evil, tk.data.rows[0].steps.length], ["Tay Keith", "Tay Keith 2", undefined, 32]);
+  assert.equal(tk.data.rows[0].tip.text, "llénalo de hats");
+  assert.equal(mine.pages[0].name, "Mis drums");
+
+  // Shared, it waits in the other's requests, and shows only once they say yes.
+  assert.equal(await status(ana("POST", "beats/shares", { page: "beats", username: "nadie_asi", can: 0 })), 404);
+  await ok(await ana("POST", "beats/shares", { page: "beats", username: "@beats_bob", can: 0 }));
+  assert.deepEqual([(await get(bob)).libraries.length, (await get(bob)).requests], [1, 1]);
+  assert.equal(await status(put(bob, "tk", { owner: "beats_ana", beat: beat("Hack") })), 403);
+  let [asked] = (await ok(await bob("GET", "requests"))).requests;
+  assert.deepEqual([asked.from, asked.name, asked.type], ["beats_ana", "Beats", "beat_page"]);
+  assert.equal(await status(eve("POST", `requests/${asked.id}`)), 404);
+  await ok(await bob("POST", `requests/${asked.id}`));
+
+  // A guest gets that page only: no drafts, and no exact sounds that are not opened.
+  const seen = (await get(bob)).libraries[1];
+  assert.deepEqual(seen.beats.map((b) => b.id).sort(), ["open", "tk"]);
+  assert.deepEqual([of(seen, "tk").data.rows[0].sound, of(seen, "tk").data.rows[0].kept, "draft" in of(seen, "tk")], [null, true, false]);
+  assert.equal(of(seen, "tk").data.snapshot, undefined);
+  assert.equal(of(seen, "tk").data.preview, undefined);
+  assert.equal(of(seen, "open").data.rows[0].sound.hash, hash);
+  assert.ok(!JSON.stringify(seen).includes("Secreto"));
+
+  // Only seeing it, they change nothing of it.
+  const theirs = { owner: "beats_ana" };
+  assert.equal(await status(put(bob, "tk", { ...theirs, beat: beat("Hack") })), 403);
+  assert.equal(await status(put(bob, "otro", { ...theirs, beat: beat("Hack") })), 403);
+  assert.equal(await status(bob("POST", "beats/tk/remove", { ...theirs, page: "beats" })), 403);
+  await ok(await put(bob, "tk", { beat: beat("De Bob") })); // on their own page
+  await ok(await bob("PUT", "beats/copies/c1", { source: "tk", beat: beat("Mi copia") }));
+  mine = (await get(ana)).libraries[0];
+  assert.equal(of(mine, "tk").data.name, "Tay Keith");
+  assert.equal((await get(ana)).copies.length, 0);
+  assert.equal((await get(bob)).copies[0].name, "Mi copia");
+
+  // Allowed to change: the sounds they were not shown stay the owner's.
+  await ok(await ana("POST", "beats/shares", { page: "beats", username: "beats_bob", can: 2 }));
+  const edited = of((await get(bob)).libraries[1], "tk").data;
+  edited.rows[0].steps[1] = 3;
+  await ok(await put(bob, "tk", { ...theirs, beat: edited }));
+  mine = (await get(ana)).libraries[0];
+  assert.deepEqual([of(mine, "tk").data.rows[0].steps[1], of(mine, "tk").data.rows[0].sound.hash, of(mine, "tk").by], [3, hash, "beats_bob"]);
+  assert.equal(await status(put(bob, "otro", { ...theirs, beat: beat("Nuevo") })), 403);
+  assert.equal(await status(bob("PUT", "beats/mio", { ...theirs, page: "beats", beat: beat("Hack") })), 403); // of another page
+  assert.equal(await status(put(bob, "tk", { ...theirs, beat: beat("x"), draft: true })), 403);
+  const { versions } = await ok(await ana("GET", "beats/tk/history"));
+  assert.deepEqual([versions.length, versions[0].beat.rows[0].steps[1], versions[0].by], [1, 0, "beats_ana"]);
+
+  // Allowed to add and remove: what they remove is still the owner's, one call away.
+  await ok(await ana("POST", "beats/shares", { page: "beats", username: "beats_bob", can: 5 }));
+  await ok(await put(bob, "otro", { ...theirs, beat: beat("Nuevo") }));
+  await ok(await bob("POST", "beats/tk/remove", { ...theirs, page: "beats" }));
+  await ok(await bob("POST", "beats/base-trap/remove", { ...theirs, page: "beats" }));
+  assert.equal(await status(bob("POST", "beats/mio/remove", { ...theirs, page: "beats" })), 404);
+  mine = (await get(ana)).libraries[0];
+  assert.ok(of(mine, "tk").removed && of(mine, "tk").by === "beats_bob" && of(mine, "base-trap").removed && of(mine, "otro").data);
+  await ok(await ana("POST", "beats/tk/restore", { page: "beats" }));
+  mine = (await get(ana)).libraries[0];
+  assert.deepEqual([of(mine, "tk").removed, of(mine, "tk").data.rows[0].sound.hash], [undefined, hash]);
+
+  // Examples only from who said yes, without pointing at files; no again deletes them.
+  const examples = () => env.DB.db.prepare("SELECT kind, data FROM beat_examples").all();
+  assert.equal(examples().length, 0);
+  await ok(await bob("PUT", "beats/learn", { on: true }));
+  await ok(await bob("POST", "beats/used", { source: "tk", beat: beat("Usado") }));
+  assert.deepEqual([examples().length, examples()[0].kind, examples()[0].data.includes(hash), examples()[0].data.includes("kick 1.wav")], [1, "studio", false, true]);
+  await ok(await bob("PUT", "beats/learn", { on: false }));
+  assert.equal(examples().length, 0);
+
+  // Favourites are each one's own, and survive being sent twice.
+  const star = (who, keys, on) => who("PUT", "beats/stars", { keys, on });
+  await ok(await star(ana, ["beat:x/beats/tk", `sound:${hash}`], true));
+  await ok(await star(ana, [`sound:${hash}`], true));
+  assert.deepEqual([(await get(ana)).stars.sort(), (await get(bob)).stars], [["beat:x/beats/tk", `sound:${hash}`], []]);
+  await ok(await star(ana, ["beat:x/beats/tk"], false));
+  assert.deepEqual((await get(ana)).stars, [`sound:${hash}`]);
+  assert.equal(await status(star(ana, ["otra"], true)), 400);
+
+  // From a song: 32 bars, drums that are played with one key, and the first part's own name.
+  const long = { ...beat("Largo"), bars: 32, part: "Drums", layers: [{ name: "808", bars: 32, notes: [[60, 500, 4, 100]], hit: 60 }] };
+  await ok(await ana("PUT", "beats/largo", { page: "beats", beat: long }));
+  const kept = of((await get(ana)).libraries[0], "largo").data;
+  assert.deepEqual([kept.bars, kept.part, kept.layers[0].hit, kept.layers[0].notes.length], [32, "Drums", 60, 1]);
+
+  await ok(await ana("DELETE", "beats/shares", { page: "beats", username: "beats_bob" }));
+  assert.equal((await get(bob)).libraries.length, 1);
+  assert.equal(await status(ana("DELETE", "beats/pages/mis")), 409);
+});
+
+test("everything shared waits for a yes", async () => {
+  const [ana, bob] = [await signUp("req_ana"), await signUp("req_bob")];
+  const { song } = await ok(await ana("POST", "songs", { name: "Tema", folder: null }));
+  const share = (canEdit) => ana("POST", "shares", { type: "song", id: song.id, username: "req_bob", canEdit });
+  const list = async () => (await ok(await bob("GET", "requests"))).requests;
+  await ok(await share(true));
+  await ok(await share(true));
+  assert.equal((await bob("GET", `songs/${song.id}`)).status, 404);
+  const [asked, ...more] = await list();
+  assert.deepEqual([asked.name, asked.from, asked.can, more.length], ["Tema", "req_ana", 1, 0]);
+  assert.equal((await ok(await ana("GET", `shares?type=song&id=${song.id}`))).shares[0].waiting, 1);
+  // No, then asked again and yes.
+  await ok(await bob("DELETE", `requests/${asked.id}`));
+  await ok(await share(true));
+  await ok(await bob("POST", `requests/${(await list())[0].id}`));
+  assert.equal((await ok(await bob("GET", `songs/${song.id}`))).song.access, "edit");
+  // What they may do changes without asking again.
+  await ok(await share(false));
+  assert.deepEqual([(await list()).length, (await ok(await bob("GET", `songs/${song.id}`))).song.access], [0, "read"]);
+  // Taken back before the answer.
+  await ok(await ana("DELETE", `shares/${(await ok(await ana("GET", `shares?type=song&id=${song.id}`))).shares[0].id}`));
+  await ok(await share(false));
+  await ok(await ana("DELETE", `shares/${(await ok(await ana("GET", `shares?type=song&id=${song.id}`))).shares[0].id}`));
+  assert.equal((await list()).length, 0);
+});
+
+test("a song's drums become the beat they came from", () => {
+  const site = (name) => readFileSync(new URL(`./site/${name}.js`, import.meta.url), "utf8");
+  const page = { matches: false, addEventListener() {} };
+  const beats = new Function("document", "matchMedia", `${site("yc-lib")};${site("beats")}; return globalThis.ycBeats;`)(page, () => page);
+  for (const [id, beat] of Object.entries(beats.BASE)) {
+    // As src/app/beats.rs tells them: a step's hits as a roll, odd ones late by the swing.
+    const hits = (steps) => steps.flatMap((v, s) => {
+      const n = v ? Math.floor((v - 1) / 3) + 1 : 0;
+      return Array.from({ length: n }, (_, k) => [s + k / n + (s % 2 ? beat.swing / 2 : 0), [0.45, 0.72, 1][(v - 1) % 3]]).filter(([at]) => at < 32);
+    });
+    const rows = beat.rows.map((r) => ({ name: r.name, sample: "", builtin: r.builtin, level: r.level, tone: 0, hits: hits(r.steps) }));
+    const back = beats.fromSong({ name: "Drums", swing: beat.swing, rows }, beat.bpm);
+    // A roll on a late step can end in the next one, which then is not empty; the built-in beats have none.
+    assert.deepEqual(back.rows.map((r) => r.steps), beat.rows.map((r) => r.steps), id);
+  }
+});
+
+test("rack survives doubling length and editing, including fractional timing and pan", async () => {
+  const page = { matches: false, addEventListener() {} };
+  const source = readFileSync(join(here, "site/beats.js"), "utf8")
+    .replace("return { mount,", "return { S,resize,playbackKey,touched,gather, mount,")
+    .replace("let ctx = null;", "let ctx = {decodeAudioData:async()=>({})};");
+  const calls = [];
+  const bindings = { render_beat(json) { calls.push(JSON.parse(json)); return new Uint8Array(4); } };
+  const api = new Function("document", "matchMedia", "ycLib", "globalThis", source + ";return globalThis.ycBeats")(
+    page, () => page, { getBlob: async () => new Uint8Array() }, { wasmBindings: bindings });
+  const b = api.fromSong({ name:"test", notes:[[0,.125,60,.4]], expression:[[23,true]] },123.45);
+  b.snapshot = {hash:"rack"};
+  b.preview = {hash:"audio"};
+  api.S.rack = {beat:b,keys:new Map([[b,api.playbackKey(b)]])};
+  api.resize(b,4);
+  api.touched();
+  assert.equal(b.preview.hash,"audio");
+  b.notes[0][3] = .7;
+  api.touched();
+  assert.equal(b.preview,undefined);
+  assert.equal(b.snapshot.hash,"rack");
+  await api.gather(b);
+  assert.equal(calls[0].bars,4);
+  assert.equal(calls[0].tempo,123.45);
+  // Longer, the melody repeats, as its audio does.
+  assert.deepEqual(calls[0].expression,[[23,true],[23,true]]);
+  assert.deepEqual(calls[0].notes,[[0,.125,60,.7],[32,.125,60,.4]]);
+});

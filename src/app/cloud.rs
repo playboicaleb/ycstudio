@@ -1,0 +1,1503 @@
+//! The cloud library (Biblioteca), the desktop app's start screen as on the web: sign in once, then Proyectos with
+//! folders, Sonidos, Compartido and `+ Nuevo`. A song opened from it, or made new in it, saves back to the cloud by
+//! itself a few seconds after each change. Requests run off the audio and UI threads.
+mod api;
+mod pane;
+use super::capture::{Captured, Whose};
+use super::*;
+use crate::plugins::{self, PluginKind};
+use api::{Api, Item, Library, Plugins, Request, SongInfo};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+
+/// How long after the last autosave a changed song waits before the next one.
+const AUTOSAVE_SECS: f64 = 15.;
+
+enum Reply {
+    Login(Api, String),
+    Resumed(Option<(Api, String)>),
+    Library(String, Library),
+    Plugins(Plugins),
+    Open(SongInfo, String, Vec<u8>),
+    Sound(String, Vec<u8>),
+    Saved(SongInfo, bool),
+    /// A recorded plugin is in the account.
+    Uploaded(String),
+    /// A friend's request was answered with a no.
+    Declined,
+    Logout,
+}
+type Pending = Receiver<Result<Reply, String>>;
+
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Tab {
+    #[default]
+    Projects,
+    Sounds,
+    Beats,
+    Plugins,
+    Shared,
+    /// Where what somebody shares waits for a yes.
+    Requests,
+}
+
+impl Tab {
+    /// The library's own page shows it (`pane.rs`).
+    fn is_page(self) -> bool {
+        matches!(self, Self::Beats | Self::Requests)
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Sort {
+    #[default]
+    Recent,
+    Name,
+}
+
+enum Action {
+    Open,
+    New,
+    /// "Canción desde un beat": a new song with a picked audio file as a clip at bar 1.
+    Beat,
+    /// A new song made of a beat of the Beats section, by this name: `Importar al Studio`.
+    #[cfg_attr(not(target_os = "macos"), expect(dead_code))]
+    FromBeats(String, Vec<u8>),
+    /// Leaves the open song without saving it, for what waits ([`Cloud::leaving`]).
+    Discard,
+    /// Saves the open song as a new one of the cloud, then does what waits.
+    Copy,
+    Editor,
+    Save,
+    /// The installed plugin with this uid on a new track, to be recorded: for a friend's request, if any.
+    Imitate(String, Option<Request>),
+    /// The installed effect with this uid on a new track, to be mapped once it is as the user likes it.
+    ImitateEffect(String),
+    /// "+ Instalar": a picked plugin file goes to the user's plugin folder.
+    Install,
+}
+
+/// `Imitar plugin de PC`: a plugin on a track of its own while the user looks for the sound to record.
+struct Imitating {
+    channel: i32,
+    name: String,
+    request: Option<Request>,
+}
+
+/// What a frame's replies leave for the app to do.
+#[derive(Default)]
+struct Polled {
+    sound: Option<(String, Vec<u8>)>,
+    save_failed: bool,
+    /// A save the user asked for is done.
+    saved: bool,
+    /// A recorded plugin that is in the account now.
+    uploaded: Option<String>,
+}
+
+#[derive(Default)]
+pub(super) struct Cloud {
+    /// The Biblioteca covers the editor.
+    home: bool,
+    /// The saved session was checked (once, at the start).
+    started: bool,
+    username: String,
+    password: String,
+    account: String,
+    api: Option<Api>,
+    tab: Tab,
+    sort: Sort,
+    folder: String,
+    library: Option<Library>,
+    new_folder: Option<String>,
+    plugins: Option<Plugins>,
+    /// The installed plugins are listed to pick one, by this search.
+    picking: Option<String>,
+    imitating: Option<Imitating>,
+    /// Recorded plugins to upload, one at a time: the folders they wait in ([`Captured::keep`]).
+    uploads: std::collections::VecDeque<PathBuf>,
+    uploading: Option<Pending>,
+    /// The cloud song the open project saves to.
+    bound: Option<SongInfo>,
+    /// The open project was made with `+ Nuevo`: its first autosave creates its cloud song.
+    unsaved_new: bool,
+    pending: Option<Pending>,
+    /// A background save (the library stays usable meanwhile).
+    saving: Option<Pending>,
+    last_save: f64,
+    /// The last save failed.
+    failed: bool,
+    /// The cloud's copy of the open song has clips: one without any never replaces it.
+    had_clips: bool,
+    /// What replaces the open song once its changes are in the cloud: `Open`, `New` or `Beat`.
+    leaving: Option<Action>,
+    /// The cloud song the files know ([`HoneydewApp::keep_cloud_song`]): its id and date, or empty for a new one.
+    known: Option<(String, i64)>,
+    /// The window's title as shown.
+    title: String,
+    ready: Option<(SongInfo, String, Vec<u8>)>,
+    status: String,
+    /// How many shared things wait for a yes, and the answer to that on its way.
+    asked: usize,
+    asking: Option<Receiver<usize>>,
+    /// Where the page of Beats or Solicitudes goes in this frame.
+    page_at: Option<egui::Rect>,
+    pane: pane::Pane,
+    /// `.ycbeat` files of the page for the open song.
+    pub(super) beats: Vec<Vec<u8>>,
+    generation: u64,
+    request_generation: u64,
+    save_generation: u64,
+}
+
+/// Where the session token is kept between launches: the app's own settings folder, readable by this user only. The
+/// tests have a folder of their own, or the app would send what they make to the account of whoever runs them.
+fn session_path() -> Option<std::path::PathBuf> {
+    #[cfg(test)]
+    return Some(
+        std::env::temp_dir()
+            .join(format!("yc-cloud-{}", std::process::id()))
+            .join("cloud-session"),
+    );
+    #[cfg(not(test))]
+    Some(crate::settings::mcp_token_path()?.with_file_name("cloud-session"))
+}
+
+fn load_session() -> Option<String> {
+    let token = std::fs::read_to_string(session_path()?).ok()?;
+    Some(token.trim().to_owned()).filter(|t| !t.is_empty())
+}
+
+fn store_session(token: Option<&str>) {
+    let Some(path) = session_path() else { return };
+    let Some(token) = token else {
+        let _ = std::fs::remove_file(path);
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if std::fs::write(&path, token).is_ok() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+        }
+    }
+}
+
+fn has_clips(song: &Song) -> bool {
+    let mut lanes = song.channels.iter().flat_map(|c| &c.lanes);
+    lanes.any(|lane| !lane.clips.is_empty())
+}
+
+/// Where recorded plugins wait to be uploaded, a folder each.
+fn uploads_path() -> Option<PathBuf> {
+    Some(session_path()?.with_file_name("plugin-uploads"))
+}
+
+/// The folders that wait there, the oldest first.
+fn waiting() -> Vec<PathBuf> {
+    let list = uploads_path().and_then(|dir| std::fs::read_dir(dir).ok());
+    let mut list: Vec<_> = (list.into_iter().flatten().flatten())
+        .map(|entry| entry.path())
+        .filter(|path| path.join(ABOUT).is_file())
+        .collect();
+    list.sort();
+    list
+}
+
+/// Beside a waiting plugin's files, written last: what it is, and its files' names in order.
+const ABOUT: &str = "about.json";
+
+impl Captured {
+    /// Writes the plugin to a new folder of `dir`.
+    fn keep(self, dir: &Path) -> std::io::Result<PathBuf> {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        let folder = dir.join(format!("{:020}", now.unwrap_or_default().as_nanos()));
+        std::fs::create_dir_all(&folder)?;
+        let mut names = Vec::new();
+        for (i, (name, bytes)) in self.files.into_iter().enumerate() {
+            std::fs::write(folder.join(i.to_string()), bytes)?;
+            names.push(name);
+        }
+        let about = (self.name, self.source, self.percent, self.request, names);
+        std::fs::write(folder.join(ABOUT), serde_json::to_vec(&about)?)?;
+        Ok(folder)
+    }
+
+    /// The name of the plugin [`Self::keep`] wrote to `folder`.
+    fn name(folder: &Path) -> Option<String> {
+        let about = std::fs::read(folder.join(ABOUT)).ok()?;
+        let about: serde_json::Value = serde_json::from_slice(&about).ok()?;
+        about[0].as_str().map(str::to_owned)
+    }
+
+    /// The plugin [`Self::keep`] wrote to `folder`.
+    fn kept(folder: &Path) -> std::io::Result<Self> {
+        let about = std::fs::read(folder.join(ABOUT))?;
+        type About = (String, String, Option<u8>, Option<String>, Vec<String>);
+        let (name, source, percent, request, names): About = serde_json::from_slice(&about)?;
+        let files = (names.into_iter().enumerate())
+            .map(|(i, name)| Ok((name, std::fs::read(folder.join(i.to_string()))?)))
+            .collect::<std::io::Result<_>>()?;
+        Ok(Self {
+            name,
+            source,
+            percent,
+            files,
+            request,
+        })
+    }
+}
+
+fn spawn<E: std::fmt::Display>(
+    ctx: &egui::Context,
+    job: impl FnOnce() -> Result<Reply, E> + Send + 'static,
+) -> Pending {
+    let (tx, rx) = channel();
+    let ctx = ctx.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(job().map_err(|e| e.to_string()));
+        ctx.request_repaint();
+    });
+    rx
+}
+
+fn take(rx: &Option<Pending>) -> Option<Result<Reply, String>> {
+    match rx.as_ref()?.try_recv() {
+        Ok(result) => Some(result),
+        Err(TryRecvError::Empty) => None,
+        Err(_) => Some(Err("La operación se interrumpió".into())),
+    }
+}
+
+/// A row's date, from the API's milliseconds since 1970 (UTC).
+fn when(updated: i64) -> String {
+    if updated <= 0 {
+        return String::new();
+    }
+    let (y, m, d) = civil(updated.div_euclid(86_400_000));
+    format!("{d:02}/{m:02}/{y}")
+}
+
+/// Days since 1970-01-01 to (year, month, day): Howard Hinnant's `civil_from_days`.
+fn civil(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (yoe + era * 400 + i64::from(m <= 2), m, d)
+}
+
+impl Cloud {
+    pub fn detached(&mut self) {
+        (self.failed, self.had_clips) = (false, false);
+        self.bound = None;
+        self.unsaved_new = false;
+        self.ready = None;
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    fn start<E: std::fmt::Display>(
+        &mut self,
+        ctx: &egui::Context,
+        job: impl FnOnce() -> Result<Reply, E> + Send + 'static,
+    ) {
+        self.pending = Some(spawn(ctx, job));
+        self.request_generation = self.generation;
+        self.status = "Conectando…".into();
+    }
+
+    fn list(&mut self, ctx: &egui::Context, folder: String) {
+        let Some(api) = self.api.clone() else { return };
+        self.asking = self.ask(ctx, |api| api.asked().unwrap_or_default());
+        if self.tab.is_page() {
+            return;
+        }
+        if self.tab == Tab::Plugins {
+            let installed: Vec<_> = (plugins::available().into_iter())
+                .filter(|p| p.kind == PluginKind::Instrument)
+                .map(|p| (p.name, p.vendor))
+                .collect();
+            return self.start(ctx, move || api.plugins(&installed).map(Reply::Plugins));
+        }
+        let sounds = self.tab == Tab::Sounds;
+        self.start(ctx, move || {
+            let list = if sounds {
+                api.sounds(&folder)
+            } else {
+                api.library(&folder)
+            };
+            list.map(|list| Reply::Library(folder, list))
+        });
+    }
+
+    fn show_tab(&mut self, ctx: &egui::Context, tab: Tab) {
+        self.tab = tab;
+        self.library = None;
+        self.picking = None;
+        let folder = if tab == Tab::Shared { "shared" } else { "" };
+        self.list(ctx, folder.into());
+    }
+
+    fn signed_in(&mut self, ctx: &egui::Context, api: Api, account: String) {
+        store_session(Some(api.token()));
+        // Those an earlier run closed on, or could not send.
+        self.uploads = waiting().into();
+        self.api = Some(api);
+        self.account = account;
+        self.show_tab(ctx, Tab::Projects);
+    }
+
+    fn poll(&mut self, ctx: &egui::Context) -> Polled {
+        let mut polled = Polled::default();
+        if let Some(asked) = self.asking.as_ref().and_then(|a| a.try_recv().ok()) {
+            (self.asked, self.asking) = (asked, None);
+        }
+        if let Some(result) = take(&self.pending) {
+            self.pending = None;
+            self.status.clear();
+            match result {
+                Err(error) => self.status = error,
+                Ok(Reply::Login(api, account)) | Ok(Reply::Resumed(Some((api, account)))) => {
+                    self.signed_in(ctx, api, account)
+                }
+                Ok(Reply::Resumed(None)) => store_session(None),
+                Ok(Reply::Library(folder, list)) => {
+                    self.folder = folder;
+                    self.library = Some(list);
+                }
+                Ok(Reply::Plugins(plugins)) => self.plugins = Some(plugins),
+                Ok(Reply::Open(song, name, data)) if self.generation == self.request_generation => {
+                    self.ready = Some((song, name, data));
+                }
+                Ok(Reply::Open(..)) => {
+                    self.status = "Se cambió el proyecto durante la descarga".into()
+                }
+                Ok(Reply::Sound(name, data)) => {
+                    self.status = format!("«{name}» se añadió a tus sonidos");
+                    polled.sound = Some((name, data));
+                }
+                Ok(Reply::Saved(..) | Reply::Uploaded(_)) => {}
+                Ok(Reply::Declined) => self.list(ctx, String::new()),
+                Ok(Reply::Logout) => {
+                    store_session(None);
+                    *self = Self {
+                        home: true,
+                        started: true,
+                        bound: self.bound.take(),
+                        unsaved_new: self.unsaved_new,
+                        had_clips: self.had_clips,
+                        known: self.known.take(),
+                        ..Self::default()
+                    };
+                }
+            }
+        }
+        if let Some(result) = take(&self.uploading) {
+            self.uploading = None;
+            match result {
+                Ok(Reply::Uploaded(name)) => {
+                    self.status = format!("«{name}» ya está en tu cuenta, en Plugins");
+                    polled.uploaded = Some(name);
+                    if self.tab == Tab::Plugins && self.pending.is_none() {
+                        let status = self.status.clone();
+                        self.list(ctx, String::new());
+                        self.status = status;
+                    }
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    self.status = format!(
+                        "No se subió un plugin grabado: {error}. Se intentará al abrir la app otra vez."
+                    );
+                }
+            }
+        }
+        if self.uploading.is_none()
+            && let Some(api) = self.api.clone()
+            && let Some(folder) = self.uploads.pop_front()
+        {
+            self.uploading = Some(spawn(ctx, move || {
+                let plugin = Captured::kept(&folder).map_err(|e| e.to_string())?;
+                let name = plugin.name.clone();
+                api.save_plugin(plugin).map_err(|e| e.to_string())?;
+                let _ = std::fs::remove_dir_all(&folder);
+                Ok::<_, String>(Reply::Uploaded(name))
+            }));
+        }
+        if let Some(result) = take(&self.saving) {
+            self.saving = None;
+            match result {
+                Ok(Reply::Saved(song, explicit)) => {
+                    let name = song.name.clone();
+                    self.failed = false;
+                    if self.generation == self.save_generation {
+                        self.bound = Some(song);
+                        self.unsaved_new = false;
+                    }
+                    polled.saved = explicit;
+                    if explicit || self.status.starts_with("No se pudo guardar") {
+                        self.status = format!("Guardado en la nube: {name}");
+                    }
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    self.status = format!("No se pudo guardar: {error}");
+                    self.failed = true;
+                    polled.save_failed = self.generation == self.save_generation;
+                }
+            }
+        }
+        polled
+    }
+}
+
+impl Cloud {
+    pub(super) fn is_saving(&self) -> bool {
+        self.saving.is_some()
+    }
+
+    /// Whether the open song saves to the cloud by itself.
+    fn saves(&self) -> bool {
+        let writable = self.bound.as_ref().is_some_and(|s| s.access != "read");
+        self.api.is_some() && (writable || self.unsaved_new)
+    }
+
+    /// Takes a recorded plugin to upload, on disk until it is there; false when nobody is signed in (it goes once
+    /// somebody is).
+    pub(super) fn upload_captured(&mut self, plugin: Captured) -> bool {
+        match uploads_path().map(|dir| plugin.keep(&dir)) {
+            Some(Ok(folder)) if self.api.is_some() => self.uploads.push_back(folder),
+            Some(Err(err)) => self.status = format!("No se subió un plugin grabado: {err}"),
+            _ => {}
+        }
+        self.api.is_some()
+    }
+
+    /// The account's answer to `job`, off this thread; `None` when nobody is signed in.
+    fn ask<T: Send + 'static>(
+        &self,
+        ctx: &egui::Context,
+        job: impl FnOnce(Api) -> T + Send + 'static,
+    ) -> Option<Receiver<T>> {
+        let api = self.api.clone()?;
+        let (sent, answer) = channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = sent.send(job(api));
+            ctx.request_repaint();
+        });
+        Some(answer)
+    }
+
+    /// Every sound the user can use: its path in the library, and its hash.
+    pub(super) fn all_sounds(
+        &self,
+        ctx: &egui::Context,
+    ) -> Option<Receiver<Vec<(String, String)>>> {
+        self.ask(ctx, |api| {
+            api.all_sounds().unwrap_or_else(|err| {
+                eprintln!("cloud: the sounds: {err}");
+                Vec::new()
+            })
+        })
+    }
+
+    /// The sound of `hash`; `None` in it when it could not be had.
+    pub(super) fn sound_data(
+        &self,
+        ctx: &egui::Context,
+        hash: String,
+    ) -> Option<Receiver<Option<Vec<u8>>>> {
+        self.ask(ctx, move |api| api.sound(&hash).ok())
+    }
+
+    /// Takes the preset `name` of the mapped `plugin` out of the account, in the background.
+    pub(super) fn delete_captured(&mut self, plugin: &str, name: &str) {
+        let Some(api) = self.api.clone() else { return };
+        let (plugin, name) = (plugin.to_owned(), name.to_owned());
+        std::thread::spawn(move || {
+            if let Err(err) = api.delete_plugin(&plugin, &name) {
+                eprintln!("cloud: {plugin}, {name}: {err}");
+            }
+        });
+    }
+}
+
+impl HoneydewApp {
+    /// The Biblioteca, shown first at every launch.
+    pub(super) fn cloud_ui(&mut self, ctx: &egui::Context) {
+        if !self.cloud.started {
+            self.cloud.started = true;
+            self.cloud.home = true;
+            if let Some(token) = load_session() {
+                self.cloud
+                    .start(ctx, move || Api::resume(token).map(Reply::Resumed));
+            }
+        }
+        // The song the last run left with changes the cloud does not have, once the start has opened it.
+        if self.cloud.known.is_none()
+            && let Some(kept) = &self.files.cloud_song
+        {
+            self.cloud.bound = serde_json::from_str(kept).ok();
+            self.cloud.unsaved_new = kept.is_empty();
+            self.cloud.had_clips = self.cloud.bound.is_some() && has_clips(&self.song);
+        }
+        let polled = self.cloud.poll(ctx);
+        if let Some((name, data)) = polled.sound {
+            self.files.import_cloud_sound(name, data);
+        }
+        if polled.save_failed {
+            // Still unsaved: the next autosave tries again.
+            self.files.song_changed();
+        }
+        if let Some(name) = polled.uploaded {
+            self.files
+                .flash(format!("«{name}» está listo en tu celular, en Plugins"));
+        }
+        if polled.saved {
+            self.files.flash("Guardado en la nube");
+        }
+        if std::mem::take(&mut self.files.cloud_save) {
+            self.cloud_save(ctx, true);
+        }
+        if self.cloud.ready.is_some() && self.cloud.leaving.is_none() {
+            self.cloud.leaving = Some(Action::Open);
+        }
+        self.cloud_leave(ctx);
+        self.cloud_autosave(ctx);
+        self.keep_cloud_song();
+        self.show_saved(ctx);
+        self.auto_capture(ctx);
+        if !self.cloud.home {
+            self.imitating_ui(ctx);
+            if matches!(self.nav.overlays.last(), Some(Overlay::MainMenu(_))) {
+                egui::Area::new("cloud library button".into())
+                    // Left of the menu's close button.
+                    .anchor(egui::Align2::RIGHT_TOP, [-60., 16.])
+                    .order(egui::Order::Foreground)
+                    .show(ctx, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(self.save_state());
+                            if ui.button("‹ Biblioteca").clicked() {
+                                self.cloud.home = true;
+                                let folder = self.cloud.folder.clone();
+                                self.cloud.list(ctx, folder);
+                            }
+                        });
+                    });
+            }
+            return;
+        }
+        let screen = ctx.content_rect();
+        let mut action = None;
+        egui::Area::new("cloud library".into())
+            .fixed_pos(screen.min)
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                ui.set_min_size(screen.size());
+                ui.set_max_size(screen.size());
+                egui::Frame::new()
+                    .fill(ui.visuals().panel_fill)
+                    .inner_margin(16.)
+                    .show(ui, |ui| {
+                        ui.set_min_size(screen.size() - egui::vec2(32., 32.));
+                        ui.set_max_size(screen.size() - egui::vec2(32., 32.));
+                        action = self.library_ui(ui, ctx);
+                    });
+            });
+        match action {
+            Some(next @ (Action::Open | Action::New | Action::Beat | Action::FromBeats(..))) => {
+                self.cloud.leaving = Some(next);
+                self.cloud_leave(ctx);
+            }
+            Some(Action::Discard) => {
+                self.files.saved();
+                self.cloud_leave(ctx);
+            }
+            Some(Action::Copy) => {
+                if self.cloud.bound.take().is_some() {
+                    self.song.title = format!("{} (copia)", self.song.title.trim());
+                }
+                (self.cloud.unsaved_new, self.cloud.failed) = (true, false);
+                self.cloud_leave(ctx);
+            }
+            Some(Action::Editor) => {
+                // A blank song begun in the editor is saved as one made with `+ Nuevo`.
+                self.cloud.unsaved_new |= self.cloud.bound.is_none()
+                    && self.files.song_file().is_none()
+                    && !self.files.modified();
+                self.cloud.home = false;
+            }
+            Some(Action::Save) => self.cloud_save(ctx, true),
+            Some(Action::Install) => self.install_plugin(),
+            Some(Action::Imitate(uid, request)) => self.imitate(ctx, &uid, request),
+            Some(Action::ImitateEffect(uid)) => self.imitate_effect(ctx, &uid),
+            None => {}
+        }
+    }
+
+    fn login_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ui.add_space(24.);
+        ui.vertical_centered(|ui| {
+            ui.set_max_width(320.);
+            ui.heading("Inicia sesión");
+            ui.label("Usuario");
+            ui.text_edit_singleline(&mut self.cloud.username);
+            ui.label("Contraseña");
+            let pass = ui.add(egui::TextEdit::singleline(&mut self.cloud.password).password(true));
+            let enter = pass.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if ui.button("Entrar").clicked() || enter {
+                let user = self.cloud.username.trim().to_owned();
+                let password = std::mem::take(&mut self.cloud.password);
+                self.cloud.start(ctx, move || {
+                    Api::login(user.clone(), password).map(|api| Reply::Login(api, user))
+                });
+            }
+            ui.add_space(8.);
+            ui.label("¿No tienes cuenta? Créala en ycstudio.pages.dev");
+        });
+    }
+
+    fn library_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) -> Option<Action> {
+        let mut action = None;
+        let busy = self.cloud.pending.is_some();
+        ui.horizontal(|ui| {
+            ui.heading(option_env!("YC_PREVIEW").unwrap_or("YC Studio"));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Ir al editor ›").clicked() {
+                    action = Some(Action::Editor);
+                }
+                if let Some(api) = self.cloud.api.clone() {
+                    if ui
+                        .add_enabled(!busy, egui::Button::new("Cerrar sesión"))
+                        .clicked()
+                    {
+                        self.cloud
+                            .start(ctx, move || api.logout().map(|()| Reply::Logout));
+                    }
+                    ui.label(format!("@{}", self.cloud.account));
+                }
+            });
+        });
+        ui.separator();
+        if !self.cloud.status.is_empty() {
+            ui.label(&self.cloud.status);
+        }
+        for job in &self.mappings {
+            let (stage, progress) = job.mapping.progress();
+            ui.label(format!("{} · {stage}", job.name));
+            ui.add(egui::ProgressBar::new(progress).show_percentage());
+        }
+        if option_env!("YC_PREVIEW").is_some() {
+            ui.heading("Pruebas locales");
+            ui.label("Rack · Ir al editor › cuadrícula › cambia entre 1, 2, 4 y 8 compases.");
+            ui.label("Efectos · Elige Auto-Tune Artist o Pro-Q 4. El mapeo arranca aquí mismo.");
+            for module in plugins::cloud::presets(plugins::maps::has) {
+                let score = plugins::maps::corrector(&module)
+                    .map(|m| m.likeness)
+                    .or_else(|| plugins::maps::equalizer(&module).map(|m| m.likeness));
+                if let Some(score) = score {
+                    ui.label(format!(
+                        "{} · Mapeado · {:.0}% de parecido",
+                        module.title(),
+                        100. * score
+                    ));
+                }
+            }
+            return self.plugins_ui(ui, ctx, busy).or(action);
+        }
+        let Some(api) = self.cloud.api.clone() else {
+            if busy {
+                ui.spinner();
+            } else {
+                self.login_ui(ui, ctx);
+            }
+            return action;
+        };
+        if self.cloud.leaving.is_some() {
+            ui.add_space(16.);
+            let title = self.song.title.trim();
+            let title = if title.is_empty() {
+                "Nueva canción"
+            } else {
+                title
+            };
+            if self.cloud.saving.is_some() {
+                ui.label(format!("Guardando «{title}»…"));
+                ui.spinner();
+                return action;
+            }
+            ui.label(format!("«{title}» tiene cambios que no están en la nube."));
+            ui.horizontal(|ui| {
+                if ui.button("Guardar como nueva y seguir").clicked() {
+                    action = Some(Action::Copy);
+                }
+                if ui.button("Seguir sin guardar").clicked() {
+                    action = Some(Action::Discard);
+                }
+                if ui.button("Cancelar").clicked() {
+                    (self.cloud.leaving, self.cloud.ready) = (None, None);
+                }
+            });
+            return action;
+        }
+        self.toolbar_ui(ui, ctx, busy, &mut action);
+        if let Some(name) = &mut self.cloud.new_folder {
+            let mut done = None;
+            ui.horizontal(|ui| {
+                ui.label("Nombre de la carpeta");
+                ui.text_edit_singleline(name);
+                if ui.button("Crear").clicked() && !name.trim().is_empty() {
+                    done = Some(Some(name.trim().to_owned()));
+                }
+                if ui.button("Cancelar").clicked() {
+                    done = Some(None);
+                }
+            });
+            if let Some(created) = done {
+                self.cloud.new_folder = None;
+                if let Some(name) = created {
+                    let folder = self.cloud.folder.clone();
+                    let api = api.clone();
+                    self.cloud.start(ctx, move || {
+                        api.create_folder(&name, &folder)?;
+                        api.library(&folder)
+                            .map(|list| Reply::Library(folder, list))
+                    });
+                    return action;
+                }
+            }
+        }
+        if let Some(song) = self.cloud.bound.clone() {
+            ui.horizontal(|ui| {
+                ui.label(format!(
+                    "Abierto: «{}»  ·  {}",
+                    song.name,
+                    self.save_state()
+                ));
+                let idle = self.cloud.saving.is_none();
+                if song.access != "read"
+                    && ui
+                        .add_enabled(idle, egui::Button::new("Guardar ahora"))
+                        .clicked()
+                {
+                    action = Some(Action::Save);
+                }
+            });
+        }
+        ui.separator();
+        if self.cloud.tab == Tab::Plugins {
+            return self.plugins_ui(ui, ctx, busy).or(action);
+        }
+        if self.cloud.tab.is_page() {
+            self.cloud.page_ui(ui);
+            return action;
+        }
+        if busy && self.cloud.library.is_none() {
+            ui.spinner();
+            return action;
+        }
+        let picked = self.rows_ui(ui);
+        if busy {
+            return action;
+        }
+        match picked {
+            Some(Picked::Folder(folder)) => self.cloud.list(ctx, folder),
+            Some(Picked::Song(id)) => {
+                self.cloud.start(ctx, move || {
+                    api.open(&id)
+                        .map(|(song, name, data)| Reply::Open(song, name, data))
+                });
+                self.cloud.status = "Abriendo…".into();
+            }
+            Some(Picked::Sound(name, hash)) => {
+                self.cloud.start(ctx, move || {
+                    api.sound(&hash).map(|data| Reply::Sound(name, data))
+                });
+                self.cloud.status = "Descargando…".into();
+            }
+            None => {}
+        }
+        action
+    }
+
+    fn toolbar_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        busy: bool,
+        action: &mut Option<Action>,
+    ) {
+        ui.horizontal(|ui| {
+            for (tab, label) in [
+                (Tab::Projects, "Proyectos"),
+                (Tab::Sounds, "Sonidos"),
+                (Tab::Beats, "Beats"),
+                (Tab::Plugins, "Plugins"),
+                (Tab::Shared, "Compartido"),
+            ] {
+                if ui.selectable_label(self.cloud.tab == tab, label).clicked() && !busy {
+                    self.cloud.show_tab(ctx, tab);
+                }
+            }
+            let asked = match self.cloud.asked {
+                0 => "Solicitudes".to_owned(),
+                n => format!("Solicitudes ({n})"),
+            };
+            let on = self.cloud.tab == Tab::Requests;
+            if ui.selectable_label(on, asked).clicked() && !busy {
+                self.cloud.show_tab(ctx, Tab::Requests);
+            }
+            if self.cloud.tab.is_page() {
+                return;
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_enabled_ui(!busy, |ui| {
+                    if self.cloud.tab == Tab::Projects {
+                        ui.menu_button("+ Nuevo", |ui| {
+                            if ui.button("Canción nueva").clicked() {
+                                *action = Some(Action::New);
+                                ui.close();
+                            }
+                            if ui.button("Canción desde un beat").clicked() {
+                                *action = Some(Action::Beat);
+                                ui.close();
+                            }
+                            if ui.button("Carpeta nueva").clicked() {
+                                self.cloud.new_folder = Some(String::new());
+                                ui.close();
+                            }
+                        });
+                    }
+                    if ui.button("⟳").on_hover_text("Actualizar").clicked() {
+                        if self.cloud.tab == Tab::Plugins {
+                            plugins::rescan_folders(&self.settings.plugin_folders, false);
+                        }
+                        let folder = self.cloud.folder.clone();
+                        self.cloud.list(ctx, folder);
+                    }
+                    egui::ComboBox::from_id_salt("cloud sort")
+                        .selected_text(match self.cloud.sort {
+                            Sort::Recent => "Recientes",
+                            Sort::Name => "Nombre",
+                        })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut self.cloud.sort, Sort::Recent, "Recientes");
+                            ui.selectable_value(&mut self.cloud.sort, Sort::Name, "Nombre");
+                        });
+                });
+            });
+        });
+    }
+
+    /// The open folder's path, folders, songs and sounds; what was clicked.
+    fn rows_ui<'a>(&'a self, ui: &mut egui::Ui) -> Option<Picked> {
+        let list = self.cloud.library.as_ref()?;
+        let mut picked = None;
+        if !self.cloud.folder.is_empty() && self.cloud.folder != "shared" {
+            ui.horizontal(|ui| {
+                let top = if self.cloud.tab == Tab::Shared {
+                    "shared"
+                } else {
+                    ""
+                };
+                if ui.button("‹").clicked() {
+                    let up = list.path.iter().rev().nth(1).map(|f| f.id.clone());
+                    picked = Some(Picked::Folder(up.unwrap_or_else(|| top.into())));
+                }
+                for folder in &list.path {
+                    if ui.link(&folder.name).clicked() {
+                        picked = Some(Picked::Folder(folder.id.clone()));
+                    }
+                    ui.label("›");
+                }
+            });
+        }
+        let sorted = |items: &'a [Item]| -> Vec<&'a Item> {
+            let mut items: Vec<&Item> = items.iter().collect();
+            match self.cloud.sort {
+                Sort::Recent => items.sort_by_key(|b| std::cmp::Reverse(b.updated)),
+                Sort::Name => items.sort_by_key(|a| a.name.to_lowercase()),
+            }
+            items
+        };
+        let (folders, songs, sounds) = (
+            sorted(&list.folders),
+            sorted(&list.songs),
+            sorted(&list.sounds),
+        );
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            if folders.is_empty() && songs.is_empty() && sounds.is_empty() {
+                ui.label("Aquí no hay nada todavía.");
+            }
+            let row = |ui: &mut egui::Ui, icon: &str, item: &Item| {
+                let owner = (item.owner.as_deref())
+                    .filter(|o| *o != self.cloud.account)
+                    .map(|o| format!("  ·  @{o}"))
+                    .unwrap_or_default();
+                let text = format!("{icon}  {}{owner}    {}", item.name, when(item.updated));
+                let button =
+                    egui::Button::new(text).min_size(egui::vec2(ui.available_width(), 32.));
+                ui.add(button).clicked()
+            };
+            for item in folders {
+                if row(ui, "📁", item) {
+                    picked = Some(Picked::Folder(item.id.clone()));
+                }
+            }
+            for item in songs {
+                if row(ui, "🎵", item) {
+                    picked = Some(Picked::Song(item.id.clone()));
+                }
+            }
+            for item in sounds {
+                if row(ui, "🔊", item)
+                    && let Some(hash) = &item.hash
+                {
+                    picked = Some(Picked::Sound(item.name.clone(), hash.clone()));
+                }
+            }
+        });
+        picked
+    }
+
+    /// The Plugins tab: `Imitar plugin de PC`, what friends ask for, and the instruments recorded so far.
+    fn plugins_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, busy: bool) -> Option<Action> {
+        let mut action = None;
+        if let Some(search) = &mut self.cloud.picking {
+            let mut close = false;
+            ui.horizontal(|ui| {
+                close = ui.button("‹").clicked();
+                ui.label("¿Cuál quieres imitar?");
+                let hint = egui::TextEdit::singleline(search).hint_text("Buscar");
+                ui.add(hint);
+            });
+            let wanted = search.trim().to_lowercase();
+            let list: Vec<_> = (plugins::available().into_iter())
+                .filter(|p| {
+                    format!("{} {}", p.name, p.vendor)
+                        .to_lowercase()
+                        .contains(&wanted)
+                })
+                .collect();
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                if list.is_empty() {
+                    ui.label(match plugins::scanning() {
+                        true => "Buscando los plugins de esta PC…",
+                        false => "No hay plugins con ese nombre.",
+                    });
+                }
+                for p in list {
+                    let effect = match p.kind {
+                        PluginKind::Instrument => "",
+                        PluginKind::Effect => " · Mapear efecto",
+                    };
+                    let text = format!("{}    {} · {}{effect}", p.name, p.vendor, p.format);
+                    let size = egui::vec2(ui.available_width(), 32.);
+                    if ui.add(egui::Button::new(text).min_size(size)).clicked() {
+                        action = Some(match p.kind {
+                            PluginKind::Instrument => Action::Imitate(p.uid, None),
+                            PluginKind::Effect => Action::ImitateEffect(p.uid),
+                        });
+                    }
+                }
+            });
+            if close || action.is_some() {
+                self.cloud.picking = None;
+            }
+            return action;
+        }
+        ui.horizontal(|ui| {
+            if ui.button("Mapear o grabar plugin").clicked() {
+                self.cloud.picking = Some(String::new());
+            }
+            if ui
+                .button("+ Instalar")
+                .on_hover_text("Un VST3, VST o CLAP que descargaste, o su instalador")
+                .clicked()
+            {
+                action = Some(Action::Install);
+            }
+            if ui
+                .checkbox(&mut self.settings.record_plugins, "Grabar mientras uso")
+                .on_hover_text(
+                    "Un plugin que usas en una canción se graba solo, sin parar la música",
+                )
+                .changed()
+            {
+                self.settings_unflushed = true;
+            }
+        });
+        if let Some((name, done)) = self.capturing() {
+            ui.label(format!("● Grabando «{name}» {:.0}%", 100. * done));
+        }
+        let Some(list) = &self.cloud.plugins else {
+            if busy {
+                ui.spinner();
+            }
+            return action;
+        };
+        let mut declined = None;
+        // Looked at only while something is on its way.
+        let sending = self.cloud.uploading.is_some() || !self.cloud.uploads.is_empty();
+        let waiting = if sending { waiting() } else { Vec::new() };
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            for asked in list.requests.iter().filter(|r| r.received == 1) {
+                ui.horizontal(|ui| {
+                    ui.label(format!("@{} pide {}", asked.username, asked.plugin));
+                    let installed = (plugins::available().into_iter())
+                        .find(|p| p.kind == PluginKind::Instrument && p.name == asked.plugin);
+                    let record = egui::Button::new("Grabar y pasárselo");
+                    if ui.add_enabled(installed.is_some(), record).clicked()
+                        && let Some(plugin) = installed
+                    {
+                        action = Some(Action::Imitate(plugin.uid, Some(asked.clone())));
+                    }
+                    if ui.add_enabled(!busy, egui::Button::new("No")).clicked() {
+                        declined = Some(asked.id.clone());
+                    }
+                });
+                if !asked.note.is_empty() {
+                    ui.label(format!("“{}”", asked.note));
+                }
+                ui.separator();
+            }
+            for folder in &waiting {
+                if let Some(name) = Captured::name(folder) {
+                    ui.label(format!("🎹  {name}    Subiendo a tu cuenta…"));
+                }
+            }
+            if list.plugins.is_empty() && waiting.is_empty() {
+                ui.label("Aquí salen los plugins que grabes. Suenan en el celular sin el plugin.");
+            }
+            // A plugin's presets go under it.
+            let mut plugins: Vec<_> = list.plugins.iter().collect();
+            // A copy of the user's own plugin is listed as one, though it is a preset where it plays.
+            let shown = |p: &api::Plugin| match p.name.strip_prefix("Copia de mi ") {
+                Some(what) if p.source == "Skatotune" => format!("{} - Copia de {what}", p.source),
+                _ => p.source.clone(),
+            };
+            plugins.sort_by_key(|p| shown(p).to_lowercase());
+            let mut last = None;
+            for p in plugins {
+                let source = shown(p).to_lowercase();
+                if last.as_ref() != Some(&source) {
+                    ui.strong(format!("🎹  {}", shown(p)));
+                    last = Some(source);
+                }
+                let owner = match p.owner == self.cloud.account {
+                    true => String::new(),
+                    false => format!("  ·  @{}", p.owner),
+                };
+                let percent = p.percent.map_or(String::new(), |p| format!("  ·  {p}%"));
+                ui.label(format!(
+                    "        {}{percent}{owner}  ·  Listo en el celular",
+                    p.name
+                ));
+            }
+        });
+        if let Some(id) = declined
+            && let Some(api) = self.cloud.api.clone()
+        {
+            self.cloud
+                .start(ctx, move || api.decline(&id).map(|()| Reply::Declined));
+        }
+        action
+    }
+
+    /// Puts plugin `uid` on a track of its own with its window open, for the user to find the sound to record.
+    fn imitate(&mut self, ctx: &egui::Context, uid: &str, request: Option<Request>) {
+        if let Some((channel, name)) = self.plugin_track(ctx, uid, ChannelKind::Instrument) {
+            self.cloud.imitating = Some(Imitating {
+                channel,
+                name,
+                request,
+            });
+        }
+    }
+
+    fn imitate_effect(&mut self, ctx: &egui::Context, uid: &str) {
+        match plugins::mapping_module(uid) {
+            Ok(module) => self.start_mapping(module, None),
+            Err(why) => self.files.message = Some(vec!["No se pudo abrir el efecto".into(), why]),
+        }
+        ctx.request_repaint();
+    }
+
+    /// A new track of `kind` named after plugin `uid`, which is on it with its window open: the track's id and name.
+    fn plugin_track(
+        &mut self,
+        ctx: &egui::Context,
+        uid: &str,
+        kind: ChannelKind,
+    ) -> Option<(i32, String)> {
+        let mut song = self.song.clone();
+        let at = song.channels.len();
+        let Some(index) = song.insert_channel(at, kind) else {
+            self.files.flash("Esta canción ya no acepta más pistas");
+            return None;
+        };
+        let channel = &mut song.channels[index];
+        let id = channel.id;
+        let end = channel.rack.modules.len();
+        let module = match plugins::add(&mut channel.rack, id, uid, end) {
+            Ok(module) => module,
+            Err(why) => {
+                // Told where the user is: the library stays open.
+                self.files.message = Some(vec!["No se pudo abrir ese plugin".into(), why]);
+                return None;
+            }
+        };
+        let title = (channel.rack.modules.iter())
+            .find(|m| m.instance_id == module)
+            .map_or("Plugin", |m| m.title())
+            .to_owned();
+        channel.name = title.clone();
+        self.cloud.home = false;
+        self.song = song;
+        self.selected_channel = index;
+        self.song_edited(SongEdit::Final, 0);
+        let _ = plugins::show_editor(id, module, true);
+        ctx.request_repaint();
+        Some((id, title))
+    }
+
+    /// The strip over the editor while a plugin is being imitated: its name, `Grabar` and `Cancelar`.
+    fn imitating_ui(&mut self, ctx: &egui::Context) {
+        let recording = self.capturing().map(|(name, done)| (name.to_owned(), done));
+        let mut answer = None;
+        let mut preset = None;
+        egui::Area::new("imitar plugin".into())
+            .anchor(egui::Align2::CENTER_TOP, [0., 8.])
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                if let Some(at) = &mut self.cloud.imitating {
+                    egui::Frame::popup(ui.style()).show(ui, |ui| {
+                        if let Some(asked) = &at.request {
+                            ui.label(format!("@{}: “{}”", asked.username, asked.note));
+                        }
+                        ui.label("Elige el preset en el plugin y escribe su nombre aquí.");
+                        if at.request.is_none()
+                            && ui
+                                .add_enabled(
+                                    !at.name.trim().is_empty(),
+                                    egui::Button::new("Mapear este preset"),
+                                )
+                                .clicked()
+                        {
+                            preset = Some((at.channel, at.name.clone()));
+                        }
+                        ui.horizontal(|ui| {
+                            ui.add(egui::TextEdit::singleline(&mut at.name).desired_width(180.));
+                            if ui.button("● Grabar").clicked() {
+                                answer = Some(true);
+                            }
+                            if ui.button("Cancelar").clicked() {
+                                answer = Some(false);
+                            }
+                        });
+                    });
+                } else if let Some((name, done)) = recording {
+                    egui::Frame::popup(ui.style()).show(ui, |ui| {
+                        ui.label(format!("● Grabando «{name}» {:.0}%", 100. * done));
+                    });
+                } else if self.cloud.uploading.is_some() {
+                    egui::Frame::popup(ui.style()).show(ui, |ui| {
+                        ui.label("Subiendo a tu cuenta el plugin grabado…");
+                    });
+                }
+            });
+        if let Some((channel, name)) = preset {
+            self.map_one_preset(channel, &name);
+            return;
+        }
+        let Some(record) = answer else { return };
+        if record && self.recording.is_some() {
+            return self
+                .files
+                .flash("Ya se está grabando otro. Espera a que termine.");
+        }
+        let Some(at) = self.cloud.imitating.take() else {
+            return;
+        };
+        let found = self.song.channels.iter().position(|c| c.id == at.channel);
+        let Some(index) = found else { return };
+        if !record {
+            return self.delete_channel(index, 0);
+        }
+        if !at.name.trim().is_empty() {
+            self.song.channels[index].name = at.name.trim().into();
+            self.song_edited(SongEdit::Param, 0);
+        }
+        let whose = at.request.map_or(Whose::Menu, |r| Whose::Friend(r.id));
+        self.capture(index, whose);
+    }
+
+    /// "+ Instalar": copies the picked plugin to the user's plugin folder and looks for it; an installer opens with the
+    /// system's.
+    fn install_plugin(&mut self) {
+        let dialog = rfd::FileDialog::new().set_title("Elige el plugin");
+        // A bundle is a folder to a Mac that does not know its format yet.
+        #[cfg(target_os = "macos")]
+        let picked = dialog.pick_file_or_folder();
+        #[cfg(not(target_os = "macos"))]
+        let picked = dialog.pick_file();
+        let Some(path) = picked else { return };
+        #[cfg(target_os = "macos")]
+        if (path.extension())
+            .is_some_and(|e| e.eq_ignore_ascii_case("pkg") || e.eq_ignore_ascii_case("dmg"))
+        {
+            self.cloud.status = match std::process::Command::new("open").arg(&path).spawn() {
+                Ok(_) => "Sigue el instalador y al terminar toca Actualizar".into(),
+                Err(err) => err.to_string(),
+            };
+            return;
+        }
+        self.cloud.status = match plugins::scan::install(&path, &plugins::scan::home) {
+            Ok(names) => {
+                plugins::rescan_folders(&self.settings.plugin_folders, false);
+                format!("Instalado: {}", names.join(", "))
+            }
+            Err(err) => err,
+        };
+    }
+
+    /// A new song holding a picked beat on a new audio track at bar 1, saved to the cloud by the autosave.
+    fn song_from_beat(&mut self, ctx: &egui::Context) {
+        let exts = ["wav", "flac", "mp3", "ogg", "m4a", "aif", "aiff"];
+        let Some(path) = rfd::FileDialog::new()
+            .set_title("Elige el beat")
+            .add_filter("Audio", &exts)
+            .pick_file()
+        else {
+            return;
+        };
+        let Some(song) = self.files.replace(Replace::New) else {
+            self.cloud.status = "Guarda o descarta los cambios del proyecto abierto primero".into();
+            self.cloud.home = false;
+            return;
+        };
+        self.song = song;
+        if let Some(stem) = path.file_stem() {
+            self.song.title = stem.to_string_lossy().into_owned();
+        }
+        self.song_replaced(ctx);
+        self.cloud.unsaved_new = true;
+        self.cloud.home = false;
+        let file = egui::DroppedFile {
+            path: Some(path),
+            ..Default::default()
+        };
+        // Kept in My Samples, then placed as a dropped file is: a new audio channel, its clip at the playhead (bar 1).
+        if let Some(kept) = self.files.keep_dropped(&file) {
+            crate::ui::file_drag::send(ctx, vec![kept]);
+        }
+    }
+
+    fn open_ready(&mut self, ctx: &egui::Context) {
+        let Some((meta, name, bytes)) = self.cloud.ready.take() else {
+            return;
+        };
+        self.cloud.detached();
+        match self.files.open_cloud(name, bytes) {
+            Some((song, complete)) => {
+                self.song = song;
+                self.song_replaced(ctx);
+                // Only a song that opened whole saves back: a failed or partial open never overwrites the cloud's.
+                if complete {
+                    self.cloud.bound = Some(meta);
+                    self.cloud.had_clips = has_clips(&self.song);
+                } else {
+                    self.cloud.status =
+                        "La canción no se abrió completa: no se guardará sola en la nube".into();
+                }
+                self.cloud.home = false;
+                self.cloud.last_save = ctx.input(|i| i.time);
+            }
+            None => self.cloud.status = "No se pudo abrir el proyecto".into(),
+        }
+    }
+
+    /// Saves the open song back to its cloud song a while after a change, like the web's autosave.
+    /// Once the open song's changes are in the cloud, does what waits for them ([`Cloud::leaving`]); the Biblioteca
+    /// asks when they cannot be saved.
+    fn cloud_leave(&mut self, ctx: &egui::Context) {
+        if self.cloud.leaving.is_none() || self.cloud.saving.is_some() {
+            return;
+        }
+        if self.files.modified() {
+            if self.cloud.saves() && !self.cloud.failed {
+                self.cloud_save(ctx, false);
+            }
+            return;
+        }
+        match self.cloud.leaving.take() {
+            Some(Action::Open) => self.open_ready(ctx),
+            Some(Action::New) => {
+                if let Some(song) = self.files.replace(Replace::New) {
+                    self.song = song;
+                    self.song_replaced(ctx);
+                    self.cloud.unsaved_new = true;
+                }
+                self.cloud.home = false;
+            }
+            Some(Action::Beat) => self.song_from_beat(ctx),
+            Some(Action::FromBeats(name, beat)) => {
+                if let Some(song) = self.files.replace(Replace::New) {
+                    self.song = song;
+                    self.song.title = name;
+                    self.song_replaced(ctx);
+                    self.cloud.unsaved_new = true;
+                    self.cloud.beats.push(beat);
+                }
+                self.cloud.home = false;
+            }
+            _ => {}
+        }
+    }
+
+    /// Tells the files which cloud song is open, for the next start to go on with it.
+    fn keep_cloud_song(&mut self) {
+        let cloud = &self.cloud;
+        let known = match &cloud.bound {
+            Some(song) => Some((song.id.clone(), song.updated)),
+            None => cloud.unsaved_new.then(Default::default),
+        };
+        if known != self.cloud.known {
+            let song = match &self.cloud.bound {
+                Some(song) => serde_json::to_string(song).ok(),
+                None => known.is_some().then(String::new),
+            };
+            self.files.set_cloud_song(song);
+            self.cloud.known = known;
+        }
+    }
+
+    /// Whether the open song is in the cloud, in words.
+    fn save_state(&self) -> &'static str {
+        let cloud = &self.cloud;
+        match self.files.modified() {
+            _ if cloud.saving.is_some() => "Guardando…",
+            true if cloud.saves() && cloud.failed => "No se pudo guardar",
+            true if cloud.saves() => "Por guardar…",
+            true => "Cambios sin guardar",
+            false if cloud.bound.is_some() => "Guardado en la nube",
+            false => "",
+        }
+    }
+
+    /// The window's title: the song and whether it is saved.
+    fn show_saved(&mut self, ctx: &egui::Context) {
+        let mut title = String::from("YC Studio");
+        for part in [self.song.title.trim(), self.save_state()] {
+            if !part.is_empty() {
+                title = format!("{title} · {part}");
+            }
+        }
+        if title != self.cloud.title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.cloud.title = title;
+        }
+    }
+
+    fn cloud_autosave(&mut self, ctx: &egui::Context) {
+        let cloud = &self.cloud;
+        if cloud.saving.is_some() || !cloud.saves() || !self.files.modified() {
+            return;
+        }
+        let waited = ctx.input(|i| i.time) - cloud.last_save;
+        if waited < AUTOSAVE_SECS {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(AUTOSAVE_SECS - waited));
+            return;
+        }
+        self.cloud_save(ctx, false);
+    }
+
+    fn cloud_save(&mut self, ctx: &egui::Context, explicit: bool) {
+        self.cloud.last_save = ctx.input(|i| i.time);
+        let Some(api) = self.cloud.api.clone() else {
+            return;
+        };
+        let target = self.cloud.bound.clone();
+        if self.cloud.saving.is_some() || target.as_ref().is_some_and(|s| s.access == "read") {
+            return;
+        }
+        // A song without clips never replaces one with them, so a blank editor cannot overwrite a cloud song.
+        let clips = has_clips(&self.song);
+        if !clips && self.cloud.had_clips && target.is_some() {
+            self.cloud.failed = true;
+            self.cloud.status =
+                "La canción quedó vacía: no reemplaza a la que está en la nube".into();
+            return;
+        }
+        let (bytes, sounds) = match self.files.cloud_snapshot(&self.song) {
+            Ok(snapshot) => snapshot,
+            Err(e) => {
+                self.cloud.failed = true;
+                self.cloud.status = format!("No se pudo guardar: {e}");
+                return;
+            }
+        };
+        let folder = if self.cloud.tab == Tab::Projects {
+            self.cloud.folder.clone()
+        } else {
+            String::new()
+        };
+        let title = self.song.title.trim().to_owned();
+        let name = if title.is_empty() {
+            "Nueva canción".into()
+        } else {
+            title
+        };
+        self.files.saved();
+        self.cloud.had_clips = clips;
+        self.cloud.save_generation = self.cloud.generation;
+        self.cloud.saving = Some(spawn(ctx, move || {
+            api.save(target, folder, name, bytes, sounds)
+                .map(|song| Reply::Saved(song, explicit))
+        }));
+    }
+}
+
+enum Picked {
+    Folder(String),
+    Song(String),
+    Sound(String, String),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_recorded_plugin_waits_on_disk_until_it_is_uploaded() {
+        let dir = std::env::temp_dir().join(format!("yc-uploads-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let files = vec![
+            ("Pad.sfz".to_owned(), b"sfz".to_vec()),
+            ("Pad/C4.wav".to_owned(), vec![0, 255]),
+        ];
+        let plugin = Captured {
+            name: "Pad".into(),
+            source: "Synth".into(),
+            percent: Some(94),
+            files: files.clone(),
+            request: None,
+        };
+        let folder = plugin.keep(&dir).unwrap();
+        let kept = Captured::kept(&folder).unwrap();
+        assert_eq!((kept.name.as_str(), kept.percent), ("Pad", Some(94)));
+        assert_eq!((kept.source.as_str(), kept.request), ("Synth", None));
+        assert_eq!(kept.files, files);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

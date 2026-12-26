@@ -29,6 +29,7 @@ use crate::ui::preview::ClipKey;
 
 pub mod audio_editor;
 pub mod automation_editor;
+pub mod channel_rack;
 pub mod channel_settings;
 pub mod ctrl_menu;
 pub mod drum_editor;
@@ -76,6 +77,8 @@ pub enum View {
     /// The step sequencer of a channel's drum lane.
     DrumEditor(usize),
     Mixer,
+    /// The channel rack: every channel's steps and notes, over the whole screen above the transport bar.
+    ChannelRack,
     /// The automation editor of a channel's automation lane, on the clip it holds for the channel.
     AutomationEditor(usize),
     /// The audio clip editor of a channel's audio lane, on the clip it holds for the channel.
@@ -544,6 +547,7 @@ pub struct Slots {
     pub piano_roll: piano_roll::State,
     pub drum_editor: drum_editor::State,
     pub mixer: mixer::State,
+    pub channel_rack: channel_rack::State,
     pub main_menu: main_menu::State,
     pub settings_tab: settings_tab::State,
     pub keyboard_settings: keyboard_settings::State,
@@ -640,6 +644,13 @@ impl Slots {
             View::PianoRoll(channel) => piano_roll::show(&mut self.piano_roll, ui, app, channel),
             View::DrumEditor(channel) => drum_editor::show(&mut self.drum_editor, ui, app, channel),
             View::Mixer => mixer::show(&mut self.mixer, ui, app),
+            View::ChannelRack => channel_rack::show(
+                &mut self.channel_rack,
+                ui,
+                app,
+                &mut self.drum_editor,
+                &mut self.mixer,
+            ),
             View::AutomationEditor(channel) => {
                 automation_editor::show(&mut self.automation_editor, ui, app, channel)
             }

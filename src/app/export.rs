@@ -6,6 +6,7 @@
 use eframe::egui;
 
 use super::HoneydewApp;
+use super::freeze::Freezing;
 use crate::metrics::Metrics;
 use crate::project_files::export::{Done, Exporting, Job, NO_AUDIO_RATE, Split, tags};
 use crate::sample_cache;
@@ -74,6 +75,16 @@ impl HoneydewApp {
                 ctx.request_repaint();
             }
             let (export, title) = (job.export().clone(), job.title().to_owned());
+            // A freeze's render goes to its channel, not to `My Tracks`.
+            if let (Some(Freezing::Rendering(frozen)), Some(_)) = (&self.freezing, &done) {
+                let frozen = *frozen;
+                self.export_over(ctx);
+                return match done {
+                    Some(Done::File(bytes)) => self.freeze_rendered(frozen, &export, bytes),
+                    Some(Done::Failed(error)) => self.freeze_failed(&error),
+                    _ => {}
+                };
+            }
             match done {
                 None => return self.navigate(Nav::Open(Overlay::Busy { title })),
                 Some(Done::Stem(name, bytes)) => {
@@ -94,6 +105,7 @@ impl HoneydewApp {
     /// The export under way is over: its busy screen goes. One still away stops, and its job comes back to be dropped.
     fn export_over(&mut self, ctx: &egui::Context) {
         self.export = None;
+        self.freezing = None;
         ctx.request_repaint();
         self.nav
             .overlays

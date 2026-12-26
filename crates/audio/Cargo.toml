@@ -7,10 +7,13 @@ license = "GPL-3.0-or-later"
 [dependencies]
 cpal = { version = "0.18.2", features = ["wasm-bindgen"] }
 crossbeam-channel = "0.5.17"
+# The data of a mapped sound (`mapped::Sound`), which the app keeps in its module as JSON.
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.152"
 # MPL-2.0, pure Rust, wasm-clean. FLAC: bundled `.wav` assets are mostly FLAC streams. MP3 and Vorbis
 # for user samples; Ogg pages are read by `sample.rs`, so symphonia's `ogg` reader is not built. AAC in an MP4 container
 # (`.m4a`) for the tracks BandLab exports (its iPhone app exports M4A or WAV).
-symphonia = { version = "0.5.5", default-features = false, features = ["flac", "mp3", "vorbis", "isomp4", "aac"] }
+symphonia = { version = "0.5.5", default-features = false, features = ["flac", "mp3", "vorbis", "isomp4", "aac", "aiff", "pcm"] }
 # MP3 export. rusty_mp3 1.0.0 (Apache-2.0, pure Rust, no dependencies), vendored because its `MP3_*` debug
 # environment knobs change the encoder's output; the vendored copy reads none (see its Cargo.toml). Notice in
 # THIRD_PARTY_NOTICES.md.
@@ -21,6 +24,9 @@ rusty_mp3 = { path = "../../vendor/rusty_mp3", version = "=1.0.0" }
 zvidlib-vorbis-encoder = "=0.5.0"
 ogg = "=0.8.0"
 # Lemon Studio's reverb and limiter (`lemon.rs`), vendored with its plugin hosts (vendor/lemon-studio, GPL-3.0-or-later).
+# Autotune (`autotune.rs`): Skatotune's engine (ISC), vendored. Notice in THIRD_PARTY_NOTICES.md.
+skato_core = { path = "../../vendor/skatotune/skato_core" }
+skato_engine = { path = "../../vendor/skatotune/skato_engine" }
 os-engine = { path = "../../vendor/lemon-studio/os-engine" }
 # Android's AAudio performance mode is no `realtime` feature but a run-time choice of the vendored cpal's
 # (`device::set_low_latency`, vendor/cpal): Sound mode Stable or Low latency (0.5.6).
@@ -30,3 +36,7 @@ os-engine = { path = "../../vendor/lemon-studio/os-engine" }
 # THIRD_PARTY_NOTICES.md.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 signalsmith-stretch = "0.1.3"
+
+# The page's clock (`device::web_clock`).
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2.129"

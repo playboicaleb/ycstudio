@@ -2,7 +2,7 @@
 //! channel and track items, column 1 the items of the channel's primary track kind. The app carries the items out
 //! (`app/tracks.rs`).
 
-use crate::song::{ChannelKind, LaneKind, Song};
+use crate::song::{ChannelKind, LaneKind, Song, capture, freeze};
 use crate::ui::popup::PopupItem;
 
 /// The menu's items.
@@ -42,6 +42,38 @@ pub enum TrackOp {
     /// `Collapse all` / `Expand all` (Honeydew's own, #100): every track of the song collapsed or expanded.
     CollapseAll,
     ExpandAll,
+    /// `Congelar (Freeze)` / `Congelar de nuevo` (YC Studio's own): the channel rendered with its plugins to audio,
+    /// played by a channel below it while it is muted ([`crate::song::freeze`]).
+    Freeze,
+    /// `Grabar instrumento`: its instrument recorded key by key ([`crate::song::capture`]).
+    Capture,
+    /// `Descongelar`: the frozen channel gone, its source playing itself again.
+    Unfreeze,
+}
+
+/// The freeze items of channel `channel`, last in column 1: on the desktop, whose plugins the render is for (elsewhere
+/// an unfrozen channel's would go silent). A frozen channel and its source offer the same two.
+fn freeze_items(song: &Song, channel: usize) -> Vec<(TrackOp, &'static str, bool)> {
+    if cfg!(any(target_arch = "wasm32", mobile)) {
+        return Vec::new();
+    }
+    let Some(source) = freeze::source_of(song, channel) else {
+        return Vec::new();
+    };
+    let mut items = match freeze::frozen_of(song, source) {
+        Some(_) => vec![
+            (TrackOp::Freeze, "Congelar de nuevo", true),
+            (TrackOp::Unfreeze, "Descongelar", true),
+        ],
+        None => {
+            let content = freeze::has_content(&song.channels[channel]);
+            vec![(TrackOp::Freeze, "Congelar (Freeze)", content)]
+        }
+    };
+    if capture::records(song, channel) {
+        items.push((TrackOp::Capture, "Grabar instrumento", true));
+    }
+    items
 }
 
 /// The menu for track `lane` of channel `channel`. The primary track is the channel's lane 0.
@@ -56,7 +88,7 @@ pub enum TrackOp {
 ///   `Import MIDI Tracks`, `Save as MIDI`, `Burn Notes to Track`, `Add Track`; audio `Add Track`, `Sync All Samples`; drums `Load Drumset`,
 ///   `Save Drumset`, `Add StepSeq Track`, `Add Notes Track`, `Save as MIDI`. `Sync All Samples` is disabled (see
 ///   [`TrackOp`]). Notes and drums then have `Add MIDI CC track…` (issue #19); all three end with
-///   `Add Pitch Bend track` (issue #59).
+///   `Add Pitch Bend track` (issue #59), and then the freeze items ([`freeze_items`]).
 ///
 /// Empty when there is no such track.
 pub fn track_menu(song: &Song, channel: usize, lane: usize) -> Vec<PopupItem<TrackOp>> {
@@ -136,7 +168,10 @@ pub fn track_menu(song: &Song, channel: usize, lane: usize) -> Vec<PopupItem<Tra
             })
     };
     column(0, channel_items.into_iter().flatten().collect())
-        .chain(column(1, kind_items.to_vec()))
+        .chain(column(
+            1,
+            [kind_items.to_vec(), freeze_items(song, channel)].concat(),
+        ))
         .collect()
 }
 
@@ -200,6 +235,8 @@ mod tests {
     fn an_instrument_channel_adds_the_midi_items_burn_notes_and_add_track() {
         let song = song();
         for channel in [1, 5, 7] {
+            // An empty rack has no instrument to record.
+            let records = (channel == 1).then_some((1, "Grabar instrumento", true));
             let want: Vec<_> = (CHANNEL.iter().copied())
                 .chain([
                     (1, "Import MIDI Tracks", true),
@@ -208,7 +245,9 @@ mod tests {
                     (1, "Add Track", true),
                     (1, "Add MIDI CC track…", true),
                     (1, "Add Pitch Bend track", true),
+                    (1, "Congelar (Freeze)", false),
                 ])
+                .chain(records)
                 .collect();
             assert_eq!(menu(&song, channel, 0), want, "{channel}");
         }
@@ -225,6 +264,7 @@ mod tests {
                 (1, "Save as MIDI", true),
                 (1, "Add MIDI CC track…", true),
                 (1, "Add Pitch Bend track", true),
+                (1, "Congelar (Freeze)", false),
             ])
             .collect();
         assert_eq!(menu(&song(), 2, 0), want);
@@ -239,6 +279,7 @@ mod tests {
                     (1, "Add Track", true),
                     (1, "Sync All Samples", false),
                     (1, "Add Pitch Bend track", true),
+                    (1, "Congelar (Freeze)", false),
                 ])
                 .collect();
             assert_eq!(menu(&song, channel, 0), want, "{channel}");
@@ -340,7 +381,8 @@ mod tests {
                 AddNotesTrack,
                 SaveMidi,
                 AddCcTrack,
-                AddPitchTrack
+                AddPitchTrack,
+                Freeze
             ]
         );
     }

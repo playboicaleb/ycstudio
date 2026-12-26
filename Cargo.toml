@@ -99,11 +99,16 @@ objc2-ui-kit = { version = "0.2.2", default-features = false, features = ["std",
 
 [target.'cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))'.dependencies]
 rfd = "0.17.2"
+# What the web pane and the app send each other (`app/cloud/pane.rs`). Already in the tree through reqwest.
+base64 = "0.22"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "cookies", "rustls-tls"] }
 pollster = "0.4.0"
 # Third-party plugin hosting (VST3, VST2, CLAP), desktop only: Lemon Studio's hosts, vendored (vendor/lemon-studio);
 # `os-host` and `os-clap` above, which the built-in plugins need everywhere.
 os-vst3 = { path = "vendor/lemon-studio/os-vst3" }
 os-vst2 = { path = "vendor/lemon-studio/os-vst2" }
+# `Mapear perillas`: the plugin plays in a process of its own (`plugins::mapping`).
+honeydew-mapper = { path = "crates/mapper" }
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd", target_os = "macos", target_os = "windows"))'.dependencies]
 getrandom = "0.3.4"
@@ -133,7 +138,9 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphic
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSGeometry", "NSString"] }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSWindow", "NSView"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSGraphics", "NSResponder", "NSWindow", "NSView"] }
+# The Beats and Solicitudes sections, the cloud library's own page in the window (`app/cloud/pane.rs`).
+honeydew-webpane = { path = "crates/webpane" }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # Already in the tree through eframe's egui-winit, which opens links with it. `hardened`: only http(s) URLs open, never
@@ -184,6 +191,32 @@ opt-level = 3
 
 # The Vorbis encoder at opt-level 0 runs at about 3x real time; dev builds and tests optimise it too.
 [profile.dev.package.zvidlib-vorbis-encoder]
+opt-level = 3
+
+# Skatotune's engine (Autotune) searches the pitch by FFT: slow at opt-level 0 too.
+[profile.dev.package.skato_core]
+opt-level = 3
+
+[profile.dev.package.skato_detect]
+opt-level = 3
+
+[profile.dev.package.skato_control]
+opt-level = 3
+
+[profile.dev.package.skato_shift]
+opt-level = 3
+
+[profile.dev.package.skato_engine]
+opt-level = 3
+
+# So do the plugin maps (`automap_make`, `autotune_map`), which render and compare hundreds of recordings.
+[profile.dev.package.honeydew-audio]
+opt-level = 2
+
+[profile.dev.package.rustfft]
+opt-level = 3
+
+[profile.dev.package.realfft]
 opt-level = 3
 
 # Signalsmith Stretch's C++ (clip stretching, #210) at -O0 is many times slower; dev builds and tests optimise it too.

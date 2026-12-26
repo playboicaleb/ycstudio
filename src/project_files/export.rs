@@ -443,6 +443,8 @@ impl ProjectFiles {
             | FileEvent::Located(_)
             | FileEvent::Folder(_)
             | FileEvent::Copied(_)
+            | FileEvent::Library(_)
+            | FileEvent::Fetched(..)
             | FileEvent::SaveCancelled(_) => {}
         }
     }
@@ -471,7 +473,7 @@ impl ProjectFiles {
     /// the user folder, any other's [`Self::outside_name`].
     /// Honeydew change (#144): a sample from a library folder, which a song names by its own path, goes in by its
     /// [`Self::outside_name`] too, the song relinked to that file in the user folder.
-    fn user_files_of(&self, song: &mut Song) -> (BTreeMap<String, Vec<u8>>, usize) {
+    pub(super) fn user_files_of(&self, song: &mut Song) -> (BTreeMap<String, Vec<u8>>, usize) {
         let (read, found) = (sample_cache::reader(self), RefCell::new(BTreeMap::new()));
         let left_out = RefCell::new(std::collections::BTreeSet::new());
         let library = RefCell::new(Vec::new());

@@ -6,7 +6,25 @@
 //! whole ring behind skips ahead and counts an overrun. Nothing on the producer's or a reader's path allocates or locks.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering, fence};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering, fence};
+
+/// When the next frame the output renders is heard, in seconds on the clock the input is stamped with
+/// ([`InputRing::stamp`]), as f64 bits; NaN where no output says (every native build). The web's output callback sets
+/// it before each block (`crate::device`), so that a take can start at the input that answers what was heard.
+static HEARD: AtomicU64 = AtomicU64::new(f64::NAN.to_bits());
+
+/// Sets when the next frame rendered is heard.
+pub fn set_heard(at: f64) {
+    HEARD.store(at.to_bits(), Ordering::Relaxed);
+}
+
+/// The most frames a take may start late by, in seconds: past it the clocks are taken to be wrong.
+const MAX_LATENCY_S: f64 = 1.0;
+/// How much the stamps' origin may drift later at each stamp, in seconds: it follows the input that comes earliest,
+/// so an event the page's thread delayed does not move it.
+const STAMP_DRIFT_S: f64 = 0.0002;
+/// A stamp this much later than the others, in seconds, starts the origin afresh: the input had paused.
+const STAMP_GAP_S: f64 = 0.25;
 
 /// Slots in the 25 ms peak history. The one the producer writes next is never read, so [`InputRing::peak`] holds
 /// `PEAK_SLOTS − 1` windows: more than the 48 the rack meter draws.
@@ -37,6 +55,12 @@ pub struct InputRing {
     failed: AtomicBool,
     /// Honeydew change (#129): the recording's input gain, linear, as f32 bits; every sample pushed is scaled by it.
     gain: AtomicU32,
+    /// When frame 0 came in at the microphone, in seconds, as f64 bits; NaN until a [`Self::stamp`].
+    origin: AtomicU64,
+    /// Frames added to what the clocks say, from a calibration ([`Self::set_trim`]).
+    trim: AtomicI32,
+    /// The trim the last calibration found; `i32::MIN` for none ([`Self::take_measured`]).
+    measured: AtomicI32,
 }
 
 fn atomics(len: usize) -> Box<[AtomicU32]> {
@@ -62,6 +86,9 @@ impl InputRing {
             peaks_done: AtomicU64::new(0),
             failed: AtomicBool::new(false),
             gain: AtomicU32::new(1f32.to_bits()),
+            origin: AtomicU64::new(f64::NAN.to_bits()),
+            trim: AtomicI32::new(0),
+            measured: AtomicI32::new(i32::MIN),
         }
     }
 
@@ -122,6 +149,52 @@ impl InputRing {
         }
         self.fill.store(fill as u64, Ordering::Relaxed);
         self.written.store(end, Ordering::Release);
+    }
+
+    /// The newest frame came in at the microphone at `at`, in seconds: the producer's call after a push, where its host
+    /// tells the time. The producer's thread may be late, never early, so the earliest stamps count.
+    pub fn stamp(&self, at: f64) {
+        let origin = at - self.written() as f64 / f64::from(self.rate);
+        let last = f64::from_bits(self.origin.load(Ordering::Relaxed));
+        let next = if last.is_nan() || origin > last + STAMP_GAP_S {
+            origin
+        } else {
+            origin.min(last + STAMP_DRIFT_S)
+        };
+        self.origin.store(next.to_bits(), Ordering::Relaxed);
+    }
+
+    /// How many frames after ring frame `pos` the input that sounds with what is heard at `heard` comes in, by the
+    /// clocks alone. `None` without both clocks.
+    fn latency_at(&self, pos: u64, heard: f64) -> Option<i32> {
+        let origin = f64::from_bits(self.origin.load(Ordering::Relaxed));
+        let seconds = heard - origin - pos as f64 / f64::from(self.rate);
+        (seconds.abs() <= MAX_LATENCY_S).then(|| (seconds * f64::from(self.rate)).round() as i32)
+    }
+
+    /// [`Self::latency_at`] for the output's next frame, the input read from `pos` on with it.
+    pub fn latency(&self, pos: u64) -> Option<i32> {
+        self.latency_at(pos, f64::from_bits(HEARD.load(Ordering::Relaxed)))
+    }
+
+    /// Frames the clocks do not see (the speaker's and the microphone's own), from a calibration.
+    pub fn set_trim(&self, frames: i32) {
+        self.trim.store(frames, Ordering::Relaxed);
+    }
+
+    pub fn trim(&self) -> i32 {
+        self.trim.load(Ordering::Relaxed)
+    }
+
+    /// A calibration measured `frames` more than the clocks say.
+    pub fn set_measured(&self, frames: i32) {
+        self.measured.store(frames, Ordering::Relaxed);
+    }
+
+    /// The trim the last calibration found, once.
+    pub fn take_measured(&self) -> Option<i32> {
+        let frames = self.measured.swap(i32::MIN, Ordering::Relaxed);
+        (frames != i32::MIN).then_some(frames)
     }
 
     fn close_window(&self) {

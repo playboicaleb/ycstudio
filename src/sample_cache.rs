@@ -15,9 +15,9 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use honeydew_audio::builtin_drums::builtin;
+use honeydew_audio::builtin_drums;
 use honeydew_audio::drums::{
     PadSample, STREAM_FRAMES, Stream, Stretching, stretch, stretch_frames,
 };
@@ -729,6 +729,25 @@ struct Met {
     soundfonts: HashSet<SampleKey>,
     stretched: HashSet<StretchKey>,
     shapes: HashSet<SampleKey>,
+}
+
+/// [`builtin_drums::builtin`], kept: making one takes milliseconds, and each autosave walks the whole song on a cache of
+/// its own. The last ones made only, as each holds up to 3 s of sound.
+fn builtin(folder: &str) -> Option<SampleData> {
+    const KEPT: usize = 32;
+    static MADE: Mutex<Vec<(String, SampleData)>> = Mutex::new(Vec::new());
+    let mut made = MADE.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(at) = made.iter().position(|(name, _)| name == folder) {
+        let kept = made.remove(at);
+        made.push(kept);
+    } else {
+        let sample = builtin_drums::builtin(folder)?;
+        if made.len() == KEPT {
+            made.remove(0);
+        }
+        made.push((folder.to_owned(), sample));
+    }
+    made.last().map(|(_, sample)| sample.clone())
 }
 
 /// What the reference walk hands a song's samples to, during [`SampleCache::load`].

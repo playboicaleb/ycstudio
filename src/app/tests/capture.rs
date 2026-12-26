@@ -1,0 +1,672 @@
+//! The track menu's instrument recording: the SFZ it leaves, what the SoundFont Player makes of it, and an instrument
+//! that makes no sound.
+
+use super::*;
+use crate::project_files::mem::MemFiles;
+use crate::song::ModuleInstance;
+use crate::ui::track_menu::TrackOp;
+
+fn capture(kind: SynthKind) -> Rig {
+    let mut rig = Rig::new();
+    rig.app.files = ProjectFiles::with_provider(Box::new(MemFiles::default()));
+    let mut song = Song::default();
+    song.add_channel(ChannelKind::Synth(kind));
+    song.channels[1].name = "Mi pad".into();
+    rig.app.song = song;
+    rig.app.song_edited(SongEdit::Replaced, 0);
+    rig.app.files.saved();
+    rig.frame(vec![]);
+    rig.app.track_op(1, 0, TrackOp::Capture, 0);
+    for _ in 0..1_000_000 {
+        if rig.app.recording.is_none() {
+            break;
+        }
+        rig.frame(vec![]);
+    }
+    assert!(rig.app.recording.is_none(), "it ends");
+    rig.frame(vec![]);
+    rig
+}
+
+fn message(rig: &Rig) -> Vec<String> {
+    match rig.overlays().last() {
+        Some(Overlay::Message { lines, .. }) => lines.clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_recorded_synth_plays_like_itself_in_the_soundfont_player() {
+    let rig = capture(SynthKind::MiniSynth);
+    let lines = message(&rig);
+    assert_eq!(lines[0], "«Mi pad» quedó grabado", "{lines:?}");
+    let files = &rig.app.files;
+    let path = files
+        .soundfonts_dir()
+        .unwrap()
+        .join("Grabados/MiniSynth/Mi pad.sfz");
+    let text = files.read_user_file(&path).unwrap();
+    let percent = ProjectFiles::captured_likeness(&text).expect("measured");
+    assert!(percent >= 85, "{percent}% {lines:?}");
+    // The song is as it was: the recording adds a sound to the library, not an edit.
+    assert_eq!(rig.app.song.channels.len(), 2);
+    assert!(rig.app.song.channels[1].lanes[0].clips.is_empty());
+}
+
+#[test]
+fn an_instrument_without_sound_leaves_nothing() {
+    let rig = capture(SynthKind::SoundFontPlayer);
+    assert!(message(&rig)[0].contains("no suena"), "{:?}", message(&rig));
+    let dir = rig.app.files.soundfonts_dir().unwrap();
+    assert!(
+        rig.app
+            .files
+            .read_user_file(&dir.join("Grabados/Mi pad.sfz"))
+            .is_err()
+    );
+}
+
+/// The web: the library's page opens the editor to play a recorded instrument, whose files come one by one.
+#[test]
+fn a_plugin_from_the_cloud_comes_whole_and_gets_a_channel() {
+    let mem = MemFiles::default();
+    let sfz = "\u{1}plugins/Pad (@ana)/Pad.sfz";
+    {
+        let mut cloud = mem.0.borrow_mut();
+        let text = b"<region> sample=Pad/C3.ogg pitch_keycenter=60".to_vec();
+        cloud.cloud.insert(sfz.into(), text);
+        (cloud.cloud).insert("\u{1}plugins/Pad (@ana)/Pad/C3.ogg".into(), b"ogg".to_vec());
+        cloud.cloud.insert("Kit/kick.wav".into(), b"wav".to_vec());
+        cloud
+            .cloud
+            .insert("\u{1}plugins/../out.sfz".into(), b"no".to_vec());
+        cloud
+            .cloud
+            .insert(format!("\u{1}use/{sfz}"), b"not a file".to_vec());
+    }
+    let mut rig = Rig::new();
+    rig.app.files = ProjectFiles::with_provider(Box::new(mem.clone()));
+    rig.app.song = Song::default();
+    mem.list_cloud();
+    rig.frame(vec![]);
+    let dir = rig.app.files.soundfonts_dir().unwrap();
+    let path = dir.join("Grabados/Pad (@ana)/Pad.sfz");
+    assert!(rig.app.files.fetching(&path));
+    assert_eq!(rig.app.song.channels.len(), 1, "not before it is here");
+    let mut asked = mem.0.borrow().fetches.clone();
+    asked.sort();
+    assert_eq!(
+        asked,
+        [
+            "\u{1}plugins/Pad (@ana)/Pad.sfz",
+            "\u{1}plugins/Pad (@ana)/Pad/C3.ogg"
+        ]
+    );
+    mem.deliver();
+    rig.frame(vec![]);
+    rig.frame(vec![]);
+    assert_eq!(rig.app.song.channels.len(), 2);
+    let channel = &rig.app.song.channels[1];
+    assert_eq!(channel.name, "Pad");
+    let data = channel.rack.modules[0].file.custom_data.as_deref();
+    let sf2d = crate::flm::sf2d::Sf2d::read(data.unwrap()).unwrap();
+    assert_eq!(rig.app.files.library_path(&sf2d.path), Some(path));
+    rig.frame(vec![]);
+    assert_eq!(rig.app.song.channels.len(), 2, "once");
+}
+
+/// The web: an `.flp` whose plugin does not run here plays the user's recorded copy of it, its notes as they were.
+#[test]
+fn an_flp_plays_the_recorded_copy_of_its_plugin() {
+    use crate::flp::tests::{ev, flp, note, utf16};
+    use crate::flp::{Value, id};
+    // "Kick" asks for a drum stand-in, which turns the notes into hits.
+    let wrapper = {
+        let mut state = 10u32.to_le_bytes().to_vec();
+        state.extend(54u32.to_le_bytes());
+        state.extend(16u64.to_le_bytes());
+        state.extend(b"FabFilter Twin 2");
+        Value::var(state)
+    };
+    let project = flp(
+        96,
+        vec![
+            ev(id::VERSION, Value::var(b"24.2.2.4597\0".to_vec())),
+            ev(id::PAT_NEW, Value::U16(1)),
+            ev(id::PAT_NOTES, Value::var(note(0, 0, 96, 67, 100))),
+            ev(id::CH_NEW, Value::U16(0)),
+            ev(id::CH_TYPE, Value::U8(2)),
+            ev(id::PLUGIN_NAME, utf16("Fruity Wrapper")),
+            ev(id::DISPLAY_NAME, utf16("Kick Lead")),
+            ev(id::PLUGIN_STATE, wrapper),
+        ],
+    );
+    let mem = MemFiles::with_file("Song.flp", &project);
+    let sfz = "\u{1}plugins/Kick Lead/Kick Lead.sfz";
+    {
+        let mut cloud = mem.0.borrow_mut();
+        let text = b"<region> sample=Kick Lead/C3.ogg pitch_keycenter=60".to_vec();
+        cloud.cloud.insert(sfz.into(), text);
+        cloud
+            .cloud
+            .insert(format!("\u{1}source/Twin 2{sfz}"), b"not a file".to_vec());
+    }
+    let mut rig = Rig::new();
+    rig.app.files = ProjectFiles::with_provider(Box::new(mem.clone()));
+    rig.app.song = Song::default();
+    rig.app.files.open();
+    rig.frame(vec![]);
+    rig.frame(vec![]);
+    let kind = |rig: &Rig| rig.app.song.channels[1].kind;
+    assert_eq!(kind(&rig), ChannelKind::Drums, "the stand-in");
+    mem.list_cloud();
+    rig.frame(vec![]);
+    assert_eq!(mem.0.borrow().fetches, [sfz]);
+    assert_eq!(kind(&rig), ChannelKind::Drums, "not before it is here");
+    mem.deliver();
+    rig.frame(vec![]);
+    rig.frame(vec![]);
+    // The plugin itself with the copy in it: where it is installed, it plays.
+    let channel = &rig.app.song.channels[1];
+    let module = &channel.rack.modules[0];
+    assert_eq!(module.type_id, crate::song::plugin::PLUGIN_INSTRUMENT);
+    assert_eq!(module.title(), "FabFilter Twin 2");
+    let data = module.file.custom_data.as_deref();
+    let sf2d = crate::flm::sf2d::Sf2d::read(data.unwrap()).unwrap();
+    let dir = rig.app.files.soundfonts_dir().unwrap().join("Grabados");
+    let path = dir.join("Kick Lead/Kick Lead.sfz");
+    assert_eq!(rig.app.files.library_path(&sf2d.path), Some(path));
+    let clips = &channel.lanes[0].clips;
+    assert!(
+        clips
+            .iter()
+            .flat_map(|c| &c.events)
+            .all(|e| matches!(e, crate::song::Event::Note { key: 67, .. }))
+    );
+    assert!(clips.iter().any(|c| !c.events.is_empty()));
+    // The SoundFont Player's picker lists the copy's folder.
+    let library = rig.app.files.preset_library(&["sfz"]);
+    let listed = library.list(Some(&dir)).unwrap();
+    assert!(listed.iter().any(|e| e.is_folder && e.name == "Kick Lead"));
+}
+
+/// An imitated corrector from the cloud: its preset is read at once, for the Autotune's picker, and opens on a voice's
+/// channel.
+#[test]
+fn an_imitated_corrector_from_the_cloud_gets_a_voice_channel() {
+    use honeydew_audio::autotune::{AUTOTUNE, RETUNE};
+    let mut module = crate::song::ModuleInstance::new(AUTOTUNE, 0);
+    module.params[RETUNE] = 0.4;
+    let preset = "\u{1}plugins/Auto (@ana)/Auto.flmpst";
+    let mem = MemFiles::default();
+    {
+        let mut cloud = mem.0.borrow_mut();
+        let bytes = crate::flm::write_preset(&module).unwrap();
+        cloud.cloud.insert(preset.into(), bytes);
+        (cloud.cloud).insert(format!("\u{1}use/{preset}"), b"not a file".to_vec());
+    }
+    let mut rig = Rig::new();
+    rig.app.files = ProjectFiles::with_provider(Box::new(mem.clone()));
+    rig.app.song = Song::default();
+    mem.list_cloud();
+    rig.frame(vec![]);
+    assert_eq!(mem.0.borrow().fetches, [preset]);
+    mem.deliver();
+    rig.frame(vec![]);
+    rig.frame(vec![]);
+    let files = &rig.app.files;
+    let path = (files.captured_presets().unwrap()).join("Auto (@ana)/Auto.flmpst");
+    assert!(files.read_user_file(&path).is_ok_and(|b| !b.is_empty()));
+    assert_eq!(rig.app.song.channels.len(), 2);
+    let channel = &rig.app.song.channels[1];
+    assert!(channel.kind == ChannelKind::AudioClip && channel.name == "Auto");
+    let ours = &channel.rack.modules[0];
+    assert_eq!((ours.type_id, ours.params[RETUNE]), (AUTOTUNE, 0.4));
+    // Its knobs are what the user sees.
+    assert_eq!(rig.overlays(), [Overlay::Rack(1)]);
+}
+
+/// A sound is recorded by itself once: what tells one from another is where its instrument's knobs are, not its notes
+/// or its strip.
+#[cfg(desktop)]
+#[test]
+fn a_sound_is_told_by_its_rack_alone() {
+    use crate::song::capture::sound;
+    let mut song = Song::default();
+    song.add_channel(ChannelKind::Synth(SynthKind::MiniSynth));
+    let first = sound(&song.channels[1]);
+    song.channels[1].params.0[0] = 0.2;
+    song.channels[1].name = "Otro".into();
+    song.channels[1].lanes[0].add_clip(0, 4.0);
+    assert_eq!(sound(&song.channels[1]), first);
+    song.channels[1].rack.modules[0].params[3] = 0.123;
+    assert_ne!(sound(&song.channels[1]), first);
+}
+
+/// `Imitar autotune` on the effect module `effect` of a channel that sings a melody, to its end.
+#[cfg(desktop)]
+fn imitate(effect: impl FnOnce(&mut crate::song::Channel) -> i32) -> Rig {
+    let mut rig = Rig::new();
+    rig.app.files = ProjectFiles::with_provider(Box::new(MemFiles::default()));
+    let mut song = Song::default();
+    song.add_channel(ChannelKind::Synth(SynthKind::MiniSynth));
+    let channel = &mut song.channels[1];
+    let mut lane = crate::song::Lane::new(crate::song::LaneKind::Notes);
+    let clip = lane.add_clip(0, 6.0);
+    clip.events = ([57u8, 60, 58, 64, 61, 62].into_iter().zip(0..))
+        .map(|(key, i)| crate::song::Event::Note {
+            pos: i * crate::song::PPQ,
+            len_beats: 0.9,
+            key,
+            velocity: 200,
+            pan: 127,
+            slide: false,
+        })
+        .collect();
+    channel.lanes = vec![lane];
+    let module = effect(channel);
+    let id = channel.id;
+    rig.app.song = song;
+    rig.app.song_edited(SongEdit::Replaced, 0);
+    rig.app.files.saved();
+    rig.frame(vec![]);
+    rig.app.files.imitate = Some((id, module));
+    let from = std::time::Instant::now();
+    rig.frame(vec![]);
+    while rig.app.recording.is_some() && from.elapsed().as_secs() < 300 {
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        rig.frame(vec![]);
+    }
+    assert!(rig.app.recording.is_none(), "it ends");
+    rig.frame(vec![]);
+    rig
+}
+
+#[cfg(desktop)]
+#[test]
+fn an_imitated_corrector_is_a_preset_of_our_autotune() {
+    use honeydew_audio::autotune::{AUTOTUNE, KEY, SCALE, TRANSPOSE};
+    let rig = imitate(|channel| {
+        let id = channel.rack.add(AUTOTUNE);
+        let params = &mut channel.rack.get_mut(id).unwrap().params;
+        (params[KEY], params[SCALE], params[TRANSPOSE]) = (0.0, 1.0 / 23.0, 0.5 + 3.0 / 24.0);
+        id
+    });
+    let lines = message(&rig);
+    assert_eq!(
+        lines[0], "«Copia de mi Autotune» quedó imitado",
+        "{lines:?}"
+    );
+    let files = &rig.app.files;
+    let path = files
+        .captured_presets()
+        .unwrap()
+        .join("Copia de mi Autotune.flmpst");
+    let preset = files.read_user_file(&path).unwrap();
+    let found = crate::flm::read_preset(&preset, Some(AUTOTUNE)).unwrap();
+    assert!((found.params[TRANSPOSE] - 0.625).abs() < 0.01, "{found:?}");
+    assert!((found.params[SCALE] - 1.0 / 23.0).abs() < 0.01, "{found:?}");
+    assert_eq!(rig.app.song.channels.len(), 2, "the song is as it was");
+}
+
+/// A plugin that is not installed here plays the copy its module carries, which a save keeps and the song's sounds have.
+#[test]
+fn a_missing_plugin_plays_the_copy_it_carries() {
+    use crate::song::plugin::{PLUGIN_INSTRUMENT, PluginRef};
+    let mut rig = capture(SynthKind::MiniSynth);
+    let dir = rig.app.files.soundfonts_dir().unwrap();
+    let path = dir.join("Grabados/MiniSynth/Mi pad.sfz");
+    let data = crate::flm::sf2d::Sf2d {
+        path: rig.app.files.shorthand(&path).unwrap(),
+        patch: 0,
+    };
+    let mut module = crate::song::ModuleInstance::new(PLUGIN_INSTRUMENT, 7);
+    module.file.plugin = Some(Box::new(PluginRef {
+        format: "vst3".into(),
+        id: "00".into(),
+        name: "Not Here".into(),
+        state: b"knobs".as_slice().into(),
+        ..PluginRef::default()
+    }));
+    module.file.custom_data = Some(data.write(None).unwrap());
+    let song = &mut rig.app.song;
+    song.channels[1].kind = ChannelKind::Instrument;
+    song.channels[1].rack.modules = vec![module];
+    let clip = song.channels[1].lanes[0].add_clip(0, 4.0);
+    clip.events.push(crate::song::Event::Note {
+        pos: 0,
+        len_beats: 2.0,
+        key: 60,
+        velocity: 200,
+        pan: 127,
+        slide: false,
+    });
+    rig.frame(vec![]);
+    let told = crate::plugins::take_notices();
+    assert!(told.is_empty(), "it plays: {told:?}");
+    let bytes = crate::flm::write(&rig.app.song).unwrap();
+    let song = crate::flm::read(&bytes).unwrap();
+    let kept = &song.channels[1].rack.modules[0].file;
+    assert_eq!(&*kept.plugin.as_ref().unwrap().state, b"knobs");
+    let mut samples = crate::sample_cache::SampleCache::default();
+    samples.load(&song, &crate::sample_cache::reader(&rig.app.files));
+    let spec = crate::render::RenderSpec {
+        range: crate::render::RenderRange::Full,
+        remainder: crate::render::Remainder::Cut,
+        normalize: false,
+        high_quality: false,
+        rate: 44_100,
+        solo: None,
+        master_effects: true,
+    };
+    let render = crate::render::Render::new(&song, &samples, spec).unwrap();
+    let mut stream = render.finish().unwrap();
+    let mut loud = 0.0f32;
+    while !stream.done() {
+        for x in stream.step().into_iter().flatten().flatten() {
+            loud = loud.max(x.abs());
+        }
+    }
+    assert!(loud > 0.01, "{loud}");
+}
+
+/// A mapped plugin's card: its presets load, are heard, saved and deleted; `General` is not.
+#[cfg(desktop)]
+#[test]
+fn a_mapped_plugin_keeps_its_presets() {
+    use crate::plugins::cloud;
+    use crate::song::plugin::{PLUGIN_INSTRUMENT, PluginRef};
+    use crate::ui::rack::PresetAsk;
+    let map = honeydew_audio::automap::Map {
+        plugin: "Hybrid Test".into(),
+        ..Default::default()
+    };
+    let mut rig = Rig::new();
+    let user = std::env::temp_dir().join(format!("yc-presets-{}", std::process::id()));
+    rig.app.files = ProjectFiles::on_disk(&user);
+    let mut module = crate::song::ModuleInstance::new(PLUGIN_INSTRUMENT, 0);
+    module.params = vec![0.0, 0.25];
+    module.file.custom_data = Some(map.write());
+    module.file.plugin = Some(Box::new(PluginRef {
+        name: "Hybrid Test".into(),
+        ..PluginRef::default()
+    }));
+    for (name, value) in [("Whistle", 0.75), ("General", 0.25)] {
+        module.params[1] = value;
+        module.file.preset_name = name.into();
+        (rig.app.keep_preset("Hybrid Test", name, Some(80), &module)).unwrap();
+    }
+    let names = || -> Vec<String> { cloud::of("Hybrid Test").into_iter().map(|p| p.1).collect() };
+    assert_eq!(names(), ["General", "Whistle"]);
+    let listed: Vec<_> = (cloud::list().iter())
+        .filter(|p| p.name.contains("Hybrid Test"))
+        .map(|p| p.name)
+        .collect();
+    assert_eq!(listed, ["Hybrid Test"], "one plugin in the menus");
+
+    let kind = crate::song::ChannelKind::Synth(SynthKind::SoundFontPlayer);
+    let index = (rig.app.song).insert_channel(1, kind).unwrap();
+    let channel = &mut rig.app.song.channels[index];
+    channel.rack.modules.clear();
+    let id = channel.rack.add(PLUGIN_INSTRUMENT);
+    channel.rack.get_mut(id).unwrap().load_preset(module);
+    let channel = channel.id;
+    let uid = |name: &str| {
+        (cloud::of("Hybrid Test").iter())
+            .find(|p| p.1 == name)
+            .unwrap()
+            .0
+    };
+    let of = |rig: &Rig| {
+        let module = rig.app.song.channels[index].rack.get(id).unwrap();
+        (module.file.preset_name.clone(), module.params[1])
+    };
+    rig.app.files.preset_asked = Some((channel, id, PresetAsk::Hear(uid("Whistle"))));
+    rig.frame(vec![]);
+    assert!(rig.app.gated.iter().any(|g| (g.1, g.2) == (index, 60)));
+    assert_eq!(
+        of(&rig),
+        ("General".into(), 0.25),
+        "audition leaves the project untouched"
+    );
+    rig.app.files.preset_asked = Some((channel, id, PresetAsk::Load(uid("Whistle"))));
+    rig.frame(vec![]);
+    assert_eq!(of(&rig), ("Whistle".into(), 0.75));
+
+    let source = rig.app.song.channels[index].rack.get(id).unwrap().clone();
+    let source = crate::project_files::PresetSource::Module(source);
+    rig.app.files.ask_preset(source, channel);
+    assert!(!rig.app.files.save_preset("general"), "it stays as it was");
+    rig.app.files.message = None;
+    assert!(rig.app.files.save_preset("Mi lead"));
+    rig.frame(vec![]);
+    assert_eq!(names(), ["General", "Mi lead", "Whistle"]);
+    assert_eq!(of(&rig).0, "Mi lead");
+
+    for name in ["General", "Whistle"] {
+        rig.app.files.preset_asked = Some((channel, id, PresetAsk::Delete(uid(name))));
+        rig.frame(vec![]);
+    }
+    assert_eq!(names(), ["General", "Mi lead"]);
+    // The next start finds them on disk.
+    for (uid, _) in cloud::of("Hybrid Test") {
+        cloud::remove(uid);
+    }
+    rig.app.files.list_mapped();
+    assert_eq!(names(), ["General", "Mi lead"]);
+    let _ = std::fs::remove_dir_all(user);
+}
+
+/// A song's instrument plugin takes the user's map of it by itself, and a better one once it is mapped again; never a
+/// worse one.
+#[test]
+fn a_songs_plugin_takes_its_map_and_a_better_one() {
+    use crate::plugins::{cloud, maps};
+    use crate::song::plugin::{PLUGIN_INSTRUMENT, PluginRef};
+    let mapped = |likeness: f32| {
+        let map = honeydew_audio::automap::Map {
+            plugin: "Link Test".into(),
+            likeness,
+            ..Default::default()
+        };
+        let mut module = crate::song::ModuleInstance::new(PLUGIN_INSTRUMENT, 0);
+        module.params = vec![0.0, 0.25];
+        module.file.preset_name = "General".into();
+        module.file.custom_data = Some(map.write());
+        module.file.plugin = Some(Box::new(PluginRef {
+            name: "Link Test".into(),
+            params: [Default::default()].into(),
+            ..PluginRef::default()
+        }));
+        module
+    };
+    let list = |likeness| {
+        let module = mapped(likeness);
+        let data = module.file.custom_data.clone();
+        let path = "\u{1}plugins/Link Test/General/General.flmpst";
+        let kind = cloud::Kind::Preset(std::sync::Arc::new(module));
+        cloud::register(path, "Link Test: General", true, kind);
+        data
+    };
+    let mut song = Song::default();
+    let kind = ChannelKind::Synth(SynthKind::SoundFontPlayer);
+    let index = song.insert_channel(1, kind).unwrap();
+    let rack = &mut song.channels[index].rack;
+    rack.modules.clear();
+    let id = rack.add(PLUGIN_INSTRUMENT);
+    let mut plain = mapped(0.0);
+    plain.file.custom_data = None;
+    plain.params[1] = 0.6;
+    rack.get_mut(id).unwrap().load_preset(plain);
+    assert!(!maps::link(&mut song), "not mapped yet");
+    let of = |song: &Song| {
+        let module = song.channels[index].rack.get(id).unwrap();
+        (module.file.custom_data.clone(), module.params[1])
+    };
+    let first = list(0.3);
+    assert!(maps::link(&mut song) && !maps::link(&mut song));
+    assert_eq!(of(&song), (first, 0.6), "its knobs stay");
+    let better = list(0.8);
+    assert!(maps::link(&mut song));
+    assert_eq!(of(&song), (better.clone(), 0.6));
+    list(0.5);
+    assert!(!maps::link(&mut song));
+    assert_eq!(of(&song).0, better);
+}
+
+/// An equalizer that is not here plays by its map, its card shows its knobs, and a song keeps it.
+#[test]
+fn a_mapped_equalizer_plays_without_the_plugin() {
+    use crate::plugins::maps;
+    use crate::song::plugin::{PLUGIN_EFFECT, PluginRef};
+    use honeydew_audio::eqmap::{Knob, Map, POINTS};
+    let map = Map {
+        plugin: "Eq Test".into(),
+        stands: vec![0.5, 0.25],
+        base: vec![0.0; POINTS],
+        knobs: vec![Knob {
+            param: 1,
+            name: "Gain".into(),
+            texts: vec!["-18 dB".into(), "0 dB".into(), "18 dB".into()],
+        }],
+        likeness: 0.9,
+        ..Map::default()
+    };
+    let mut song = Song::default();
+    let rack = &mut song.channels[0].rack;
+    rack.modules.clear();
+    let id = rack.add(PLUGIN_EFFECT);
+    let module = rack.get_mut(id).unwrap();
+    module.params = vec![1.0, 0.5, 1.0];
+    module.file.custom_data = map.write();
+    module.file.plugin = Some(Box::new(PluginRef {
+        name: "Eq Test".into(),
+        ..PluginRef::default()
+    }));
+    assert!(maps::has(module) && maps::corrector(module).is_none());
+    let knobs = maps::knobs(module).unwrap();
+    assert_eq!((knobs.len(), knobs[0].param), (1, 2));
+    assert_eq!(knobs[0].text(1.0), "18 dB");
+    assert!(crate::audio_bridge::SongAudioBridge::new(&song, 48_000.0).is_ok());
+
+    let read = crate::flm::read(&crate::flm::write(&song).unwrap()).unwrap();
+    let kept = maps::equalizer(&read.channels[0].rack.modules[0]).unwrap();
+    assert_eq!(kept, map);
+}
+
+/// A map is in a song's file once, whatever number of its modules play it, and in its plugin's general preset once.
+#[test]
+fn a_map_is_kept_once() {
+    use crate::plugins::{cloud, maps};
+    use crate::song::plugin::{PLUGIN_INSTRUMENT, PluginRef};
+    let map = honeydew_audio::automap::Map {
+        plugin: "Once Test".into(),
+        others: vec![(0, 0.5); 5000],
+        ..Default::default()
+    };
+    let module = |preset: &str| {
+        let mut module = ModuleInstance::new(PLUGIN_INSTRUMENT, 0);
+        module.file.preset_name = preset.into();
+        module.file.custom_data = Some(map.write());
+        module.file.plugin = Some(Box::new(PluginRef {
+            name: "Once Test".into(),
+            ..PluginRef::default()
+        }));
+        module
+    };
+    let mut song = Song::default();
+    let kind = ChannelKind::Synth(SynthKind::SoundFontPlayer);
+    for at in 1..4 {
+        let index = song.insert_channel(at, kind).unwrap();
+        let rack = &mut song.channels[index].rack;
+        rack.modules.clear();
+        let id = rack.add(PLUGIN_INSTRUMENT);
+        rack.get_mut(id).unwrap().load_preset(module("Bass"));
+    }
+    let bytes = crate::flm::write(&song).unwrap();
+    assert!(bytes.len() < 2 * map.write().len(), "{}", bytes.len());
+    let read = crate::flm::read(&bytes).unwrap();
+    for channel in &read.channels[1..4] {
+        let data = &channel.rack.modules[0].file.custom_data;
+        assert_eq!(data.as_deref(), Some(&map.write()[..]));
+    }
+
+    let list = |preset: ModuleInstance| {
+        let name = preset.file.preset_name.clone();
+        let path = format!("\u{1}plugins/Once Test/{name}/{name}.flmpst");
+        let kind = cloud::Kind::Preset(std::sync::Arc::new(preset));
+        cloud::register(&path, "Once Test", true, kind);
+    };
+    let mut lead = module("Lead");
+    lead.file.custom_data = Some(maps::SHARED.to_vec());
+    list(lead);
+    let (uid, _) = cloud::of("Once Test")[0].clone();
+    assert!(cloud::get(uid).is_none(), "nothing to play yet");
+    list(module("General"));
+    assert_eq!(cloud::of("Once Test").len(), 2);
+    let cloud::Kind::Preset(lead) = cloud::get(uid).unwrap().kind else {
+        panic!("a preset");
+    };
+    assert!(maps::has(&lead) && lead.file.preset_name == "Lead");
+}
+
+/// An `.flp`'s samples that are only in the cloud library come by themselves; one that could be two waits for a choice.
+#[test]
+fn an_flp_finds_its_samples_in_the_cloud() {
+    use crate::flp::tests::{ev, flp, note, utf16};
+    use crate::flp::{Value, id};
+    let mut events = vec![
+        ev(id::VERSION, Value::var(b"24.2.2.4597\0".to_vec())),
+        ev(id::PAT_NEW, Value::U16(1)),
+        ev(id::PAT_NOTES, Value::var(note(0, 0, 96, 60, 100))),
+    ];
+    for (i, name) in ["Bass", "Pluck"].into_iter().enumerate() {
+        events.extend([
+            ev(id::CH_NEW, Value::U16(i as u16)),
+            ev(id::CH_TYPE, Value::U8(0)),
+            ev(id::DISPLAY_NAME, utf16(name)),
+            ev(id::SAMPLE_PATH, utf16(&format!("D:\\Kits\\{name}.wav"))),
+        ]);
+    }
+    let mem = MemFiles::with_file("poles.flp", &flp(96, events));
+    let wav = crate::sample_cache::tests::wav(&[0, 9000, -9000, 0]);
+    for path in ["Kit/bass.WAV", "Uno/Pluck.wav", "Dos/Pluck.wav"] {
+        (mem.0.borrow_mut().cloud).insert(path.into(), wav.clone());
+    }
+    let mut rig = Rig::new();
+    rig.app.files = ProjectFiles::with_provider(Box::new(mem.clone()));
+    rig.app.song = Song::default();
+    mem.list_cloud();
+    rig.frame(vec![]);
+    rig.app.files.open();
+    rig.frame(vec![]);
+    rig.frame(vec![]);
+    let lost = rig.app.files.lost();
+    let of = |name: &str| lost.iter().find(|l| l.name == name).unwrap().clone();
+    assert!(of("Bass.wav").coming && !of("Pluck.wav").coming);
+    assert_eq!(
+        of("Pluck.wav").like[..2],
+        ["Dos/Pluck.wav", "Uno/Pluck.wav"]
+    );
+    rig.app
+        .files
+        .choose_lost("Pluck.wav", Some("Uno/Pluck.wav"));
+    rig.frame(vec![]);
+    let mut asked = mem.0.borrow().fetches.clone();
+    asked.sort();
+    assert_eq!(asked, ["Kit/bass.WAV", "Uno/Pluck.wav"]);
+    mem.deliver();
+    for _ in 0..3 {
+        rig.frame(vec![]);
+    }
+    assert!(rig.app.files.lost().is_empty());
+    for channel in &rig.app.song.channels[1..] {
+        let data = channel.rack.modules.first().map(|m| m.type_id);
+        assert_eq!(
+            data,
+            Some(SynthKind::DwSampler.type_id()),
+            "{}",
+            channel.name
+        );
+    }
+}

@@ -66,7 +66,7 @@ const BOX_ICON_ALPHA: f32 = 0.85;
 const BOX_LINE_BELOW: f32 = 0.175;
 const BOX_TOUCH_LEFT: f32 = 0.56;
 const BOX_TOUCH_RIGHT: f32 = 2.29;
-const BOX_TOUCH_Y: f32 = 0.29;
+const BOX_TOUCH_Y: f32 = 0.45;
 /// The armed box's fill: this share of `recordColor` over `menuFill`.
 const BOX_ARMED_MIX: f32 = 0.22;
 /// The play box's fade keeps this much of the way each 1/60 s (k = 13.33 a second), snapping within this.
@@ -84,6 +84,41 @@ const DROP_HOLD_S: f64 = 0.25;
 /// Every ruler's height in points: [`RULER_H`] U cut to whole device pixels (140 px at U = 85).
 pub fn ruler_h(m: &Metrics) -> f32 {
     (RULER_H * m.u_px()).trunc() / m.ppp()
+}
+
+/// A square touch target on the playlist ruler with a magnifying glass and its step direction.
+pub(super) fn zoom_button(ui: &egui::Ui, rect: Rect, zoom_in: bool, cx: &UiCtx) -> bool {
+    let response = ui.interact(rect, Id::new(("playlist zoom", zoom_in)), Sense::click());
+    let painter = ui.painter_at(rect);
+    let colors = &cx.theme.colors;
+    painter.rect_filled(rect, 0.0, colors.background.to_color32());
+    let size = rect.width().min(rect.height());
+    let lens = rect.center() - vec2(0.055, 0.055) * size;
+    let stroke = egui::Stroke::new((size * 0.045).max(1.0), colors.text.to_color32());
+    if response.hovered() {
+        painter.rect_filled(
+            rect.shrink(cx.m.t()),
+            cx.m.t(),
+            colors.menu_fill.to_color32(),
+        );
+    }
+    painter.circle_stroke(lens, size * 0.20, stroke);
+    painter.line_segment(
+        [
+            lens + vec2(0.14, 0.14) * size,
+            lens + vec2(0.33, 0.33) * size,
+        ],
+        stroke,
+    );
+    let h = vec2(size * 0.10, 0.0);
+    painter.line_segment([lens - h, lens + h], stroke);
+    if zoom_in {
+        let v = vec2(0.0, size * 0.10);
+        painter.line_segment([lens - v, lens + v], stroke);
+    }
+    response
+        .on_hover_text(if zoom_in { "Zoom in" } else { "Zoom out" })
+        .clicked()
 }
 
 /// The ruler hairline q = ceil(0.0375·U) px, in points.
@@ -682,7 +717,7 @@ pub enum KnobGesture {
 /// - It fades toward the host's target ([`knob_shown`]): a ← a + (target − a)(1 − e^(−13.33·Δt)), snapping within
 ///   0.001, tracking the live playhead as it fades (jumping with SETTINGS `Animation` reduced). At a = 0 it takes no
 ///   touch.
-/// - Touch area: 0.56 U left to 2.29 U right of the playhead x, 0.29 U above to 0.29 U below the ruler. A tap
+/// - Touch area: 0.56 U left to 2.29 U right of the playhead x, 0.45 U above to 0.45 U below the ruler. A tap
 ///   (released within 0.3 s, within the 0.5 U calm zone: the shared law, [`gesture`]; or pressed and released in one
 ///   frame) is [`KnobGesture::Tap`].
 /// - Moving more than 0.5 U sideways makes the press a drag: the playhead follows the finger less its grab offset (the

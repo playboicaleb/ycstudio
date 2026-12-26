@@ -24,7 +24,7 @@ use crate::ui::main_menu::{SONGS_FOLDER, SongEntry, SongLibrary};
 pub const SAMPLES_FOLDER: &str = "My Samples";
 pub const RECORDINGS_FOLDER: &str = "My Recordings";
 /// The audio files a drum pad takes, without the dot, matched without case.
-pub const SAMPLE_EXTS: [&str; 5] = ["wav", "flac", "mp3", "ogg", "m4a"];
+pub const SAMPLE_EXTS: [&str; 7] = ["wav", "flac", "mp3", "ogg", "m4a", "aif", "aiff"];
 /// The user folder MIDI files go to.
 pub const MIDI_FOLDER: &str = "My MIDI";
 /// The user folders instruments (DirectWave programs, `.dwp`) and audio renders go to.
@@ -51,6 +51,10 @@ pub const UNSUPPORTED: &str = "File type not supported";
 /// Any other failed `Import`.
 pub const IMPORT_FAILED: &str = "Import failed";
 /// The marker file the recordings folder holds, which keeps media scanners out.
+/// The folder of `My SoundFonts` with the instruments recorded key by key.
+pub const CAPTURED: &str = "Grabados";
+/// Starts a recorded instrument's file, before its likeness in percent.
+const LIKENESS: &str = "// Se parece % ";
 const NOMEDIA: &str = ".nomedia";
 
 impl ProjectFiles {
@@ -81,7 +85,7 @@ impl ProjectFiles {
     /// The pickers that list audio files offer `Import`: where this session keeps the files (the web) or the app's
     /// private storage holds them (Android), as nothing else puts audio there. The desktop's pickers list its folders.
     pub fn imports_audio(&self) -> bool {
-        self.copies || cfg!(mobile)
+        self.user_dir().is_some()
     }
 
     /// `Import` in a picker that lists audio files: asks for one (the web's `<input type="file">`), which
@@ -158,6 +162,65 @@ impl ProjectFiles {
         let kept = self.keep_audio(&dir, name, bytes)?;
         self.flash = Some(format!("Saved to {RECORDINGS_FOLDER}"));
         Some(kept)
+    }
+
+    /// A frozen channel's render ([`crate::song::freeze`]), kept as `name` in `My Recordings/Freeze` of the user folder,
+    /// which a song can name. Returns where it is kept; a failure shows its message and gives `None`.
+    pub(crate) fn keep_frozen(&mut self, name: &Path, bytes: Vec<u8>) -> Option<PathBuf> {
+        let user = self.user_dir().unwrap_or(Path::new(""));
+        let dir = user.join(RECORDINGS_FOLDER).join("Freeze");
+        self.keep_audio(&dir, name, bytes)
+    }
+
+    /// Keeps an instrument recorded key by key ([`crate::song::capture`]) in `My SoundFonts/Grabados`: its samples
+    /// `files` in a folder named `name` or a free `name (2)`, and beside it the SFZ `text` gives for that folder.
+    /// Returns the SFZ; a failure shows its message and gives `None`.
+    pub(crate) fn keep_captured(
+        &mut self,
+        source: &str,
+        name: &str,
+        files: &[(String, Vec<u8>)],
+        text: impl Fn(&str) -> String,
+    ) -> Option<PathBuf> {
+        let bad = |c: char| matches!(c, '/' | '\\' | ':') || c.is_control();
+        let source = source.replace(bad, "_");
+        let source = source.trim_start_matches('.').trim();
+        let captured = self.soundfonts_dir().unwrap_or_default().join(CAPTURED);
+        // One folder for each plugin, with its presets in it.
+        let dir = captured.join(if source.is_empty() { "Otros" } else { source });
+        let name = crate::token_map::free(name, |n| {
+            self.taken(&dir.join(format!("{n}.{SFZ_EXT}"))) || self.taken(&dir.join(n))
+        });
+        let path = dir.join(format!("{name}.{SFZ_EXT}"));
+        let written = (files.iter())
+            .try_for_each(|(file, bytes)| {
+                self.write_user_file(&dir.join(&name).join(file), bytes.clone())
+            })
+            .and_then(|()| self.write_user_file(&path, text(&name).into_bytes()));
+        if let Err(err) = written {
+            self.fail(SAVE_FILE_FAILED, format!("{}: {err}", path.display()));
+            return None;
+        }
+        self.library_changes += 1;
+        Some(path)
+    }
+
+    /// Notes in the recorded instrument at `path` how alike it is to its original, in percent
+    /// ([`Self::captured_likeness`]).
+    pub(crate) fn note_likeness(&mut self, path: &Path, percent: u8) {
+        if let Ok(text) = self.read_user_file(path) {
+            let noted = [format!("{LIKENESS}{percent}\n").as_bytes(), &text].concat();
+            let _ = self.write_user_file(path, noted);
+        }
+    }
+
+    /// How alike the recorded instrument `text`, an SFZ, is to its original, in percent, as [`Self::note_likeness`]
+    /// noted it.
+    #[cfg(test)]
+    pub(crate) fn captured_likeness(text: &[u8]) -> Option<u8> {
+        let line = text.split(|&b| b == b'\n').next()?;
+        let percent = std::str::from_utf8(line).ok()?.strip_prefix(LIKENESS)?;
+        percent.trim().parse().ok()
     }
 
     /// An audio file dropped on the window (the web hands its bytes, the desktop its path), kept in the user's

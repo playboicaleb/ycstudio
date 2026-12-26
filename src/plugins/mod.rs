@@ -10,6 +10,7 @@
 //! they load like any Linux plugin.
 
 pub mod builtin;
+pub mod cloud;
 mod engine;
 pub(crate) use engine::{begin_callback, lock_stats};
 mod host;
@@ -18,6 +19,9 @@ pub mod scan;
 mod window;
 pub use host::*;
 pub mod files;
+#[cfg(plugin_host)]
+pub mod mapping;
+pub mod maps;
 
 /// The settings store's key for the scan results.
 pub const CACHE_KEY: &str = "honeydew.pluginCache";

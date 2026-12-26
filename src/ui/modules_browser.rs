@@ -108,6 +108,19 @@ fn plugin_sections() -> [(&'static str, Vec<Entry>); 2] {
         }
         .push(entry);
     }
+    for plugin in crate::plugins::cloud::list() {
+        let entry = Entry::Plugin(PluginEntry {
+            uid: plugin.uid,
+            name: plugin.name,
+            instrument: plugin.instrument,
+        });
+        if plugin.instrument {
+            &mut instruments
+        } else {
+            &mut effects
+        }
+        .push(entry);
+    }
     [
         ("PLUGIN INSTRUMENTS", instruments),
         ("PLUGIN EFFECTS", effects),
@@ -207,6 +220,7 @@ const SECTIONS: [(Option<&str>, &[Entry]); 7] = [
         Some("MISC"),
         &[
             M(26),
+            M(honeydew_audio::autotune::AUTOTUNE),
             M(11),
             M(13),
             M(honeydew_audio::half_time::HALF_TIME),
@@ -374,11 +388,37 @@ pub fn add_plugin(
         InsertAt::Below(id) => (rack.index_of(id).map_or(end, |i| i + 1), None),
         InsertAt::Replace(id) => (rack.index_of(id).unwrap_or(end), Some(id)),
     };
-    let added = crate::plugins::add(rack, channel_id, uid, index)?;
+    let added = match crate::plugins::cloud::get(uid) {
+        Some(plugin) => add_cloud(rack, channel_id, plugin, index),
+        None => crate::plugins::add(rack, channel_id, uid, index)?,
+    };
     if let Some(id) = replaced {
         rack.remove(id);
     }
     Ok(added)
+}
+
+/// Adds cloud plugin `plugin` at chain position `index`; its instance id. A recorded copy's sound comes later.
+fn add_cloud(
+    rack: &mut Rack,
+    channel_id: i32,
+    plugin: crate::plugins::cloud::Plugin,
+    index: usize,
+) -> i32 {
+    use crate::plugins::cloud::{Kind, wait};
+    match plugin.kind {
+        Kind::Preset(preset) => {
+            let id = rack.insert(index, preset.type_id);
+            let module = rack.get_mut(id).expect("just added");
+            module.load_preset((*preset).clone());
+            id
+        }
+        Kind::Copy(path) => {
+            let id = rack.insert(index, SynthKind::SoundFontPlayer.type_id());
+            wait(channel_id, id, path);
+            id
+        }
+    }
 }
 
 /// Adds a copy of `module` (a clipboard or rack preset module) at `at`, where [`add_module`] would add its type, with a
@@ -1037,7 +1077,9 @@ impl SidePanel {
 
                 // Drags and the wheel scroll; rows sense clicks only, so a drag that starts on one still scrolls.
                 let rows = rows(self.search.query());
-                let content_h = rows.len() as f32 * row_h;
+                // On the web page the way back to the library stands over the last row: it scrolls clear of it.
+                let clear = if cfg!(target_arch = "wasm32") { 1 } else { 0 };
+                let content_h = (rows.len() + clear) as f32 * row_h;
                 if std::mem::take(&mut self.reveal)
                     && let Some(i) = rows.iter().position(|r| r.picked)
                 {

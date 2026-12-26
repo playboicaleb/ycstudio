@@ -26,6 +26,8 @@ use crate::song::{
 /// sizes past the chunk limits.
 pub fn write(song: &Song) -> Result<Vec<u8>, FlmError> {
     check(song)?;
+    let shared = crate::plugins::maps::share(song);
+    let song = shared.as_ref().unwrap_or(song);
     // Racks in kind order (master, sends, the rest), the mixer order.
     let channels: Vec<(usize, &Channel)> = (song.rack_order().into_iter())
         .map(|i| (i, &song.channels[i]))
@@ -485,6 +487,15 @@ fn write_channel(writer: &mut ChunkWriter, channel: &Channel, row: usize) -> Res
                 }
             }
             Ok(())
+        })?;
+    }
+    // YC Studio's own freeze, only on a frozen channel: `i32` the source's id, `u32` whether it has the source's strip,
+    // `u64` the hash of what was rendered.
+    if let Some(frozen) = channel.file.frozen {
+        writer.chunk(*b"HDFz", |writer| {
+            writer.i32(frozen.source)?;
+            writer.u32(frozen.strip.into())?;
+            writer.u64(frozen.hash)
         })?;
     }
     write_raw(writer, &channel.file.channel_unknown_chunks)

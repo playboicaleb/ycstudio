@@ -28,6 +28,10 @@ pub(crate) struct MemState {
     pub names_only: bool,
     /// Every share request (Send), as (files, media type).
     pub shares: Vec<(Vec<PathBuf>, String)>,
+    /// The cloud library's sounds, by the path it lists them under, and those asked for,
+    /// which wait for [`MemFiles::deliver`].
+    pub cloud: BTreeMap<String, Vec<u8>>,
+    pub fetches: Vec<String>,
     events: VecDeque<FileEvent>,
 }
 
@@ -43,7 +47,29 @@ impl MemFiles {
     }
 }
 
+impl MemFiles {
+    /// The cloud library lists its sounds.
+    pub fn list_cloud(&self) {
+        let mut s = self.0.borrow_mut();
+        let paths = s.cloud.keys().cloned().collect();
+        s.events.push_back(FileEvent::Library(paths));
+    }
+
+    /// Every sound asked for comes, or is gone.
+    pub fn deliver(&self) {
+        let mut s = self.0.borrow_mut();
+        for path in std::mem::take(&mut s.fetches) {
+            let bytes = s.cloud.get(&path).cloned().ok_or("gone".to_owned());
+            s.events.push_back(FileEvent::Fetched(path, bytes));
+        }
+    }
+}
+
 impl FileProvider for MemFiles {
+    fn fetch(&mut self, path: String) {
+        self.0.borrow_mut().fetches.push(path);
+    }
+
     fn open(&mut self, accept: &'static [&'static str]) {
         let mut s = self.0.borrow_mut();
         s.accepts.push(accept);

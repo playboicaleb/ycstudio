@@ -170,7 +170,10 @@ mod win {
 mod mac {
     use objc2::rc::Retained;
     use objc2::{MainThreadMarker, MainThreadOnly};
-    use objc2_app_kit::{NSBackingStoreType, NSView, NSWindow, NSWindowStyleMask};
+    use objc2_app_kit::{
+        NSApplication, NSBackingStoreType, NSView, NSWindow, NSWindowOrderingMode,
+        NSWindowStyleMask,
+    };
     use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
     use std::sync::Mutex;
 
@@ -220,10 +223,13 @@ mod mac {
         ));
         Ok(native)
     }
+    /// `(w, h)` is in device pixels (the hosts scale the editors' points by [`scale`]); AppKit sizes windows in
+    /// points, so a Retina screen's window would come out twice the editor, which sits in its bottom-left corner.
     pub fn resize(native: &Native, (w, h): (u32, u32)) {
-        native
-            .window
-            .setContentSize(NSSize::new(f64::from(w.max(1)), f64::from(h.max(1))));
+        let scale = native.window.backingScaleFactor().max(1.0);
+        let size = NSSize::new(f64::from(w.max(1)) / scale, f64::from(h.max(1)) / scale);
+        native.window.setContentSize(size);
+        native.view.setFrameSize(size);
     }
     pub fn show(native: &mut Native) {
         native.shown = true;
@@ -235,9 +241,32 @@ mod mac {
                 w.2 = true;
             }
         }
+        // Attached to the app's own window, as FL Studio's plugin windows are: it stays above it, moves with it and
+        // goes with it to another Space, rather than floating about as a window of its own.
+        if native.window.parentWindow().is_none()
+            && let Some(mtm) = MainThreadMarker::new()
+        {
+            let app = NSApplication::sharedApplication(mtm);
+            let ours = |w: &NSWindow| {
+                WINDOWS
+                    .lock()
+                    .is_ok_and(|ws| ws.iter().any(|e| e.0 == w as *const NSWindow as usize))
+            };
+            // The main window, or the app window a plugin window that has the focus is attached to.
+            let main = app
+                .mainWindow()
+                .and_then(|w| if ours(&w) { w.parentWindow() } else { Some(w) });
+            if let Some(main) = main.filter(|m| !ours(m)) {
+                // SAFETY: both are live windows on the main thread, and the child is not already attached.
+                unsafe { main.addChildWindow_ordered(&native.window, NSWindowOrderingMode::Above) };
+            }
+        }
         native.window.makeKeyAndOrderFront(None);
     }
     pub fn destroy(native: &Native) {
+        if let Some(parent) = native.window.parentWindow() {
+            parent.removeChildWindow(&native.window);
+        }
         native.window.orderOut(None);
         native.window.close();
         if let Ok(mut windows) = WINDOWS.lock() {

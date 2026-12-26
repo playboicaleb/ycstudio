@@ -1,0 +1,214 @@
+# Task status
+
+**The big update ("update masiva") is developed on the branch `update-masiva` and goes out all at once: do not push it
+to `mac-build` or `cloud-library` (both publish by themselves) until the owner's whole list is done.**
+
+Update this file after each task (DONE + commit hash). The full task descriptions are below the list.
+
+0. DONE Two lib tests updated for the ruler zoom buttons (the ruler and its playhead disc now end where the buttons
+   start).
+1. DONE (b76f23a) Push the ruler zoom fix.
+2. DONE (9021d4a) Ad-hoc sign the Mac app and zip it with ditto (still to confirm on the owner's Mac).
+3. DONE (2536f72) Cloud library with login as the start screen, saved
+   session, autosave that never saves an empty or half-opened song. Left: "Canción desde un beat" entry (task 5).
+4. DONE Plugin editor windows attached to the app and sized for Retina (920de30, 5024e8e). Owner says they work.
+5. DONE (see git log: "Canción desde un beat") "Canción desde un beat" (web + desktop "+ Nuevo"). Web flow not yet
+   tested end to end on an iPhone.
+6. DONE (see git log: "Freeze") `src/song/freeze.rs` + `src/app/freeze.rs`: "Congelar (Freeze)" in the desktop track
+   menu. Ogg in `My Recordings/Freeze`, own chunk `HDFz` in the .flm. Not yet tried on the owner's Mac with a real
+   VST. Plugins on the master are not in the render.
+6b. DONE (see git log: "Autotune") `crates/audio/src/autotune.rs`, module 1009: Skatotune's engine in
+   `vendor/skatotune`. Not yet compared with the owner's Auto-Tune Pro on a real voice.
+7. DONE (see git log: "Mac self-update") `src/app/mac_update.rs` + `YC-Studio-Mac.txt` in the release. Not yet tested
+   on a real Mac: check that a build installed in /Applications updates itself to the next run.
+9. DONE (2026-12-21, web) Phone recording: louder microphone, takes aligned by the browser's clocks
+   (`InputRing::stamp`/`latency`, `recLatencyTrimMs` from Calibrate); Safari's stopped audio resumes; "Importar desde
+   un link de Drive" (`driveScan` in the library page, `drive/` in the API). To confirm on the owner's iPhone.
+6c. DONE Cloud on each user's Google Drive (`cloud/functions/_google.js`, `cloud/README.md`). Secrets GOOGLE_CLIENT_ID and
+   GOOGLE_CLIENT_SECRET are in Cloudflare Pages. `cloud/schema.sql` must be applied to the D1 database before a deploy
+   that adds tables (all `CREATE TABLE IF NOT EXISTS`). TODO (owner): fill Google's Branding page with the site,
+   /privacidad.html and /terminos.html, then "Publicar app"; until then test users only, reconnecting every 7 days.
+6d. DONE Plugins section: an instrument plugin recorded key by key (`src/song/capture.rs`, `src/app/capture.rs`), by itself
+   while used or from "Imitar plugin de PC"; "Imitar autotune" on a third-party effect's card (`src/app/imitate.rs`,
+   `crates/audio/src/autotune_fit.rs`); "+ Instalar"; requests from friends. No list of known plugins and no licence
+   checks: the owner settled that.
+6e. DONE Voice presets, one tap (`src/ui/views/rack/voice_presets.rs`).
+6h. DONE Mac fixes after the big update: a C++ or Objective-C exception a plugin throws stops that plugin, not the app
+   (`vendor/lemon-studio/os-host/src/guard.cpp`; `vendor/vst3-sys` is vendored for its `system-unwind` calls; a bad
+   memory access still ends the app). The recent state keeps which cloud song is open, a song is saved before another
+   opens, the window's title says whether it is saved, Save goes to the cloud (`src/app/cloud.rs`). Recorded plugins
+   wait on disk until uploaded. "Mover al Drive" is a server job (`moveToDrive`, a `drive_imports` row).
+6i. DONE Recorded copies are exact and automatic. On the desktop `auto_capture` (src/app/capture.rs) records each
+   third-party instrument with notes once per sound (its state and the third-party effects right after it), in
+   `Grabados/<plugin>/<channel>.sfz`; `ya-grabados.txt` maps a sound to its copy. The plugin module then carries, in its
+   `CSTM`, an `SF2D` of `Grabados/Canciones/<name> <hash>.sfz`: only the samples the song plays (`multisample::only`).
+   Where the plugin is not installed the engine plays that (`generators::recorded`), so the phone and friends hear it and
+   the Mac keeps the plugin. An .flp opened without the plugin takes the cloud copy of the same plugin recorded on a
+   channel of the same name (src/project_files/copies.rs); else a stand-in, as before. A missing third-party effect stays,
+   silent, with its state. The Plugins lists show one plugin with its presets inside. Not tested on a real Mac nor with
+   FabFilter; FL's saved state (Fruity Wrapper record 53) loaded into the installed VST3 is untested too.
+6f. TODO, next update: harmonies and doubler (Quackapella's `quack-dsp`, GPL-3), a copy made of several effects (EQ,
+   saturation, doubler in the search), "Buscar parecido": the recorded sound most like an audio, for a .flp whose plugin
+   is missing.
+6j. TEST, branch `perillas` only: "Mapear perillas (prueba)" in a third-party instrument's card menu
+   (`src/plugins/map.rs`) records what each knob does into `Mapas/<plugin>.zip`. Its Mac build goes to the release
+   `mac-perillas`, never to `mac-latest`. Next: build the sound on the phone from a map and the song's settings.
+   Found while mapping on Caleb's Mac (2026-12-21), fixed on `perillas`, NOT published: an .flp's VST3 plugin was never
+   found on a Mac (FL keeps the class id in Windows' byte order and names it `FabFilter Twin 2`, it calls itself
+   `Twin 2`), and its state never loaded (FL wraps it in records: 3 component, 2 controller). `host.rs` `windows_id`,
+   `own_state`. So published copies recorded from an .flp are of a stand-in or of the plugin's default preset.
+   Open: an .flp exported after that keeps our `.vstpreset` state, unwrapped, in FL's record 53.
+8. TODO Merge `mac-build` into `cloud-library`, deploy the web, check the site and the Mac download.
+6k. TEST, branch `perillas` only, publish when the owner says so: "Plugin Knobs" (`crates/audio/src/mapped.rs`, module
+   1010), an instrument that plays a mapped plugin's recorded one-cycle waves through laws measured from its knobs. The
+   sound is JSON in the module's `CSTM` (`KNOB` + `mapped::Sound`), so it travels in a `.flmpst` and in songs; never
+   commit a commercial plugin's. It comes from the Plugins section (`use_cloud_plugin`), not from the add menus. Twin 2
+   against the real plugin: Sine Lead 60%, Whistle 75%, Pad 69%. The laws are Twin 2's; another plugin needs its own.
+6l. PUBLISHED 2026-12-22 as the owner asked, before Hybrid 3 and Auto-Tune Pro were mapped on a real Mac: "Mapear perillas" in the card menu of any third-party plugin. The user's Mac moves each knob of the plugin,
+   records it and measures the change (`src/plugins/mapping.rs`, several plugins at once, `src/app/imitate.rs`).
+   - Instruments: `automap_make.rs` measures, `automap.rs` plays recordings through measured band gains. On settings
+     and notes never recorded: Surge XT 75%, Dexed 68% (untouched 52% and 65%).
+   - 2026-12-26, correctors again, on 319 takes of the real Auto-Tune Artist: a map's % is now a share (the untouched
+     voice is 0). Notes = Direct (`Settings::direct` in `vendor/skatotune`) follows Auto-Tune's own Retune, Humanize,
+     Flex-Tune and vibrato laws, so the same numbers sound alike. Not copied: microtonal scales, vibrato amplitude and
+     formant, Throat Length only in part.
+   - Correctors: `autotune_map.rs` finds which Skatotune knob does what each of theirs does. 91% against a made-up
+     corrector; not tried yet with Auto-Tune Pro.
+   - 2026-12-26, dynamic equalizers: `crates/audio/src/eq_dynamics.rs`, laws from 79 takes of the real Pro-Q 4 (knee,
+     attack, release, each band's detector). The mapper finds the knobs by name and keeps them only if the copy gets
+     closer to the plugin with them. 24 random voice takes not used for the laws: 94.8% (82.4% without). Its "Dynamics
+     Auto" switch shows the opposite of what it does, so which side is which is heard, not read. Cuts have none.
+   - The map is the plugin module's own state (`YCAMAP1` / `YCTUNE1`), so the copy is the same plugin where the real
+     one is missing. The song's presets are kept under their channel's names, plus "General".
+   - Hybrid 3 on the user's Mac taught two things: it lists 2,080 parameters that only stand for MIDI controllers
+     (now `hidden`, `controller_proxies` in os-vst3; moving them muted it, a 0% map), and it crashes in `getState` once
+     any of its instances was destroyed, so third-party instances are kept and used again (`KEPT` in `host.rs`). A map
+     under 25% is not saved. "Imitar plugin de PC" lists effects too; only correctors can be mapped so far.
+   - Its card lists its presets (`src/ui/rack/plugin_card.rs`, `src/app/map_presets.rs`): hear, load, save, delete;
+     "General" is fixed. The API's `DELETE plugins` and saving a preset over itself need the site published.
+   - An .flp's missing samples come from the cloud library by name, and a window asks when it is not sure
+     (`src/project_files/cloud_missing.rs`, `src/app/lost_samples.rs`); of several
+     of one name, the one in the folder that holds the most of the song's samples, whatever the song is called.
+   Left: a real try on the owner's Mac (Auto-Tune Pro, Hybrid 3), and raising synths toward 90%.
+6m. A tap on a plugin in the library (web) opens it to be played: `studio.html?plugin=<id>` with no song
+    (`studio-cloud.js`, `trying`: autosaves are held until "Guardar canción"), `use_cloud_plugin` opens the rack over a
+    taller keyboard. Knobs (module 1010) presets are listed on their card as a mapped plugin's (`cloud::plugin_of`).
+    `metrics::narrow_dpi` fits the transport bar on narrow phones. To see a phone's true layout in Playwright use
+    `deviceScaleFactor: 1` (any other sizes the canvas wrong in headless Chromium).
+6n. A song saved with the original plugin plays the user's copy where the plugin does not run: `maps::link` (maps of
+    instruments and effects, and a map measured more alike replaces the song's own) and `link_copies` (recordings and
+    Knobs presets, kept in the plugin module's custom data so the plugin and its state stay in the song). A plugin that
+    moves by itself is measured by several takes (`automap_make::Chance`).
+6o. DONE The base of the mapping, for any plugin (the owner: no adapting plugin by plugin). `crates/mapper` is its own crate:
+    the plugin plays in a process of this program (`--map-plugin`, `child.rs`), over a local socket (`wire.rs`); the
+    app's end (`remote.rs`) starts another when it crashes or hangs, and leaves out the knob that did it. Try a change
+    in under a minute, without the app: `cargo run --release -p honeydew-mapper --bin ycmap -- [--log] [-j 4] <plugin files>`
+    (a display is needed for some: Xvfb). Free test plugins on Ubuntu: `amsynth zynaddsubfx-vst dpf-plugins-vst3`.
+    - `automap_make::Manner`: before measuring, the plugin shows which way it can be measured (without restarts, with
+      every knob set again, with a note before each take, longer notes for slow sounds: `Map::pace`, last in the bytes).
+      A knob put back that is not heard to be back changes the manner, or is left out.
+    - A bug of ours cost the most: `os-vst3`'s `idle` handed knob edits over in an empty block, by the clock, which
+      DISTRHO's plugins throw away. The released note of a map also came 21 ms late (`automap::Mapped::piece`).
+    - Blind, before and after: Nekobi 21% to 90%, ZynAddSubFX 76% to 88%, Kars 58% to 67% (76% alike to itself),
+      amsynth 69% to 72%. Surge XT 72%, Dexed 61%. An effect that is no pitch corrector is refused with its reason.
+    Next: 6r, then Pro-Q.
+6p. The web editor's lag (2026-12-22). Picture: on the web a frame starts cleared to the theme's background and nothing
+    fills it again (`app::CLEARED`), and `studio-cloud.js` asks for a WebGL canvas without antialiasing or depth. Sound: it
+    is rendered on the page's own thread, 46 ms at a time, so keep an edit short: `generators::knobs` keeps the Knobs'
+    wave tables between engines, `sample_cache::builtin` the code-made drums, and the vendored cpal schedules ahead of the
+    clock again after a late buffer (before, one hitch made every later buffer overlap).
+6q. DONE (5b32989) Channel rack (`src/ui/views/channel_rack.rs`): one window with
+   every channel, opened by the grid button of the transport bar. Drum pads are steps, instruments are small notes that
+   open the piano roll; mute, volume, mixer number, swing, one or two bars. Checked on an iPhone-sized browser, not on a
+   real iPhone or Mac. Later: patterns ("Patrón 1").
+
+6r. DONE A mapped plugin learns (`automap_make::Learner`, 2026-12-22). Several knobs moved at once lost the most (50 to 70%
+    alike), and only a recording of that very setting gives it back (95%), so a map keeps whole settings (`automap::Point`)
+    and plays from the nearest (`Mapped::choose`).
+    - `presets`: the plugin's states in the song, each recorded on the keys its track plays. Mapping a plugin that has its
+      copy already trains that copy (`automap_make::train`) from `General`'s state. A preset of amsynth's went from 8% to
+      93%, of Dexed's from 35% to 86%, in 2 to 5 s each. `Point::own` is what a preset has that no mapped knob says, and
+      `Map::others` the params that only tell presets apart.
+    - `practise`: random settings are listened to, the least alike are recorded, and it is all dropped if the blind check
+      does not gain. Blind: amsynth 73% to 79%, Surge XT 73% to 77% (81% with 14 MB instead of 6: `MOST_SPARE`).
+    - A map is once in a song's file and once among a plugin's presets (`plugins::maps::SHARED`).
+    - `ycmap --presets N` tries it. `crates/mapper` has to build on Windows too: `cargo check -p honeydew-mapper --target
+      x86_64-pc-windows-gnu` with `g++-mingw-w64-x86-64`.
+6s. DONE Equalizers are mapped (`crates/audio/src/eqmap.rs`, 2026-12-22). `make` sends a click through the plugin: an
+    equalizer is its curve in dB, and bands add up. Per band (knobs with the same number in their names; the others by
+    what they do together): how it is woken (a switch, then pairs of knobs), its switches, the list of its shapes, and a
+    table of curves over the rest; a frequency knob slides the curve. A band that does what an earlier one does shares
+    its tables (`like`). Solos are left out (`across`). It refuses what is no equalizer: level-dependent, a tail, other
+    knobs that change a voice, or under 70% on blind settings. `Equalized` plays it (minimum phase, 128 frames late).
+    Bench (`ycmap`, blind): MultiEQ 93%, LSP graphic x16 97%, ZamGEQ31 99%, ZamPhono 99%, 3BandEQ 83%; LSP parametric x8
+    63%, so refused (7 modes x 4 slopes per shape). Pro-Q itself is not tested: it needs Caleb's Mac.
+    Also: a VST2 plugin only tells the text of where a knob stands, so `mapper::Player::new` turns each to read its
+    list. Before that no VST2 plugin's lists were known.
+    Next: 6t.
+6t. Sources that start silent. On the real Hybrid 3 (Caleb's Mac, 2908577) reaching "13 Soft Sine Pad" by knobs gives 10%:
+    the type and wavetable of oscillators at zero volume are dropped as not heard. Knobs have to be listened to again
+    with the silent sources turned up.
+6u. DONE Beats (2026-12-22). Library tab and editor sheet: `cloud/site/beats.js`; API "Beats" and "Requests" in
+    `cloud/functions/api`; the editor's side: `src/app/beats.rs` (a pick comes in as a dropped `.ycbeat`, tried over the
+    song before it is kept) and the channel rack's `Beats` button. Whatever is shared, songs and folders
+    too, now waits in `share_requests` until the other accepts it (the bell). Needs the new tables of `cloud/schema.sql`.
+    The producers' beats are approximations labelled "Estilo": the owner puts the exact files in Editor mode.
+    In the Mac app (`src/app/cloud/pane.rs`, `crates/webpane`) both sections are the library's own page in a part of the
+    window (WKWebView): it gets the session by script and answers with JSON (`ycPane` in `cloud/site/index.html`). A
+    change to the page reaches the Mac app at once: keep `ycPane` working with the apps already out.
+    2026-12-26, "Guardar de esta canción": a rack with checkboxes. Tapping Beats sends what plays from the playhead (4 bars,
+    no sounds); the page then asks the editor for other bars (`export`, with a `reply` number), plays what is checked
+    (`listen`, `hush`: only the engine gets the reduced song, never the song itself) and, on saving, asks again with
+    `sound: true`, the only time samples are read and melodies rendered. An app that doesn't send `song.total` knows none
+    of this: the page falls back to what it sent. A beat can hold drums and melodies together (`layers`); a melody has no
+    steps in the rack, its underlined name opens the piano roll. `hit` marks notes that are one sample on one key (sounds
+    from an .flp), shown as steps. Favourites are in `beat_stars`.
+
+## Task details
+
+### 5. "Canción desde un beat"
+In the web library's "+ Nuevo" sheet (`cloud/site/index.html`), between "Canción nueva" and "Carpeta nueva": pick one
+audio file (any of `ycLib.AUDIO`; no `accept` filter on iPhone), ask for the song's name (default: the file name
+without extension), upload the audio (`ycLib.uploadBlobs`, with the same progress bar as the zip import), create a new
+song that already holds one audio track with that beat as an audio clip at bar 1, and open it. Build it as a ZIP with
+a minimal `.flm` plus the audio (see `importZip` and `cloud/site/studio-cloud.js`), or add a hook in
+`globalThis.ycstudioCloud` that adds the clip when the song opens with a `beat` parameter, then autosaves. The song
+must save to the cloud with its sound (song_sounds). Offer the same in the desktop library's "+ Nuevo"
+(`src/app/cloud.rs`, `toolbar_ui`).
+
+### 6. Freeze
+Suggested design (simplest that works on the phone with no web changes): "bounce in place".
+- Desktop channel menu: "Congelar (Freeze)". Render that one channel with its plugins and inserts to a WAV, bar 1 to
+  the song's end: `render::Render` with `RenderSpec { solo: Some(channel), master_effects: false, .. }`, driven like
+  `project_files::export::Job` does for stems (`Split::Flp` already renders each channel to a WAV; reuse its encoder
+  path). Plugins render offline through `crate::plugins::rendering`. Run it in time slices like the Save dialog's
+  render so the UI stays responsive, with a progress overlay.
+- Keep the WAV in the user folder (`My Recordings/Freeze/<song> - <channel>.wav`, via `files.keep_saved` or
+  `write_user_file`) and add a new AudioClip channel named "<channel> (congelado)" right after the original, with the
+  WAV as one clip at bar 1 (see `app/file_drop.rs` `place_clips` / `file_drag::send`). Mute the original channel
+  (keep its plugin and state untouched). The cloud save uploads the WAV as a song sound, so the web plays it.
+- "Descongelar": remove the frozen channel and unmute the original. "Re-congelar" = both.
+- Out of date: store a hash of the original channel's clips + plugin state in the frozen channel's label or a song
+  field; show a small "desactualizado" mark when it differs.
+- On the web nothing new is needed: the frozen channel is a normal audio channel; the muted plugin channel is
+  silent there anyway.
+Original request:
+Third-party plugins only run on the desktop; the web swaps them out. Add "Freeze" to a channel's menu on desktop:
+render the channel with its plugins (and its mixer insert chain if the plugins sit there) to a WAV from bar 1 to the
+song's end, with the existing offline render code (see the FLP "Include rendered audio" option in
+`src/ui/save_dialog.rs`). Store it in the song as that channel's frozen audio and upload it with the song's sounds.
+Where the plugin can't run (the web, or a desktop without it), play the frozen audio in its place at bar 1, with the
+channel's volume and pan. Where it can, play the live plugin. Mark frozen channels, offer "Unfreeze" and re-freeze,
+and show when a freeze is out of date. Never lose the plugin's own state.
+
+### 7. Self-update on the Mac
+On launch (and at most every few hours while open) check the `mac-latest` release (GitHub API
+`repos/playboicaleb/ycstudio/releases/tags/mac-latest`; compare the build's commit, embedded at compile time, with the
+release's). If newer, download `YC-Studio-Mac.zip` in the background, verify it (size, and a SHA-256 published next to
+it in the release; add that to `.github/workflows/mac-app.yml`), unzip to a temp folder, and on the next quit (or a
+"Reiniciar para actualizar" notice) replace the running `YC Studio.app` and relaunch. Never touch
+`~/Documents/YC Studio`. On any failure keep the current version and retry later.
+
+### 8. Merge and deploy
+When everything is green: merge `mac-build` into `cloud-library`, push, rebuild the web site and push `gh-pages`.
+Check that https://ycstudio.pages.dev still opens and that the Mac download is the new build.

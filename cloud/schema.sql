@@ -1,0 +1,270 @@
+-- The cloud library's D1 database (Cloudflare). Everything is private to its owner unless a row in `shares` says
+-- otherwise: a share names one song or one folder (and so everything inside it) and one user.
+CREATE TABLE IF NOT EXISTS users (
+  id TEXT PRIMARY KEY,
+  username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  pass_hash TEXT NOT NULL,
+  salt TEXT NOT NULL,
+  created INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sessions (
+  token TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  expires INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS folders (
+  id TEXT PRIMARY KEY,
+  owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  parent_id TEXT REFERENCES folders(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  created INTEGER NOT NULL,
+  updated INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS folders_owner ON folders(owner_id, parent_id);
+CREATE TABLE IF NOT EXISTS songs (
+  id TEXT PRIMARY KEY,
+  owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  folder_id TEXT REFERENCES folders(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  ext TEXT NOT NULL DEFAULT 'flm',
+  size INTEGER NOT NULL DEFAULT 0,
+  color INTEGER NOT NULL DEFAULT 0,
+  created INTEGER NOT NULL,
+  updated INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS songs_owner ON songs(owner_id, folder_id);
+-- A song's file, in pieces under D1's 2 MB per row.
+CREATE TABLE IF NOT EXISTS song_chunks (
+  song_id TEXT NOT NULL REFERENCES songs(id) ON DELETE CASCADE,
+  idx INTEGER NOT NULL,
+  data BLOB NOT NULL,
+  PRIMARY KEY (song_id, idx)
+);
+-- Earlier files of a song (at most one per few minutes, the last 30), to undo a bad save.
+CREATE TABLE IF NOT EXISTS song_backups (
+  song_id TEXT NOT NULL REFERENCES songs(id) ON DELETE CASCADE,
+  created INTEGER NOT NULL,
+  idx INTEGER NOT NULL,
+  ext TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  data BLOB NOT NULL,
+  PRIMARY KEY (song_id, created, idx)
+);
+CREATE TABLE IF NOT EXISTS shares (
+  id TEXT PRIMARY KEY,
+  item_type TEXT NOT NULL CHECK (item_type IN ('song', 'folder', 'sound', 'sound_folder')),
+  item_id TEXT NOT NULL,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  can_edit INTEGER NOT NULL DEFAULT 0,
+  created INTEGER NOT NULL,
+  UNIQUE (item_type, item_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS shares_user ON shares(user_id);
+
+-- Sound files, stored once by their SHA-256 (hex) and named by it: songs and the sound library point at them.
+CREATE TABLE IF NOT EXISTS blobs (
+  hash TEXT PRIMARY KEY,
+  size INTEGER NOT NULL,
+  created INTEGER NOT NULL,
+  ready INTEGER NOT NULL DEFAULT 1 -- 0 while a big file's parts are still coming
+);
+CREATE TABLE IF NOT EXISTS blob_chunks (
+  hash TEXT NOT NULL REFERENCES blobs(hash) ON DELETE CASCADE,
+  idx INTEGER NOT NULL,
+  data BLOB NOT NULL,
+  PRIMARY KEY (hash, idx)
+);
+-- The sounds a song plays, by their path in the editor's user folder.
+CREATE TABLE IF NOT EXISTS song_sounds (
+  song_id TEXT NOT NULL REFERENCES songs(id) ON DELETE CASCADE,
+  path TEXT NOT NULL,
+  hash TEXT NOT NULL REFERENCES blobs(hash),
+  PRIMARY KEY (song_id, path)
+);
+-- The sound library ("Sonidos"): folders (kits) and sounds, private unless shared.
+CREATE TABLE IF NOT EXISTS sound_folders (
+  id TEXT PRIMARY KEY,
+  owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  parent_id TEXT REFERENCES sound_folders(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  color INTEGER NOT NULL DEFAULT 0,
+  created INTEGER NOT NULL,
+  updated INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS sound_folders_owner ON sound_folders(owner_id, parent_id);
+CREATE TABLE IF NOT EXISTS sounds (
+  id TEXT PRIMARY KEY,
+  owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  folder_id TEXT REFERENCES sound_folders(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  hash TEXT NOT NULL REFERENCES blobs(hash),
+  size INTEGER NOT NULL,
+  created INTEGER NOT NULL,
+  updated INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS sounds_owner ON sounds(owner_id, folder_id);
+
+-- Imports of a Google Drive folder's sounds, which the server copies itself, a part of a file at a time
+-- (functions/api, "Google Drive"). `token` lets the background Worker (cloud/import-cron) go on with one.
+CREATE TABLE IF NOT EXISTS drive_imports (
+  id TEXT PRIMARY KEY,
+  owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  token TEXT NOT NULL,
+  name TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'running', -- running, full (no room left), done
+  total INTEGER NOT NULL,
+  done INTEGER NOT NULL DEFAULT 0,
+  skipped INTEGER NOT NULL DEFAULT 0,
+  created INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS drive_imports_owner ON drive_imports(owner_id);
+CREATE TABLE IF NOT EXISTS drive_import_items (
+  import_id TEXT NOT NULL REFERENCES drive_imports(id) ON DELETE CASCADE,
+  idx INTEGER NOT NULL,
+  drive_id TEXT NOT NULL,
+  resource_key TEXT,
+  folder_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  status INTEGER NOT NULL DEFAULT 0, -- 0 to do, 1 done, 2 skipped
+  part INTEGER NOT NULL DEFAULT 0, -- the next part to copy
+  tries INTEGER NOT NULL DEFAULT 0,
+  lease INTEGER NOT NULL DEFAULT 0, -- not to be taken before this time
+  PRIMARY KEY (import_id, idx)
+);
+CREATE INDEX IF NOT EXISTS drive_import_items_next ON drive_import_items(import_id, status, lease, idx);
+
+-- A user's own Google Drive as the store of their sounds (functions/_google.js). Tokens are kept encrypted.
+CREATE TABLE IF NOT EXISTS google_accounts (
+  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  refresh_token TEXT NOT NULL,
+  access_token TEXT NOT NULL,
+  expires INTEGER NOT NULL,
+  folder_id TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'on', -- on, off (kept to read, new sounds go to D1), full, lost (to connect again)
+  created INTEGER NOT NULL
+);
+-- The parts of a blob kept in a Drive; any other part is in blob_chunks.
+CREATE TABLE IF NOT EXISTS drive_chunks (
+  hash TEXT NOT NULL REFERENCES blobs(hash) ON DELETE CASCADE,
+  idx INTEGER NOT NULL,
+  size INTEGER NOT NULL,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  file_id TEXT NOT NULL,
+  PRIMARY KEY (hash, idx)
+);
+
+-- The "Plugins" section: an instrument recorded key by key (src/app/capture.rs) or made from one note. It is a sound
+-- folder, with its SFZ and samples as sounds in it, so sharing and deleting it are the folder's; this row marks it.
+CREATE TABLE IF NOT EXISTS plugins (
+  folder_id TEXT PRIMARY KEY REFERENCES sound_folders(id) ON DELETE CASCADE,
+  source TEXT NOT NULL, -- the plugin it was recorded from, or "Desde un audio"
+  percent INTEGER, -- how alike it measured to the original; null when there is none to compare to
+  created INTEGER NOT NULL
+);
+-- The names of the instrument plugins on a user's computer, and who may see them to ask for one.
+CREATE TABLE IF NOT EXISTS pc_plugins (
+  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  list TEXT NOT NULL, -- JSON: [{ name, vendor }]
+  updated INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS pc_viewers (
+  owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  PRIMARY KEY (owner_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS plugin_requests (
+  id TEXT PRIMARY KEY,
+  from_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  to_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  plugin TEXT NOT NULL,
+  note TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'open', -- open, done, no
+  created INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS plugin_requests_to ON plugin_requests(to_id, state);
+
+-- What someone wants to share and the other has not answered yet: accepted, it becomes a row of `shares` or
+-- `beat_shares`. Nothing shared shows anywhere else until then.
+CREATE TABLE IF NOT EXISTS share_requests (
+  id TEXT PRIMARY KEY,
+  from_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  to_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  item_type TEXT NOT NULL, -- those of `shares`, or 'beat_page'
+  item_id TEXT NOT NULL,
+  can INTEGER NOT NULL DEFAULT 0, -- `can_edit` or `can` of the row it becomes
+  created INTEGER NOT NULL,
+  UNIQUE (from_id, to_id, item_type, item_id)
+);
+CREATE INDEX IF NOT EXISTS share_requests_to ON share_requests(to_id);
+
+-- "Beats": each user's pages of ready-made beats and melodies (cloud/site/beats.js). A beat is JSON: what everyone the
+-- page is shared with sees is `data`, `draft` is only its owner's until it is published. A row with neither is a
+-- built-in beat as it comes. A removed one keeps all, and comes back with `removed` cleared.
+CREATE TABLE IF NOT EXISTS beats (
+  owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  id TEXT NOT NULL,
+  page TEXT NOT NULL,
+  data TEXT,
+  draft TEXT,
+  removed INTEGER,
+  by TEXT, -- username of who last changed or removed it
+  updated INTEGER NOT NULL,
+  PRIMARY KEY (owner_id, id)
+);
+-- What a beat was before each change, the last 20.
+CREATE TABLE IF NOT EXISTS beat_history (
+  id TEXT PRIMARY KEY,
+  owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  beat_id TEXT NOT NULL,
+  data TEXT NOT NULL,
+  by TEXT,
+  created INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS beat_history_beat ON beat_history(owner_id, beat_id, created);
+CREATE TABLE IF NOT EXISTS beat_pages (
+  owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  id TEXT NOT NULL,
+  data TEXT NOT NULL, -- JSON: { name, kind: "steps" | "notes", genres: [name] }
+  created INTEGER NOT NULL,
+  PRIMARY KEY (owner_id, id)
+);
+-- Who sees a page besides its owner, and what else they may do there: `can` adds up 1 add, 2 change, 4 remove,
+-- 8 hear and use its exact sounds.
+CREATE TABLE IF NOT EXISTS beat_shares (
+  owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  page TEXT NOT NULL,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  can INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (owner_id, page, user_id)
+);
+CREATE INDEX IF NOT EXISTS beat_shares_user ON beat_shares(user_id);
+CREATE TABLE IF NOT EXISTS beat_copies (
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  id TEXT NOT NULL,
+  data TEXT NOT NULL,
+  updated INTEGER NOT NULL,
+  PRIMARY KEY (user_id, id)
+);
+-- Examples to teach a future assistant with, only from users who said yes: steps, notes, tempo and tips, never audio.
+-- Saying no again deletes theirs.
+CREATE TABLE IF NOT EXISTS beat_learners (
+  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  since INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS beat_examples (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL, -- page, copy, studio (put in a song), song (kept from one)
+  source TEXT, -- the beat it came from
+  data TEXT NOT NULL,
+  created INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS beat_examples_user ON beat_examples(user_id, created);
+
+-- What each user marked as a favourite in Beats: `beat:owner/page/id` or `sound:hash`.
+CREATE TABLE IF NOT EXISTS beat_stars (
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  key TEXT NOT NULL,
+  created INTEGER NOT NULL,
+  PRIMARY KEY (user_id, key)
+);

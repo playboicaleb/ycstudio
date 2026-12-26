@@ -1,0 +1,73 @@
+# The macOS app (Apple Silicon), built on every push to either working branch and kept as a workflow artifact:
+# YC Studio on a Mac, with VST3, VST2 and CLAP plugins. The bundle is ad-hoc signed.
+name: Mac app
+on:
+  push:
+    branches: [mac-build, cloud-library, perillas, perillas-2, perillas-3]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: mac-${{ startsWith(github.ref_name, 'perillas') && github.ref_name || 'latest' }}
+  cancel-in-progress: true
+jobs:
+  mac:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26, macos-15-intel, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: mac-app
+      - run: cargo build --release --locked --target aarch64-apple-darwin --bins
+      - name: Package
+        shell: bash
+        run: |
+          app="YC Studio.app"
+          mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+          cp assets/macos/Info.plist "$app/Contents/"
+          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "honeydew") | .version')
+          plutil -insert CFBundleShortVersionString -string "$version" "$app/Contents/Info.plist"
+          plutil -insert CFBundleVersion -string "$GITHUB_RUN_NUMBER" "$app/Contents/Info.plist"
+          cp target/aarch64-apple-darwin/release/{honeydew-native,honeydew-import} "$app/Contents/MacOS/"
+          cp LICENSE THIRD_PARTY_NOTICES.md "$app/Contents/Resources/"
+          codesign --force --sign - "$app/Contents/MacOS/honeydew-import"
+          codesign --force --sign - "$app/Contents/MacOS/honeydew-native"
+          codesign --force --deep --sign - "$app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          ditto -c -k --keepParent "$app" YC-Studio-Mac.zip
+          # What the app's self-update reads (src/app/mac_update.rs): run number, SHA-256, size.
+          printf '%s\n%s\n%s\n' "$GITHUB_RUN_NUMBER" "$(shasum -a 256 YC-Studio-Mac.zip | cut -d' ' -f1)" "$(stat -f%z YC-Studio-Mac.zip)" > YC-Studio-Mac.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ycstudio-mac-${{ matrix.os }}
+          path: YC-Studio-Mac.zip
+          retention-days: 30
+      # The knob mapper's test app: a download of its own, never the one the app updates itself from.
+      - name: Publish the test download
+        if: startsWith(github.ref_name, 'perillas')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view mac-perillas >/dev/null 2>&1 || gh release create mac-perillas --target "$GITHUB_SHA" --prerelease --title "YC Studio para Mac (prueba de perillas)" --notes "Versión de prueba."
+          gh release upload mac-perillas YC-Studio-Mac.zip --clobber
+      - name: Publish rolling Mac download
+        if: ${{ !startsWith(github.ref_name, 'perillas') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git tag -f mac-latest "$GITHUB_SHA"
+          git push --force origin refs/tags/mac-latest
+          if ! gh release view mac-latest >/dev/null 2>&1; then
+            gh release create mac-latest --verify-tag --prerelease --title "YC Studio for Mac" --notes "En el primer inicio, abre Ajustes del Sistema > Privacidad y seguridad y pulsa Abrir igualmente si macOS bloquea la aplicación."
+          fi
+          gh release edit mac-latest --notes "En el primer inicio, abre Ajustes del Sistema > Privacidad y seguridad y pulsa Abrir igualmente si macOS bloquea la aplicación."
+          gh release upload mac-latest YC-Studio-Mac.zip --clobber
+          # After the zip, so an app never sees a newer run number with the older zip.
+          gh release upload mac-latest YC-Studio-Mac.txt --clobber

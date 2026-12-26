@@ -124,6 +124,13 @@ pub fn migrate_legacy_dir_once(old: &std::path::Path, new: &std::path::Path) -> 
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen::prelude::wasm_bindgen(start)]
 pub fn start() {
+    if web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.get_element_by_id("the_canvas_id"))
+        .is_none()
+    {
+        return;
+    }
     wasm_bindgen_futures::spawn_local(async {
         if let Err(err) = run_web().await {
             web_sys::console::error_1(&err);

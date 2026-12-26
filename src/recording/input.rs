@@ -111,13 +111,24 @@ impl Default for InputLink {
             mic: Box::new(crate::ios::mic),
             ..Self::new(crate::ios::open_input).listing(android_input)
         };
-        #[cfg(not(mobile))]
+        #[cfg(target_arch = "wasm32")]
+        return Self::new(open_device).listing(web_input);
+        #[cfg(not(any(mobile, target_arch = "wasm32")))]
         Self::new(open_device).listing(input_devices)
     }
 }
 
 /// A phone's one input, its default one: cpal's device list there holds the outputs too (Android), and the system
 /// picks the microphone itself. Stereo: cpal opens it with two channels.
+/// The web's one input: the microphone the browser picks, one port.
+#[cfg(target_arch = "wasm32")]
+fn web_input() -> Vec<InputDevice> {
+    vec![InputDevice {
+        name: "Microphone".to_owned(),
+        channels: 1,
+    }]
+}
+
 #[cfg(mobile)]
 fn android_input() -> Vec<InputDevice> {
     vec![InputDevice {
@@ -216,8 +227,8 @@ pub fn open_device(device: Option<&str>, rate: u32) -> Result<Opened, String> {
         .map_err(|err| format!("{err:?}"));
     #[cfg(target_arch = "wasm32")]
     {
-        let _ = (device, rate);
-        Err("Audio input is unavailable on this platform.".to_owned())
+        let _ = device;
+        super::web_input::open_input(rate)
     }
 }
 

@@ -25,6 +25,7 @@ use super::chunk::{
 };
 use crate::params;
 use crate::song::Section;
+use crate::song::freeze::Frozen;
 use crate::song::plugin::{self, PluginParam, PluginRef};
 use crate::song::points::{Shape, ShapeKind};
 use crate::song::{
@@ -33,6 +34,7 @@ use crate::song::{
     PPQ, Raw, RawChunk, SamplerSlot, SendState, Song, SynthKind, TimeSig,
 };
 use honeydew_audio::dwp::Cstm;
+use honeydew_audio::mapped::MAPPED;
 
 /// The memory every file may use whatever its size.
 pub const BUDGET_BASE: usize = 64 << 20;
@@ -54,7 +56,8 @@ pub fn read_with_notices(bytes: &[u8]) -> Result<(Song, Vec<String>), FlmError> 
         budget: BUDGET_BASE.saturating_add(bytes.len().saturating_mul(2)),
         notices: Vec::new(),
     };
-    let song = reader.song(bytes)?;
+    let mut song = reader.song(bytes)?;
+    crate::plugins::maps::unshare(&mut song);
     Ok((song, reader.notices))
 }
 
@@ -218,7 +221,13 @@ pub fn read_rack(
 /// `Ok` when module `type_id` may carry the `CSTM` `payload` (the allowed modules, their minimum sizes, DirectWave's
 /// magic and ZONE sizes). The writer checks the same.
 pub(super) fn check_cstm(type_id: u16, payload: &[u8], path: &str) -> Result<(), FlmError> {
-    if !matches!(type_id, 1 | 2 | 16 | 24 | 25 | 26 | 33 | 39 | 45 | 52) {
+    let known = matches!(type_id, 1 | 2 | 16 | 24 | 25 | 26 | 33 | 39 | 45 | 52);
+    // A plugin's: the copy recorded from it, or its map; a mapped one's: its sound.
+    let recorded = matches!(
+        type_id,
+        plugin::PLUGIN_INSTRUMENT | plugin::PLUGIN_EFFECT | MAPPED
+    );
+    if !known && !recorded {
         return Err(FlmError::new(path, FlmErrorKind::BadValue));
     }
     let minimum = match type_id {
@@ -977,6 +986,20 @@ impl Reader {
                                 target: AutomationTarget { instance_id, param },
                             });
                         }
+                    }
+                }
+                // YC Studio's own freeze (`flm::write`).
+                b"HDFz" => {
+                    let mut reader = child.reader();
+                    if let (Ok(source), Ok(strip), Ok(hash)) =
+                        (reader.i32(), reader.u32(), reader.u64())
+                    {
+                        let strip = strip != 0;
+                        channel.file.frozen = Some(Frozen {
+                            source,
+                            strip,
+                            hash,
+                        });
                     }
                 }
                 _ => self.unknown(&child, &mut channel.file.channel_unknown_chunks)?,

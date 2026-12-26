@@ -1,3 +1,5 @@
+use honeydew_audio::autotune_map::{Map, Tuned};
+use honeydew_audio::eqmap::Equalized;
 use std::collections::{BTreeMap, HashSet};
 
 use crate::song::{AutomationTarget as SongTarget, Clip, Event, Lane, LaneKind, PPQ, Song};
@@ -22,7 +24,8 @@ pub struct SongAudioBridge {
     pub audio: AudioPlayback,
 }
 
-/// A plugin effect module (desktop only), where its plugin runs: else it is left out and the sound passes.
+/// A plugin effect module where its plugin runs (desktop only), or where it carries its map
+/// ([`crate::plugins::maps`]): else it is left out and the sound passes.
 fn add_plugin_effect(
     audio: &mut AudioPlayback,
     song: &Song,
@@ -32,7 +35,17 @@ fn add_plugin_effect(
 ) -> Result<(), SongAudioError> {
     let channel = &song.channels[channel_index];
     let bar = song.time_sig.bar_beats();
-    let Some(plugin) = crate::plugins::effect(channel, module, sample_rate, bar) else {
+    let mapped = || -> Option<Box<dyn honeydew_audio::ExternalEffect>> {
+        let values = module.params.get(1..).unwrap_or_default();
+        if let Some(map) = crate::plugins::maps::equalizer(module) {
+            return Some(Box::new(Equalized::new(map, values, sample_rate)));
+        }
+        let map = crate::plugins::maps::corrector(module)?;
+        let map = Map::clone(&map);
+        Some(Box::new(Tuned::new(map, values, sample_rate)))
+    };
+    let plugin = crate::plugins::effect(channel, module, sample_rate, bar);
+    let Some(plugin) = plugin.or_else(mapped) else {
         return Ok(());
     };
     let (params, block) = (module.params.len(), PLUGIN_BLOCK);

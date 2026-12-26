@@ -6,6 +6,7 @@
 //! Threading follows Lemon Studio's hosts: everything here runs on the app thread, the audio thread only `try_lock`s an
 //! instance, and an instance is destroyed on the app thread once no engine holds it.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
@@ -39,7 +40,13 @@ struct FileLib {
 impl FileLib {
     fn get(&self) -> Result<Arc<dyn Library>, String> {
         #[cfg(plugin_host)]
-        let load = || scan::load_file(&self.path, self.format);
+        let load = || {
+            let file = os_host::guard::catch(|| scan::load_file(&self.path, self.format));
+            file.unwrap_or_else(|code| {
+                let name = self.path.file_stem().unwrap_or_default().to_string_lossy();
+                Err(os_host::guard::stopped_text(&name, code))
+            })
+        };
         #[cfg(not(plugin_host))]
         let load = || {
             Err(format!(
@@ -329,6 +336,19 @@ pub fn set_rate(rate: u32) {
 /// A new rack module hosting plugin `uid` ([`available`]) on the channel with id `channel_id`, with instance id
 /// `instance_id`: its instance is started now, and the module holds the plugin's identity, state and params.
 pub fn instantiate(channel_id: i32, instance_id: i32, uid: &str) -> Result<ModuleInstance, String> {
+    prepare_module(Some(channel_id), instance_id, uid)
+}
+
+/// Read the default state without attaching a live instance to the current song.
+pub fn mapping_module(uid: &str) -> Result<ModuleInstance, String> {
+    prepare_module(None, 0, uid)
+}
+
+fn prepare_module(
+    channel: Option<i32>,
+    instance_id: i32,
+    uid: &str,
+) -> Result<ModuleInstance, String> {
     with(|host| {
         let entry = (host.entries.iter())
             .find(|e| e.desc.uid() == uid)
@@ -357,6 +377,9 @@ pub fn instantiate(channel_id: i32, instance_id: i32, uid: &str) -> Result<Modul
             state: state.clone(),
             params: infos,
         }));
+        let Some(channel_id) = channel else {
+            return Ok(module);
+        };
         host.live.insert(
             (channel_id, instance_id),
             Hosted {
@@ -388,22 +411,115 @@ pub fn add(rack: &mut Rack, channel_id: i32, uid: &str, index: usize) -> Result<
     Ok(id)
 }
 
-/// Creates plugin `desc` of `file`, restores `state`, activates it at `rate`.
+/// A VST3 class id with its first three numbers in the other byte order (Windows' and the other systems').
+fn windows_id(id: &str) -> Option<String> {
+    let bytes: Vec<&str> = (0..16)
+        .map(|i| id.get(2 * i..2 * i + 2))
+        .collect::<Option<_>>()?;
+    let order = [3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15];
+    Some(order.iter().map(|&i| bytes[i]).collect())
+}
+
+/// `state` as plugin `desc` takes it: FL Studio wraps a VST3's in records of its own, 3 the component's state and 2 the
+/// controller's. Any other state stays as it is.
+#[cfg(plugin_host)]
+fn own_state<'a>(desc: &Descriptor, state: &'a [u8]) -> Cow<'a, [u8]> {
+    let records = (desc.format == Format::Vst3 && state.starts_with(&1u32.to_le_bytes()))
+        .then(|| crate::flp::wrapper::Records::parse(state))
+        .flatten();
+    let Some((records, component)) = records.as_ref().and_then(|r| Some((r, r.get(3)?))) else {
+        return state.into();
+    };
+    let preset = os_vst3::preset::Preset {
+        class_id: desc.id.clone(),
+        component: component.to_vec(),
+        controller: records.get(2).unwrap_or_default().to_vec(),
+    };
+    preset.to_bytes().into()
+}
+
+/// No plugin runs here.
+#[cfg(not(plugin_host))]
+fn own_state<'a>(_: &Descriptor, state: &'a [u8]) -> Cow<'a, [u8]> {
+    state.into()
+}
+
+/// An instance of a plugin that is not ours. The app never destroys one while it runs: a plugin may share data between
+/// its instances and free it with the first one that goes, and the others then crash when their state is read (AIR's
+/// Hybrid 3). One that nothing uses any more plays the next module or render of the same plugin.
+struct Kept {
+    path: PathBuf,
+    id: String,
+    plugin: SharedPlugin,
+}
+
+thread_local! {
+    static KEPT: RefCell<Vec<Kept>> = const { RefCell::new(Vec::new()) };
+}
+
+/// A kept instance of plugin `desc` of `file` that nothing uses, silent and without its editor.
+fn take_kept(file: &FileLib, desc: &Descriptor) -> Option<SharedPlugin> {
+    KEPT.with_borrow(|kept| {
+        kept.iter()
+            .filter(|k| k.path == file.path && k.id == desc.id)
+            .filter(|k| Arc::strong_count(&k.plugin) == 1)
+            .find_map(|k| {
+                let mut p = k.plugin.lock().ok()?;
+                if p.stopped().is_some() {
+                    return None;
+                }
+                p.close_editor();
+                os_host::HostedEffect::reset_fx(&mut *p);
+                p.set_offline(false);
+                p.take_param_events();
+                p.take_automation_requests();
+                Some(k.plugin.clone())
+            })
+    })
+}
+
+/// Whether [`KEPT`] holds `plugin`.
+fn is_kept(plugin: &SharedPlugin) -> bool {
+    KEPT.with_borrow(|kept| kept.iter().any(|k| Arc::ptr_eq(&k.plugin, plugin)))
+}
+
+/// An instance of plugin `desc` of `file` in `state` (at its defaults for `None`), active at `rate`.
 fn start_instance(
     file: &FileLib,
     desc: &Descriptor,
     state: Option<&[u8]>,
     rate: u32,
 ) -> Result<SharedPlugin, String> {
+    let state = state.filter(|s| !s.is_empty());
+    // Only a state brings a used instance back to a known sound.
+    if let Some(state) = state
+        && let Some(plugin) = take_kept(file, desc)
+    {
+        let ready = plugin
+            .lock()
+            .is_ok_and(|mut p| p.load_state(&own_state(desc, state)) && p.activate(rate));
+        if ready {
+            return Ok(plugin);
+        }
+    }
     window::catch_x_errors();
     let lib = file.get()?;
     let plugin = lib.create(&desc.id)?;
+    if !builtin::all().iter().any(|b| b.desc.path == file.path) {
+        KEPT.with_borrow_mut(|kept| {
+            kept.push(Kept {
+                path: file.path.clone(),
+                id: desc.id.clone(),
+                plugin: plugin.clone(),
+            });
+        });
+    }
     {
         let mut p = plugin
             .lock()
             .map_err(|_| format!("{} stopped", desc.name))?;
-        if let Some(state) = state.filter(|s| !s.is_empty())
-            && !p.load_state(state)
+        if let Some(state) = state
+            && !p.load_state(&own_state(desc, state))
         {
             eprintln!("plugins: {} did not take its saved state", desc.name);
         }
@@ -500,7 +616,14 @@ impl Host {
         let same = |e: &&Entry| e.desc.format == format;
         let file = |p: &str| p.rsplit(['/', '\\']).next().unwrap_or(p).to_lowercase();
         let entries = || self.entries.iter().filter(same);
-        (entries().find(|e| !plugin.id.is_empty() && e.desc.id.eq_ignore_ascii_case(&plugin.id)))
+        // YC Studio change: FL Studio on Windows keeps a VST3's class id in that system's byte order.
+        let swapped = (format == Format::Vst3)
+            .then(|| windows_id(&plugin.id))
+            .flatten();
+        let id =
+            |id: &str| entries().find(|e| !id.is_empty() && e.desc.id.eq_ignore_ascii_case(id));
+        (id(&plugin.id))
+            .or_else(|| id(swapped.as_deref()?))
             .or_else(|| {
                 entries().find(|e| {
                     !plugin.path.is_empty()
@@ -509,6 +632,15 @@ impl Host {
                 })
             })
             .or_else(|| entries().find(|e| e.desc.name == plugin.name))
+            // FL Studio may put the maker's name in front (`FabFilter Twin 2`, which calls itself `Twin 2`).
+            .or_else(|| {
+                entries().find(|e| {
+                    !e.desc.vendor.is_empty()
+                        && plugin
+                            .name
+                            .eq_ignore_ascii_case(&format!("{} {}", e.desc.vendor, e.desc.name))
+                })
+            })
     }
 
     /// Starts the instance of a module read from a song (or another person's): its state restored, and its params set
@@ -517,12 +649,16 @@ impl Host {
         let plugin_ref = module.file.plugin.as_deref().ok_or("no plugin")?;
         let missing = || {
             let (name, format) = (&plugin_ref.name, plugin_ref.format_label());
-            if cfg!(plugin_host) {
+            if module.file.custom_data.is_some() {
+                format!("{name}: suena con la copia grabada en la Mac.")
+            } else if cfg!(plugin_host) {
                 format!(
                     "{name} ({format}) is not installed: it plays nothing, and its settings are kept."
                 )
             } else {
-                format!("{name} ({format}) runs in the desktop app only; its settings are kept.")
+                format!(
+                    "{name} ({format}) solo corre en la app de Mac, y todavía no tienes su copia: aquí no suena. Sus ajustes se guardan."
+                )
             }
         };
         let entry = self.find(plugin_ref).ok_or_else(missing)?;
@@ -616,7 +752,10 @@ pub fn sync(song: &Song) {
                         host.live.insert(key, hosted);
                     }
                     Err(why) => {
-                        host.notices.insert(why.clone());
+                        // One that plays its copy lacks nothing: only its card says so.
+                        if module.file.custom_data.is_none() {
+                            host.notices.insert(why.clone());
+                        }
                         host.failed.insert(key, why);
                     }
                 }
@@ -738,6 +877,31 @@ fn close_editor_of(hosted: &mut Hosted) {
     drop(window);
 }
 
+/// Whether [`take_notices`] has any.
+pub fn noticed() -> bool {
+    with(|host| !host.notices.is_empty())
+}
+
+/// The plugins of `song` that play a copy now lack nothing: their notices go, and their cards say so.
+pub fn copied(song: &Song) {
+    with(|host| {
+        for channel in &song.channels {
+            for module in &channel.rack.modules {
+                let (Some(plugin), true) = (
+                    module.file.plugin.as_deref(),
+                    module.file.custom_data.is_some(),
+                ) else {
+                    continue;
+                };
+                if let Some(why) = host.failed.get_mut(&(channel.id, module.instance_id)) {
+                    host.notices.remove(why);
+                    *why = format!("{}: suena con tu copia.", plugin.name);
+                }
+            }
+        }
+    });
+}
+
 /// The missing or failed plugins met since the last call, one line each.
 pub fn take_notices() -> Vec<String> {
     with(|host| std::mem::take(&mut host.notices).into_iter().collect())
@@ -809,7 +973,7 @@ fn idle_plugins(closed: &[usize]) -> Vec<PluginMove> {
             }
         }
         // Destroyed on this thread, once the engines let go.
-        host.retired.retain(|p| Arc::strong_count(p) > 1);
+        (host.retired).retain(|p| Arc::strong_count(p) > 1 + usize::from(is_kept(p)));
         moves
     })
 }
@@ -889,7 +1053,8 @@ pub fn load_preset_state(channel_id: i32, module: &ModuleInstance) {
             return;
         };
         if let Ok(mut p) = hosted.plugin.lock() {
-            if !plugin_ref.state.is_empty() && !p.load_state(&plugin_ref.state) {
+            let state = own_state(p.desc(), &plugin_ref.state).into_owned();
+            if !plugin_ref.state.is_empty() && !p.load_state(&state) {
                 eprintln!("plugins: {} did not take the preset's state", hosted.name);
             }
             for (i, &id) in hosted.ids.iter().enumerate() {
@@ -948,6 +1113,22 @@ pub fn state(channel_id: i32, instance_id: i32) -> Option<State> {
         info.editor_open = hosted.window.is_some();
         info.editor_failed.clone_from(&hosted.editor_failed);
         Some(State::Live(info))
+    })
+}
+
+/// What another process needs to play `plugin` as it stands.
+#[cfg(plugin_host)]
+pub fn elsewhere(plugin: &PluginRef) -> Result<super::mapping::Open, String> {
+    with(|host| {
+        let Entry { desc, file, .. } =
+            (host.find(plugin)).ok_or_else(|| format!("{} no está instalado", plugin.name))?;
+        Ok(super::mapping::Open {
+            format: desc.format.as_str().into(),
+            path: file.path.clone(),
+            id: desc.id.clone(),
+            state: own_state(desc, &plugin.state).into_owned(),
+            presets: Vec::new(),
+        })
     })
 }
 
@@ -1110,7 +1291,7 @@ fn engine_instance(
             return Some((hosted.plugin.clone(), hosted.params.clone()));
         }
         let plugin_ref = module.file.plugin.as_deref()?;
-        let live_state = (host.live.get(&key)).and_then(|h| h.plugin.lock().ok()?.save_state());
+        let live_state = host.live.get(&key).and_then(state_now);
         let state = live_state.as_deref().unwrap_or(&plugin_ref.state);
         let entry = host.find(plugin_ref)?;
         let plugin = start_instance(&entry.file, &entry.desc, Some(state), rate).ok()?;
@@ -1226,5 +1407,60 @@ mod card_tests {
         with(|host| {
             host.live.remove(&(channel_id, instance_id));
         });
+    }
+}
+
+#[cfg(test)]
+mod fl_tests {
+    use super::*;
+
+    #[test]
+    fn fl_studios_vst3_id_and_state_are_told() {
+        assert_eq!(
+            windows_id("EA5B72997B83DF4BB778CC6848C61F5A").as_deref(),
+            Some("99725BEA837B4BDFB778CC6848C61F5A")
+        );
+        assert_eq!(windows_id("34465450"), None);
+        let desc = Descriptor {
+            format: Format::Vst3,
+            id: "99725BEA837B4BDFB778CC6848C61F5A".into(),
+            name: "Twin 2".into(),
+            vendor: "FabFilter".into(),
+            version: String::new(),
+            features: Vec::new(),
+            kind: Kind::Instrument,
+            path: PathBuf::new(),
+        };
+        let wrapped = crate::flp::wrapper::Records {
+            kind: 1,
+            records: vec![
+                (1, vec![0; 64]),
+                (3, b"FabF sound".to_vec()),
+                (2, b"FFed".to_vec()),
+            ],
+        };
+        let own = own_state(&desc, &wrapped.to_bytes()).into_owned();
+        let preset = os_vst3::preset::Preset::parse(&own).expect("a .vstpreset");
+        assert_eq!(preset.class_id, desc.id);
+        assert_eq!(preset.component, b"FabF sound");
+        assert_eq!(preset.controller, b"FFed");
+        assert_eq!(&*own_state(&desc, b"FabF sound"), b"FabF sound");
+        assert_eq!(&*own_state(&desc, &own), own);
+    }
+
+    #[test]
+    fn parameters_made_for_every_midi_controller_are_proxies_and_assigned_knobs_are_not() {
+        let proxies = os_vst3::controller_proxies;
+        // As AIR's Hybrid 3: 16 channels of 130 parameters after its 687 knobs.
+        let hybrid: Vec<Vec<u32>> = (0..16)
+            .map(|c| (0..130).map(|i| 687 + c * 130 + i).collect())
+            .collect();
+        let all: Vec<u32> = (687..687 + 16 * 130).collect();
+        assert_eq!(proxies(&hybrid), all);
+        // The modulation wheel and the volume on two knobs, and every controller on one knob.
+        let mut few = vec![u32::MAX; 130];
+        (few[1], few[7]) = (12, 3);
+        assert!(proxies(&vec![few; 16]).is_empty());
+        assert!(proxies(&vec![vec![5; 130]; 16]).is_empty());
     }
 }

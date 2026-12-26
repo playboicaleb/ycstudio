@@ -1,0 +1,495 @@
+// The editor under the cloud library: `studio.html?song=<id>` opens that song from the cloud, and every save and
+// autosave goes back to it (`globalThis.ycstudioCloud`, which the app calls; see src/project_files/web.rs). A song the
+// editor saves under another name (Save New, another song opened inside the editor) becomes a new cloud song in the
+// same folder.
+(() => {
+  const params = new URLSearchParams(location.search);
+  let songId = params.get("song");
+  const folder = params.get("folder");
+  let readOnly = false;
+  // A plugin opened from the library to play it (`?plugin=<id>`, no song): nothing is saved until `Guardar canción`.
+  let trying = !songId && params.has("plugin");
+  let tried = null; // the newest autosave, held back meanwhile
+  let triedName = ""; // the plugin's preset, for the song made of it
+  const known = new Map(); // file name in the editor, without its extension → cloud song id
+  const key = (name) => (name ? ycLib.stem(name) : name);
+  let boundName = null; // the editor's file name for `songId`, once known
+
+  // ---- No page zoom ----
+  // The editor zooms its own views; Safari's pinch and double-tap zoom only blow the page up with no way back.
+  // Safari ignores user-scalable=no, so its gesture events are cancelled too.
+  const viewport = document.querySelector('meta[name="viewport"]');
+  if (viewport) viewport.content = "width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover";
+  for (const type of ["gesturestart", "gesturechange", "gestureend"]) document.addEventListener(type, (e) => e.preventDefault(), { passive: false });
+  document.addEventListener("touchmove", (e) => e.scale !== undefined && e.scale !== 1 && e.preventDefault(), { passive: false });
+  document.addEventListener("dblclick", (e) => e.preventDefault(), { passive: false });
+  document.documentElement.style.touchAction = "none";
+
+  // ---- A lighter canvas ----
+  // The editor smooths its own edges, but its WebGL canvas asks for none of the browser's options, whose default is 4
+  // samples for each pixel, and a depth buffer: a phone fills several times what it shows, each frame.
+  const getContext = HTMLCanvasElement.prototype.getContext;
+  HTMLCanvasElement.prototype.getContext = function (type, options) {
+    return getContext.call(this, type, /^webgl/.test(type) ? { antialias: false, depth: false, ...options } : options);
+  };
+
+  // ---- Status pill and the way back to the library ----
+  const bar = document.createElement("div");
+  bar.id = "yc-bar";
+  bar.innerHTML =
+    '<a id="yc-back" href="./">‹ Biblioteca</a><button id="yc-keep" hidden>Guardar canción</button><span id="yc-status"></span>';
+  const style = document.createElement("style");
+  // Small, in the bottom-left corner over the keyboard's lowest keys; the status shows for a moment after each change.
+  style.textContent = `
+    #yc-bar { position: fixed; left: calc(6px + env(safe-area-inset-left)); bottom: calc(6px + env(safe-area-inset-bottom));
+      z-index: 10; display: flex; gap: 6px; align-items: center; padding: 3px; border-radius: 999px;
+      background: rgba(20, 24, 28, .85); font: 12px/1 system-ui, -apple-system, sans-serif; color: #c7ceda;
+      -webkit-user-select: none; user-select: none; white-space: nowrap; }
+    #yc-back { color: #fff; text-decoration: none; background: #ff4f6d; padding: 6px 10px; border-radius: 999px; font-weight: 600; }
+    #yc-keep { color: #fff; background: #3a424c; border: 0; padding: 6px 10px; border-radius: 999px; font: inherit; font-weight: 600; }
+    #yc-status { padding-right: 6px; max-width: 60vw; overflow: hidden; text-overflow: ellipsis; }
+    #yc-status:empty { display: none; }
+    #yc-status.err { color: #ff9a9a; }
+    /* On a phone the rack's Beats button is right beside it. */
+    @media (max-width: 600px) { #yc-bar.up #yc-status:not(.err) { display: none; } }`;
+  let statusTimer = 0;
+  const setStatus = (text, err = false) => {
+    const el = document.getElementById("yc-status");
+    if (!el) return;
+    el.textContent = text;
+    el.className = err ? "err" : "";
+    clearTimeout(statusTimer);
+    // A done save fades to just the ✓; errors and work under way stay.
+    if (!err && text.endsWith("✓")) statusTimer = setTimeout(() => (el.textContent = "✓"), 2500);
+  };
+  addEventListener("DOMContentLoaded", () => {
+    document.head.append(style);
+    document.body.append(bar);
+    const keep = document.getElementById("yc-keep");
+    keep.hidden = !trying;
+    keep.addEventListener("click", () => {
+      if (!tried) return;
+      keepTrying();
+      queue(tried);
+    });
+    document.getElementById("yc-back").addEventListener("click", async (e) => {
+      e.preventDefault();
+      setStatus("Guardando…");
+      await flush();
+      location.href = "./" + (currentFolder ? `?folder=${encodeURIComponent(currentFolder)}` : "");
+    });
+  });
+  let currentFolder = folder;
+  // What was only being tried is a song from now on.
+  function keepTrying() {
+    trying = false;
+    document.getElementById("yc-keep").hidden = true;
+  }
+
+  async function api(path, init = {}) {
+    const res = await fetch(`api/${path}`, { credentials: "same-origin", ...init });
+    if (res.status === 401) {
+      location.href = "./";
+      throw new Error("Inicia sesión");
+    }
+    if (!res.ok) {
+      let msg = `Error ${res.status}`;
+      try {
+        msg = (await res.json()).error || msg;
+      } catch {}
+      throw new Error(msg);
+    }
+    return res;
+  }
+
+  // The cloud song a save of the editor's file `name` goes to.
+  async function target(name) {
+    if (!name) name = boundName;
+    if (name && known.has(key(name))) return known.get(key(name));
+    if (songId && !boundName) {
+      if (name) {
+        boundName = name;
+        known.set(key(name), songId);
+      }
+      return songId;
+    }
+    const res = await api("songs", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: name || triedName || "Nueva canción", folder: currentFolder, ext: (name || "").split(".").pop() || "flm" }),
+    });
+    const { song } = await res.json();
+    songId = song.id;
+    readOnly = false;
+    boundName = name;
+    if (name) known.set(key(name), songId);
+    history.replaceState(null, "", `?song=${encodeURIComponent(songId)}`);
+    return songId;
+  }
+
+  async function upload(name, bytes) {
+    if (readOnly) throw new Error("Esta canción es solo para ver: guárdala con otro nombre para tener tu copia");
+    const id = await target(name);
+    const manifest = await soundsManifest();
+    await api(`songs/${encodeURIComponent(id)}/file`, {
+      method: "PUT",
+      // The editor's untitled names ("New Song (2).flm") keep the name the song has in the library.
+      headers: { "content-type": "application/octet-stream", ...(name && !/^New Song( \(\d+\))?\.flm$/.test(name) ? { "x-file-name": encodeURIComponent(name) } : {}) },
+      body: bytes,
+    });
+    if (manifest) {
+      await api(`songs/${encodeURIComponent(id)}/sounds`, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ sounds: manifest }),
+      });
+    }
+  }
+
+  // ---- The sounds a song plays: hashed, uploaded once, and listed with the song ----
+  const pathHash = new Map(); // user-folder path → SHA-256 of its bytes
+  let soundPaths = null; // the paths the song plays, as the editor last said
+  let soundsDone = Promise.resolve();
+  function takeSounds({ paths, files }) {
+    soundPaths = [...paths];
+    const fresh = [...files].map((f) => ({ path: f.path, bytes: f.bytes.slice() }));
+    const previous = soundsDone;
+    soundsDone = (async () => {
+      await previous.catch(() => {});
+      if (!fresh.length) return;
+      const hashed = await Promise.all(fresh.map(async (f) => ({ ...f, hash: await ycLib.sha256(f.bytes) })));
+      hashed.forEach((f) => pathHash.set(f.path, f.hash));
+      await ycLib.uploadBlobs(hashed, (done, total) => setStatus(`Subiendo sonidos ${Math.floor((100 * done) / total)}%`));
+    })();
+  }
+  async function soundsManifest() {
+    if (!soundPaths) return null;
+    await soundsDone;
+    return soundPaths.filter((p) => pathHash.has(p)).map((path) => ({ path, hash: pathHash.get(path) }));
+  }
+
+  // The paths of every sound in the user's library (own and shared), for the editor's samples folder; each one's
+  // bytes come once it is picked (`fetchSound`): a big kit is more than a phone's tab can hold.
+  const libraryHash = new Map(); // path → SHA-256
+  let usedPath = null; // the plugin's the page was opened with
+  async function library() {
+    const res = await api("sounds/all");
+    const { sounds, plugins = [] } = await res.json();
+    for (const s of sounds) libraryHash.set(s.path, s.hash);
+    // Recorded plugins go in the SoundFont Player's folder, each in one of its own (src/project_files, CLOUD_PLUGINS).
+    // One folder for each plugin, with its presets in it.
+    const dirOf = (p) => `\u0001plugins/${(p.source || "").replace(/[/\\:\u0000-\u001f]/g, "_").replace(/^[.\s]+/, "").trim() || "Otros"}/${p.folder}`;
+    for (const p of plugins) for (const f of p.files) libraryHash.set(`${dirOf(p)}/${f.path}`, f.hash);
+    const list = [...libraryHash.keys()];
+    // An .flp whose plugin does not run here plays the copy recorded from it (src/project_files/copies.rs).
+    for (const p of plugins) if (p.source) list.push(`\u0001source/${p.source}${dirOf(p)}/${p.main}`);
+    // "Usar en una canción": the editor opens a new song with it on a channel; a reload does not add it again.
+    const use = plugins.find((p) => p.id === params.get("plugin"));
+    if (use) {
+      setStatus(`Bajando ${use.folder}…`);
+      usedPath = `${dirOf(use)}/${use.main}`;
+      list.push(`\u0001use/${dirOf(use)}/${use.main}`);
+      if (songId) history.replaceState(null, "", `?song=${encodeURIComponent(songId)}`);
+      else triedName = use.folder;
+      if (!songId) document.title = `${use.source || use.folder} · YC Studio`;
+    }
+    return list;
+  }
+  async function fetchSound(path) {
+    const hash = libraryHash.get(path);
+    if (!hash) throw new Error("No existe");
+    const bytes = await ycLib.getBlob(hash);
+    if (path === usedPath) setStatus("");
+    return bytes;
+  }
+
+  // Autosaves one at a time; only the newest waiting one is sent.
+  let running = null;
+  let waiting = null;
+  function queue(job) {
+    waiting = job;
+    if (!running) running = drain();
+    return running;
+  }
+  async function drain() {
+    while (waiting) {
+      const { name, bytes } = waiting;
+      waiting = null;
+      setStatus("Guardando…");
+      try {
+        await upload(name, bytes);
+        setStatus("Guardado en la nube ✓");
+      } catch (err) {
+        setStatus(`No se guardó: ${err.message}`, true);
+      }
+    }
+    running = null;
+  }
+  const flush = () => running || Promise.resolve();
+
+  globalThis.ycstudioCloud = {
+    // The editor's Save (Ctrl+S, PROJECT Save): resolves once in the cloud.
+    async save({ name, bytes }) {
+      if (trying) keepTrying();
+      if (readOnly) {
+        // A save of a song only shared to read becomes the user's own copy.
+        readOnly = false;
+        songId = null;
+        boundName = null;
+        known.clear();
+        currentFolder = null;
+      }
+      await flush();
+      setStatus("Guardando…");
+      try {
+        await upload(name, bytes);
+      } catch (err) {
+        setStatus(`No se guardó: ${err.message}`, true);
+        throw err;
+      }
+      setStatus("Guardado en la nube ✓");
+      return { name };
+    },
+    // The channel rack has the transport bar at the bottom: the button goes up beside `Agregar sonido`.
+    lift(points) {
+      bar.style.transform = points ? `translateY(-${points}px)` : "";
+      bar.classList.toggle("up", points > 0);
+    },
+    // The user files the song plays (paths) and those new since the last call ({ path, bytes }).
+    sounds(request) {
+      takeSounds(request);
+    },
+    library,
+    fetchSound,
+    // The channel rack's `Beats` button: what the song plays there, and its samples (src/app/beats.rs).
+    beats({ state, files }) {
+      ycBeats.studio({ state, files: [...files].map((f) => ({ path: f.path, bytes: f.bytes.slice() })), drop: dropFile });
+    },
+    // A mapped plugin's preset saved on its card, and one deleted there.
+    async keepPlugin({ source, name, percent, file, bytes }) {
+      try {
+        const data = bytes.slice();
+        const hash = await ycLib.sha256(data);
+        await ycLib.uploadBlobs([{ path: file, bytes: data, hash }], () => {});
+        await api("plugins", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ source, name, percent, files: [{ path: file, hash }] }),
+        });
+        setStatus(`Preset «${name}» guardado en tu cuenta ✓`);
+      } catch (err) {
+        setStatus(`No se guardó el preset: ${err.message}`, true);
+      }
+    },
+    async dropPlugin({ source, name }) {
+      try {
+        await api("plugins", {
+          method: "DELETE",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ source, name }),
+        });
+      } catch (err) {
+        setStatus(`No se borró el preset: ${err.message}`, true);
+      }
+    },
+    // Edits once they settle.
+    autosave({ name, bytes }) {
+      if (readOnly) return setStatus("Solo lectura: guarda para tener tu copia", true);
+      const job = { name, bytes: bytes.slice() };
+      if (trying) tried = job;
+      else queue(job);
+    },
+  };
+
+  addEventListener("beforeunload", (e) => {
+    if (running) e.preventDefault();
+  });
+
+  // ---- Audio that Safari stopped ----
+  // iOS can suspend, interrupt or freeze the page's AudioContext while the editor is quiet (a pause), and the editor
+  // never resumes one: Play then shows playing with the playhead still. Every context the page opens is kept here
+  // and resumed when it stops, and again on every tap, since Safari may refuse outside one.
+  const audio = new Set();
+  const live = () => {
+    for (const ctx of audio) if (ctx.state === "closed") audio.delete(ctx);
+    return [...audio];
+  };
+  const wake = (ctx) => (ctx.state === "running" ? Promise.resolve() : ctx.resume().catch(() => {}));
+  for (const name of ["AudioContext", "webkitAudioContext"]) {
+    const Native = window[name];
+    if (!Native) continue;
+    window[name] = class extends Native {
+      constructor(...args) {
+        super(...args);
+        audio.add(this);
+        let last = 0;
+        this.addEventListener("statechange", () => {
+          // At most once a second, so a phone call that keeps the audio is not fought over.
+          if (document.hidden || this.state === "running" || this.state === "closed" || Date.now() - last < 1000) return;
+          last = Date.now();
+          wake(this);
+        });
+      }
+    };
+  }
+  let checking = false;
+  let stuck = false; // the last taps did not start the audio
+  const later = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const runs = async (ctx) => {
+    const before = ctx.currentTime;
+    // A phone can take a second to start its audio.
+    for (let i = 0; i < 5; i++) {
+      await later(300);
+      if (ctx.state === "closed" || ctx.currentTime !== before) return true;
+    }
+    return false;
+  };
+  async function wakeAudio() {
+    const all = live();
+    // A call, or another app, holds the phone's audio: a session that mixes with it may still sound. Not while the
+    // microphone is open, which needs its own (web_input.js), and only here, inside the tap.
+    if (stuck && navigator.audioSession && navigator.audioSession.type !== "play-and-record") {
+      try {
+        navigator.audioSession.type = "ambient";
+      } catch {}
+    }
+    all.forEach(wake);
+    if (checking || !all.length) return;
+    checking = true;
+    try {
+      for (const ctx of all) {
+        if (await runs(ctx)) {
+          if (stuck) setStatus("Audio listo ✓");
+          stuck = false;
+          continue;
+        }
+        // "running" with its clock still: only a suspend and resume restarts it.
+        if (ctx.state === "running") await Promise.race([ctx.suspend().catch(() => {}), later(500)]);
+        // Whatever its state says: a suspend still under way would land after a resume left out.
+        ctx.resume().catch(() => {});
+        if ((await runs(ctx)) || document.hidden) continue;
+        setStatus(stuck ? "Sin audio: cuelga la llamada y recarga" : "Sin audio: toca otra vez", true);
+        stuck = true;
+      }
+    } finally {
+      checking = false;
+    }
+  }
+  // On the window, capturing: before the editor's own listeners, which stop some of these events.
+  for (const type of ["pointerup", "touchend", "keydown"]) addEventListener(type, wakeAudio, { capture: true, passive: true });
+  document.addEventListener("visibilitychange", () => document.hidden || live().forEach(wake));
+
+  // ---- Loading and errors, shown in the pill (a blank editor otherwise says nothing on a phone) ----
+  let started = false;
+  const t0 = Date.now();
+  addEventListener("error", (e) => setStatus(`Error: ${e.message || e.type}`, true));
+  addEventListener("unhandledrejection", (e) => setStatus(`Error: ${e.reason?.message || e.reason}`, true));
+  const consoleError = console.error;
+  console.error = (...args) => {
+    if (!started) setStatus(`Error: ${args.map(String).join(" ").slice(0, 140)}`, true);
+    consoleError.apply(console, args);
+  };
+  addEventListener("DOMContentLoaded", () => {
+    const tick = () => {
+      if (started) return;
+      const canvas = document.getElementById("the_canvas_id");
+      if (canvas && canvas.width !== 300 && canvas.width > 0) {
+        started = true;
+        if (/^Cargando/.test(document.getElementById("yc-status")?.textContent || "")) setStatus(songId ? "Listo" : trying ? "" : "Nueva canción");
+        return;
+      }
+      const el = document.getElementById("yc-status");
+      if (el && !el.classList.contains("err")) setStatus(`Cargando editor… ${Math.round((Date.now() - t0) / 1000)} s`);
+      setTimeout(tick, 1000);
+    };
+    tick();
+  });
+
+  // ---- Opening the song: a drop of its file on the editor, once the editor listens ----
+  async function open() {
+    if (!songId) return;
+    try {
+      const meta = (await (await api(`songs/${encodeURIComponent(songId)}`)).json()).song;
+      readOnly = meta.access === "read";
+      currentFolder = meta.access === "own" ? meta.folder_id : currentFolder;
+      document.title = `${meta.name} · YC Studio`;
+      if (!meta.size) {
+        const beat = params.get("beat");
+        const beatName = params.get("beatname");
+        if (beat && beatName && !readOnly) {
+          // "Canción desde un beat": the beat, dropped on the new song, becomes an audio track's clip at bar 1.
+          // The URL forgets it first, so a reload does not add it twice.
+          history.replaceState(null, "", `?song=${encodeURIComponent(songId)}`);
+          setStatus("Bajando el beat…");
+          const data = await ycLib.getBlob(beat);
+          await editorReady();
+          dropFile(new File([data], beatName.replace(/[\/\\]/g, "_"), { type: "application/octet-stream" }));
+          setStatus("Beat listo ✓");
+          return;
+        }
+        // A beat the library's Beats sent here.
+        const sent = readOnly ? null : await ycBeats.handed(songId);
+        if (sent) {
+          setStatus("Bajando el beat…");
+          await editorReady();
+          dropFile(sent.file);
+          sent.done();
+          setStatus("Beat listo ✓");
+          return;
+        }
+        if (started) setStatus(readOnly ? "Solo lectura" : "Nueva canción");
+        return;
+      }
+      const res = await api(`songs/${encodeURIComponent(songId)}/file`);
+      const bytes = new Uint8Array(await res.arrayBuffer());
+      let name = `${meta.name}.${meta.ext}`;
+      let file = new File([bytes], name, { type: "application/octet-stream" });
+      // A song with its sounds opens as a ZIP of both: the editor puts the sounds in `Unzipped songs/<name>/` and the
+      // song plays them from there.
+      if (meta.sounds?.length && meta.ext !== "zip") {
+        let done = 0;
+        const own = `Unzipped songs/${meta.name}/`;
+        const sounds = await ycLib.each(meta.sounds, 6, async (s) => {
+          const data = await ycLib.getBlob(s.hash);
+          setStatus(`Bajando sonidos ${++done}/${meta.sounds.length}…`);
+          // Paths already inside this song's own folder go back to where the ZIP puts them.
+          const path = s.path.startsWith(own) ? s.path.slice(own.length) : s.path;
+          return { path, bytes: data };
+        });
+        const songPath = `${meta.name}.${meta.ext}`;
+        name = `${meta.name}.zip`;
+        file = new File([ycLib.writeZip([{ path: songPath, bytes }, ...sounds])], name, { type: "application/zip" });
+      }
+      boundName = name;
+      known.set(key(name), songId);
+      await editorReady();
+      dropFile(file);
+      setStatus(readOnly ? "Solo lectura" : "Guardado en la nube ✓");
+    } catch (err) {
+      setStatus(`No se abrió: ${err.message}`, true);
+    }
+  }
+
+  function dropFile(file) {
+    const canvas = document.getElementById("the_canvas_id");
+    const dt = new DataTransfer();
+    dt.items.add(file);
+    for (const type of ["dragenter", "dragover", "drop"]) {
+      canvas.dispatchEvent(new DragEvent(type, { dataTransfer: dt, bubbles: true, cancelable: true }));
+    }
+  }
+
+  // eframe sizes the canvas once it runs; its listeners are on by then.
+  function editorReady() {
+    return new Promise((resolve) => {
+      const check = () => {
+        const canvas = document.getElementById("the_canvas_id");
+        if (canvas && canvas.width !== 300 && canvas.width > 0) setTimeout(resolve, 600);
+        else setTimeout(check, 150);
+      };
+      check();
+    });
+  }
+
+  addEventListener("DOMContentLoaded", open);
+})();

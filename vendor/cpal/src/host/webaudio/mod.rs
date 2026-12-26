@@ -440,7 +440,10 @@ impl DeviceTrait for Device {
                             .expect("Unable to get a read lock on the time cursor");
                         // Synchronise first buffer as necessary (eg. keep the time value
                         // referenced to the context clock).
-                        if *time_at_start_of_buffer > 0.0 {
+                        // Honeydew (vendored change): a callback that ran late (the page's thread was busy) starts
+                        // over ahead of the clock as the first one does. Upstream goes on from the missed time, so
+                        // every later buffer starts in the past, over the end of the one before it, for good.
+                        if *time_at_start_of_buffer > now {
                             *time_at_start_of_buffer
                         } else {
                             // Schedule the first buffer far enough ahead for the browser's

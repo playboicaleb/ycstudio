@@ -1949,4 +1949,25 @@ fn edits_reach_recent_state_once_settled_or_when_the_app_leaves_and_a_start_rest
     assert!(next.modified());
     assert_eq!(next.song_file(), Some(a.as_path()));
     assert_eq!(std::fs::read(&a).unwrap(), plain(1));
+    // A song of the cloud library goes on as that one, and once its save is there no change is left for a start.
+    #[cfg(desktop)]
+    {
+        assert_eq!(next.cloud_song, None);
+        next.set_cloud_song(Some("{\"id\":\"x\"}".into()));
+        next.keep_recent(&restored, 30.0, true);
+        next.join_autosave();
+        let mut cloud = disk();
+        let unsaved = cloud.unsaved_recent().expect("unsaved changes");
+        cloud.restore_recent(&unsaved).expect("restored");
+        assert_eq!(cloud.cloud_song.as_deref(), Some("{\"id\":\"x\"}"));
+        assert_eq!(cloud.song_file(), None);
+        // Its save is the cloud's.
+        cloud.save(&restored);
+        assert!(cloud.cloud_save && cloud.take_overlay().is_none());
+        cloud.saved();
+        cloud.set_cloud_song(Some("{\"id\":\"x\",\"updated\":2}".into()));
+        cloud.keep_recent(&restored, 40.0, true);
+        cloud.join_autosave();
+        assert_eq!(disk().unsaved_recent(), None);
+    }
 }

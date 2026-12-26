@@ -378,3 +378,24 @@ fn a_ruler_tap_deselects_seeks_and_shows_the_play_box_where_it_tapped() {
     let (tap, x) = (pos2(rig.step(0, 4).x, 0.75 * U), x0 + 4.0 * step_w);
     ruler_tap(&mut rig, "drum editor", tap, false, (128, x));
 }
+
+#[test]
+fn playlist_zoom_buttons_step_about_the_centre_without_seeking() {
+    let mut rig = Rig::with_drums_and_synth();
+    rig.app.song.channels[2].lanes[0].add_clip(0, 128.0);
+    rig.app.main_screen.scroll_x = 12.0;
+    rig.frame(vec![]);
+    let initial = (rig.app.main_screen.zoom, rig.app.main_screen.scroll_x);
+    rig.take();
+    for zoom_in in [true, false] {
+        rig.click_id(egui::Id::new(("playlist zoom", zoom_in)));
+        rig.frame(vec![]);
+        if zoom_in {
+            assert!((rig.app.main_screen.zoom - initial.0 - 1.5_f32.log2()).abs() < 0.001);
+            assert!(rig.app.main_screen.scroll_x > initial.1);
+        }
+    }
+    assert!((rig.app.main_screen.zoom - initial.0).abs() < 0.001);
+    assert!((rig.app.main_screen.scroll_x - initial.1).abs() < 0.001);
+    assert!(rig.take().iter().all(|event| !event.starts_with("Seek")));
+}

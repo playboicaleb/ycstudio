@@ -54,7 +54,11 @@ impl WebFiles {
     fn pick(&self, accept: &'static [&'static str]) -> Result<(), JsValue> {
         let input: HtmlInputElement = document()?.create_element("input")?.unchecked_into();
         input.set_type("file");
-        input.set_accept(&accept_attr(accept));
+        // Safari on iPhone and iPad greys out every file whose type it does not know (.flm, .flp, .mid): there the
+        // picker offers everything, and the type is checked once picked, as below.
+        if !apple_touch() {
+            input.set_accept(&accept_attr(accept));
+        }
         let (events, ctx, picked) = (self.events.clone(), self.ctx.clone(), input.clone());
         // Freed after its one call; a cancelled pick leaks this one small closure.
         let on_change = wasm_bindgen::closure::Closure::once_into_js(move || {
@@ -155,6 +159,169 @@ async fn playground_locate(
     Ok(found)
 }
 
+/// The host page's cloud (`globalThis.ycstudioCloud`), when the editor runs under the cloud library's page: its
+/// `save({ name, types, bytes })` answers as Playground's Save As does, and `autosave({ name, bytes })` takes the song
+/// once edits settle ([`super::ProjectFiles::keep_recent`]), `name` null for a song with no file yet.
+fn cloud() -> Option<JsValue> {
+    let cloud = Reflect::get(
+        &web_sys::js_sys::global(),
+        &JsValue::from_str("ycstudioCloud"),
+    )
+    .ok()?;
+    (cloud.is_object()).then_some(cloud)
+}
+
+/// The host page keeps the song in its cloud as edits settle ([`cloud`]).
+pub(crate) fn cloud_autosaves() -> bool {
+    cloud().is_some_and(|c| {
+        Reflect::get(&c, &JsValue::from_str("autosave")).is_ok_and(|f| f.is_function())
+    })
+}
+
+/// Hands the song's `bytes` to the cloud's `autosave` ([`cloud`]); a failure is logged.
+pub(crate) fn cloud_autosave(name: Option<&str>, bytes: &[u8]) {
+    let Some(cloud) = cloud() else { return };
+    let request = web_sys::js_sys::Object::new();
+    let name = name.map_or(JsValue::NULL, JsValue::from_str);
+    let called = Reflect::set(&request, &JsValue::from_str("name"), &name)
+        .and_then(|_| {
+            Reflect::set(
+                &request,
+                &JsValue::from_str("bytes"),
+                &Uint8Array::from(bytes),
+            )
+        })
+        .and_then(|_| Reflect::get(&cloud, &JsValue::from_str("autosave")))
+        .and_then(|f| {
+            f.unchecked_into::<web_sys::js_sys::Function>()
+                .call1(&cloud, &request)
+        });
+    if let Err(err) = called {
+        web_sys::console::error_1(&JsValue::from_str(&format!("autosave: {}", text(&err))));
+    }
+}
+
+/// Tells the host page's `lift(points)` how far up its `Biblioteca` button sits, off a view's own controls (0: its usual
+/// corner). Only a change is told.
+pub(crate) fn cloud_lift(points: f32) {
+    thread_local! {
+        static TOLD: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
+    }
+    if TOLD.replace(points) == points {
+        return;
+    }
+    let Some(cloud) = cloud() else { return };
+    if let Ok(f) = Reflect::get(&cloud, &JsValue::from_str("lift"))
+        && let Ok(f) = f.dyn_into::<web_sys::js_sys::Function>()
+    {
+        let _ = f.call1(&cloud, &JsValue::from_f64(f64::from(points)));
+    }
+}
+
+thread_local! {
+    /// The user files whose bytes this session handed the cloud ([`cloud_sounds`]).
+    static SENT: RefCell<std::collections::HashSet<String>> = RefCell::default();
+}
+
+/// Hands the cloud's `sounds({ paths, files })` the user files a song plays, by their `/` path in the user folder:
+/// every path, and `{ path, bytes }` of those not handed over before in this session.
+pub(crate) fn cloud_sounds(files: std::collections::BTreeMap<String, Vec<u8>>) {
+    let Some(cloud) = cloud() else { return };
+    let Ok(f) = Reflect::get(&cloud, &JsValue::from_str("sounds")) else {
+        return;
+    };
+    if !f.is_function() {
+        return;
+    }
+    let (paths, fresh) = (Array::new(), Array::new());
+    SENT.with_borrow_mut(|sent| {
+        for (path, bytes) in &files {
+            paths.push(&JsValue::from_str(path));
+            if sent.insert(path.clone()) {
+                let file = web_sys::js_sys::Object::new();
+                let _ = Reflect::set(&file, &JsValue::from_str("path"), &JsValue::from_str(path));
+                let _ = Reflect::set(
+                    &file,
+                    &JsValue::from_str("bytes"),
+                    &Uint8Array::from(&bytes[..]),
+                );
+                fresh.push(&file);
+            }
+        }
+    });
+    let request = web_sys::js_sys::Object::new();
+    let _ = Reflect::set(&request, &JsValue::from_str("paths"), &paths);
+    let _ = Reflect::set(&request, &JsValue::from_str("files"), &fresh);
+    if let Err(err) = f
+        .unchecked_into::<web_sys::js_sys::Function>()
+        .call1(&cloud, &request)
+    {
+        web_sys::console::error_1(&JsValue::from_str(&format!("sounds: {}", text(&err))));
+    }
+}
+
+/// Calls the cloud's `method` with an object of `fields`; false without a cloud that has it.
+fn cloud_call(method: &str, fields: &[(&str, JsValue)]) -> bool {
+    let Some(cloud) = cloud() else { return false };
+    let request = web_sys::js_sys::Object::new();
+    for (key, value) in fields {
+        let _ = Reflect::set(&request, &JsValue::from_str(key), value);
+    }
+    Reflect::get(&cloud, &JsValue::from_str(method))
+        .and_then(|f| f.dyn_into::<web_sys::js_sys::Function>())
+        .and_then(|f| f.call1(&cloud, &request))
+        .is_ok()
+}
+
+/// Sends the preset `name` of the mapped `plugin` to the account.
+pub(crate) fn cloud_keep_plugin(
+    plugin: &str,
+    name: &str,
+    percent: Option<u8>,
+    file: &str,
+    bytes: &[u8],
+) -> bool {
+    let percent = percent.map_or(JsValue::NULL, |p| f64::from(p).into());
+    cloud_call(
+        "keepPlugin",
+        &[
+            ("source", plugin.into()),
+            ("name", name.into()),
+            ("percent", percent),
+            ("file", file.into()),
+            ("bytes", Uint8Array::from(bytes).into()),
+        ],
+    )
+}
+
+/// Takes the preset `name` of the mapped `plugin` out of the account.
+pub(crate) fn cloud_drop_plugin(plugin: &str, name: &str) {
+    cloud_call(
+        "dropPlugin",
+        &[("source", plugin.into()), ("name", name.into())],
+    );
+}
+
+/// The host page has the library's ready-made beats (`beats({ state, files })`, cloud/site/beats.js).
+pub(crate) fn cloud_has_beats() -> bool {
+    cloud().is_some_and(|c| {
+        Reflect::get(&c, &JsValue::from_str("beats")).is_ok_and(|f| f.is_function())
+    })
+}
+
+/// Opens the page's beats over the editor with what the song plays (`app/beats.rs`, `export`).
+pub(crate) fn cloud_beats(state: &str, samples: &[(String, Vec<u8>)]) {
+    let files = Array::new();
+    for (path, bytes) in samples {
+        let file = web_sys::js_sys::Object::new();
+        let _ = Reflect::set(&file, &JsValue::from_str("path"), &JsValue::from_str(path));
+        let bytes = Uint8Array::from(&bytes[..]);
+        let _ = Reflect::set(&file, &JsValue::from_str("bytes"), &bytes);
+        files.push(&file);
+    }
+    cloud_call("beats", &[("state", state.into()), ("files", files.into())]);
+}
+
 /// Playground's file store (`globalThis.playgroundFiles`), when the page runs inside Playground.
 fn playground_files() -> Option<JsValue> {
     let files = Reflect::get(
@@ -169,7 +336,7 @@ impl WebFiles {
     /// A save inside Playground: its Save As (`playgroundFiles.saveAs({ name, types, bytes })`), which keeps the file
     /// in Playground's Files or downloads it. Saved once it answers; a cancelled one finishes with no event, as a
     /// cancelled desktop dialog does.
-    fn save_in_playground(&self, files: &JsValue, name: &str, bytes: &[u8]) {
+    fn save_in_playground(&self, files: &JsValue, method: &str, name: &str, bytes: &[u8]) {
         let ext = Path::new(name)
             .extension()
             .map(|e| e.to_string_lossy().into_owned());
@@ -183,7 +350,7 @@ impl WebFiles {
         let call = set("name", &JsValue::from_str(name))
             .and_then(|_| set("types", &types))
             .and_then(|_| set("bytes", &Uint8Array::from(bytes)))
-            .and_then(|_| Reflect::get(files, &JsValue::from_str("saveAs")))
+            .and_then(|_| Reflect::get(files, &JsValue::from_str(method)))
             .and_then(|save_as| {
                 save_as
                     .unchecked_into::<web_sys::js_sys::Function>()
@@ -268,6 +435,52 @@ impl WebFiles {
     }
 }
 
+impl WebFiles {
+    /// The cloud's `library()`: the paths of its sounds come back as [`FileEvent::Library`].
+    fn load_cloud_library(&self) {
+        let Some(cloud) = cloud() else { return };
+        let Ok(f) = Reflect::get(&cloud, &JsValue::from_str("library")) else {
+            return;
+        };
+        if !f.is_function() {
+            return;
+        }
+        let (events, ctx) = (self.events.clone(), self.ctx.clone());
+        wasm_bindgen_futures::spawn_local(async move {
+            let called = f
+                .unchecked_into::<web_sys::js_sys::Function>()
+                .call0(&cloud);
+            let answer = match called {
+                Ok(p) => JsFuture::from(web_sys::js_sys::Promise::resolve(&p)).await,
+                Err(err) => Err(err),
+            };
+            let list = match answer {
+                Ok(list) => list,
+                Err(err) => {
+                    web_sys::console::warn_1(&JsValue::from_str(&format!(
+                        "library: {}",
+                        text(&err)
+                    )));
+                    return;
+                }
+            };
+            let files: Vec<String> = (list.dyn_ref::<Array>())
+                .map(Array::to_vec)
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|path| path.as_string())
+                .collect();
+            if files.is_empty() {
+                return;
+            }
+            events.borrow_mut().push_back(FileEvent::Library(files));
+            if let Some(ctx) = ctx.borrow().as_ref() {
+                ctx.request_repaint();
+            }
+        });
+    }
+}
+
 impl FileProvider for WebFiles {
     fn locate(&mut self, names: Vec<String>) {
         if let Some(files) = playground_files() {
@@ -290,8 +503,11 @@ impl FileProvider for WebFiles {
         let name = path
             .file_name()
             .map_or_else(|| path.to_string_lossy(), |name| name.to_string_lossy());
+        if let Some(cloud) = cloud() {
+            return self.save_in_playground(&cloud, "save", &name, &bytes);
+        }
         if let Some(files) = playground_files() {
-            return self.save_in_playground(&files, &name, &bytes);
+            return self.save_in_playground(&files, "saveAs", &name, &bytes);
         }
         let event = match download(&name, &bytes) {
             Ok(()) => FileEvent::Saved(PathBuf::from(name.as_ref())),
@@ -304,8 +520,39 @@ impl FileProvider for WebFiles {
         self.events.borrow_mut().pop_front()
     }
 
+    /// The cloud's `fetchSound(path)`: its bytes come back as [`FileEvent::Fetched`].
+    fn fetch(&mut self, path: String) {
+        let (events, ctx) = (self.events.clone(), self.ctx.clone());
+        wasm_bindgen_futures::spawn_local(async move {
+            let ask = || -> Result<_, JsValue> {
+                let cloud = cloud().ok_or("no cloud")?;
+                let f: web_sys::js_sys::Function =
+                    Reflect::get(&cloud, &JsValue::from_str("fetchSound"))?.dyn_into()?;
+                let promise = f.call1(&cloud, &JsValue::from_str(&path))?;
+                Ok(web_sys::js_sys::Promise::resolve(&promise))
+            };
+            let answer = match ask() {
+                Ok(promise) => JsFuture::from(promise).await,
+                Err(err) => Err(err),
+            };
+            let bytes = (answer.and_then(|bytes| bytes.dyn_into::<Uint8Array>()))
+                .map(|bytes| bytes.to_vec())
+                .map_err(|err| text(&err));
+            events
+                .borrow_mut()
+                .push_back(FileEvent::Fetched(path, bytes));
+            if let Some(ctx) = ctx.borrow().as_ref() {
+                ctx.request_repaint();
+            }
+        });
+    }
+
     fn attach(&mut self, ctx: &Context) {
+        let first = self.ctx.borrow().is_none();
         self.ctx.borrow_mut().get_or_insert_with(|| ctx.clone());
+        if first {
+            self.load_cloud_library();
+        }
     }
 
     /// The browser's downloads folder cannot be listed.
@@ -317,6 +564,18 @@ impl FileProvider for WebFiles {
     fn folders(&self) -> bool {
         false
     }
+}
+
+/// An iPhone or iPad (an iPad asks for desktop pages as a Mac with touch).
+fn apple_touch() -> bool {
+    let Some(navigator) = web_sys::window().map(|w| w.navigator()) else {
+        return false;
+    };
+    let agent = navigator.user_agent().unwrap_or_default();
+    agent.contains("iPhone")
+        || agent.contains("iPad")
+        || agent.contains("iPod")
+        || agent.contains("Macintosh") && navigator.max_touch_points() > 1
 }
 
 fn document() -> Result<web_sys::Document, JsValue> {

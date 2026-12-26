@@ -512,6 +512,8 @@ pub struct MainScreen {
     /// The keyboard panel (transport bar and keyboard) is hidden: the transport's ↘ hid it, and the `↖` shows it
     /// again ([`Self::show_keyboard_button`]).
     pub panel_hidden: bool,
+    /// The channel rack shows: the rack tab, which would lie on its steps, is away.
+    pub(crate) no_tab: bool,
     /// The keyboard settings strip was open as the last frame was laid out (`app/panel.rs`).
     pub(crate) strip_open: bool,
     /// The last touch on the master's keys, which play nothing, in egui time: its notice shows for 2 s.
@@ -617,18 +619,20 @@ impl MainScreen {
         let lead = app.audio.playhead_lead();
         let follow = (audio.filter(|_| playing))
             .map(|s| s.transport_tick.saturating_add_signed(lead) as f64 / f64::from(PPQ));
-        let scroll = self.scroll(
-            ui,
-            ruler_area,
-            track_area,
-            content,
-            (follow, !app.covered),
-            m,
-        );
+        // Reserve the two ruler cells for zoom taps; the grid below keeps its full width.
+        let right = ruler_area
+            .right()
+            .min(app.regions.screen.right() - m.u(2.1));
+        let button_w = ruler_area
+            .height()
+            .min((right - grid.left()).max(0.0) / 3.0);
+        let marks = ruler_area
+            .with_min_x(grid.left())
+            .with_max_x(right - 2.0 * button_w);
+        let scroll = self.scroll(ui, marks, track_area, content, (follow, !app.covered), m);
         let row_h = self.row_h(m);
         let axis = self.axis(grid.left(), m);
         // The ruler row is a `background` panel over the full width; the time ruler starts at the grid.
-        let marks = ruler_area.with_min_x(grid.left());
         ui.painter()
             .rect_filled(ruler_area, 0.0, c.background.to_color32());
         timeline::ruler(
@@ -848,6 +852,21 @@ impl MainScreen {
                 actions.seek = Some(self.knob.drop_tick(ui, &ruler_at, end, x));
             }
             None => {}
+        }
+        for (index, zoom_in) in [false, true].into_iter().enumerate() {
+            let left = marks.right() + index as f32 * button_w;
+            let rect = ruler_area.with_min_x(left).with_max_x(left + button_w);
+            if timeline::zoom_button(ui, rect, zoom_in, &cx) && !app.covered {
+                let mut axes = self.axes(track_area, content, m);
+                let was = axes;
+                let factor = if zoom_in { 1.0 / 1.5 } else { 1.5 };
+                let anchor = axes[X].view.center();
+                axes[X].zoom_about(axes[X].zoom * factor, anchor);
+                self.take(axes, was, m);
+                self.region.view_moved();
+                self.clips.view_moved();
+                ui.ctx().request_repaint();
+            }
         }
         // The keymap's editing actions, after the popups (the snap menu's too), which take Escape first
         // (`ui/edit_keys.rs`); paste and Add clip land on the snap mode's grid, as the insert menu does.
@@ -1228,12 +1247,12 @@ impl MainScreen {
         let rack_open = regions.rack.left() < area.right();
         let mut place = tab_place;
 
-        if !rack_open {
+        if !rack_open && !self.no_tab {
             let pill = rack_tab_pill(regions, place, m);
             let hit = pill.with_max_x(screen.right());
             let icon = (IconId::RackTab, ink);
             let tab = open_panel_button(ui, Id::new("edge_tab"), (pill, hit), icon, cx);
-            crate::ui::tooltip::tip(ui, hit, "Channel rack", Some("showRack"));
+            crate::ui::tooltip::tip(ui, hit, "Rack", Some("showRack"));
             // A drag up or down moves the tab along the edge with the finger, kept in its space; a tap still toggles
             // the rack.
             let held = Id::new("edge_tab place");
@@ -1851,6 +1870,13 @@ impl MainScreen {
         if button(ui, "keyboard_settings", slots.keys, strip).clicked() {
             nav = Some(Nav::Toggle(Overlay::KeyboardSettings));
         }
+        // The channel rack. The ring needs a whole slot, which a phone upright has no room for.
+        let look = BarButton::icon(IconId::StepSeq).lit(input.view == View::ChannelRack);
+        let whole = slots.rack.width() + 0.5 >= slots.rack.height();
+        let look = if whole { look.ring() } else { look };
+        if button(ui, "channel_rack", slots.rack, look).clicked() {
+            nav = Some(Nav::Show(View::ChannelRack));
+        }
         // PR #87: GENERATE (`IconId::Randomize`), in the piano roll only, at the scale room's right end: it opens the
         // roll's `Generate` panel.
         let generate = slots
@@ -1956,7 +1982,7 @@ impl MainScreen {
 
 /// The compact viewport used by both ways of opening Add Track: a header plus eight item rows. It is centred around
 /// the trigger where possible, so a button near the bottom of the window does not make the popup jump to the top.
-fn add_channel_popup_bounds(anchor: Pos2, screen: Rect, m: Metrics) -> Rect {
+pub(crate) fn add_channel_popup_bounds(anchor: Pos2, screen: Rect, m: Metrics) -> Rect {
     let height = screen.height().min(m.u(1.25 * 9.0));
     let top = (anchor.y - height / 2.0).clamp(screen.top(), screen.bottom() - height);
     Rect::from_min_max(pos2(screen.left(), top), pos2(screen.right(), top + height))
@@ -1969,6 +1995,7 @@ fn transport_tips(ui: &egui::Ui, slots: &TransportSlots, solo: bool, playing: bo
     let tips = [
         (Some(slots.mixer), "Main mixer", Some("showMainMixer")),
         (Some(slots.keys), "Keyboard settings", Some("kbdSettings")),
+        (Some(slots.rack), "Channel rack", None),
         (Some(slots.rec), "Record", Some("armRecord")),
         (Some(slots.rewind), "Rewind", Some("rewind")),
         (Some(slots.play), play, Some("play")),
@@ -2160,6 +2187,9 @@ pub fn bar_rows(w: f32, top: f32, meters: bool, m: &Metrics) -> u8 {
 pub struct TransportSlots {
     pub mixer: Rect,
     pub keys: Rect,
+    /// The channel rack: right of the keyboard settings (one row), or left of REC in the top row (two rows), as wide as
+    /// the room there up to a slot.
+    pub rack: Rect,
     /// The free space right of the keyboard settings, up to REC (one row) or SOLO CLIP's slot, shown or not (two rows).
     pub scale: Rect,
     /// GENERATE (PR #87), one slot at the scale room's right end, drawn in the piano roll only; none when the room is
@@ -2184,7 +2214,7 @@ pub struct TransportSlots {
 /// The slots of the transport `bar` (one or two rows by its height), whose top is `top` points below the screen's.
 /// `meters`: the CPU/RAM setting; `solo`: SOLO CLIP shows, and with it its divider.
 /// - Centre group, in the top row: REC, REWIND, Play, BPM, CONTROL from the bar's centre − 2.5 b, Play centred.
-/// - One row: Mixer and the keyboard settings at the left, the scale name up to REC; SOLO CLIP 0.5 U right of CONTROL;
+/// - One row: Mixer, the keyboard settings and the channel rack at the left, the scale name up to REC; SOLO CLIP 0.5 U right of CONTROL;
 ///   Undo, Redo, CPU/RAM and ↘ right-aligned to the right edge − R ([`right_inset`]).
 /// - Two rows: the second has Mixer and the keyboard settings at the left, the scale name up to SOLO CLIP, then SOLO
 ///   CLIP and the right group right-aligned to the edge (no R), under a horizontal divider inset 0.5 U.
@@ -2221,13 +2251,20 @@ pub fn transport_slots(
     };
     let (mixer, keys) = (slot(bar.left()), slot(bar.left() + b));
     let rec = centre(0.0);
+    let rack = if two {
+        let w = (rec.left() - bar.left()).clamp(0.0, b);
+        Rect::from_min_size(row1.min, vec2(w, b))
+    } else {
+        slot(keys.right())
+    };
     let scale_end = if two { solo_slot.left() } else { rec.left() };
     let px = 1.0 / m.ppp();
     let vertical = |x: f32| {
         let h = row.height() - m.u(0.7);
         Rect::from_center_size(pos2(x, row.center().y), vec2(px, h))
     };
-    let scale = Rect::from_x_y_ranges(keys.right()..=scale_end.max(keys.right()), row.y_range());
+    let left = if two { keys.right() } else { rack.right() };
+    let scale = Rect::from_x_y_ranges(left..=scale_end.max(left), row.y_range());
     let generate = (scale.width() >= b).then(|| slot(scale.right() - b));
     let mut dividers = Vec::new();
     if solo {
@@ -2245,6 +2282,7 @@ pub fn transport_slots(
     TransportSlots {
         mixer,
         keys,
+        rack,
         scale,
         generate,
         rec,
@@ -2431,7 +2469,9 @@ fn paint_track_rows(
     let UiCtx { theme, m } = *cx;
     let c = &theme.colors;
     let bg = c.background.to_color32();
-    painter.rect_filled(rect, 0.0, bg);
+    if !crate::app::CLEARED {
+        painter.rect_filled(rect, 0.0, bg);
+    }
     let grid = rect.with_min_x(grid_left);
     let px = 1.0 / m.ppp();
     let (t0, t1) = (axis.tick(grid.left()), axis.tick(grid.right()));
@@ -6558,8 +6598,10 @@ mod tests {
             Rect::from_min_max(pos2(0.0, 0.0), pos2(1170.0, TOP)),
             c.background.to_color32()
         )));
+        // It ends where the two zoom buttons start, kept 2.1 U clear of the screen's right edge.
+        let marks_right = 1170.0 - 2.1 * 32.0 - 2.0 * TOP;
         assert!(rects.contains(&(
-            Rect::from_min_max(pos2(50.0, 0.0), pos2(1170.0, TOP)),
+            Rect::from_min_max(pos2(50.0, 0.0), pos2(marks_right, TOP)),
             c.background.to_color32()
         )));
         // The lanes too: the clip's lane (the MiniSynth's, not the current track: `controlFill`) starts at the grid.
