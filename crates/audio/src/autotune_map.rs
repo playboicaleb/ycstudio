@@ -121,6 +121,13 @@ impl Link {
         };
         x + (y - x) * if self.stepped { t.round() } else { t }
     }
+
+    /// Whether it transposes by whole semitones only, as what it shows along its turn says.
+    fn whole(&self) -> bool {
+        self.ours == TRANSPOSE
+            && self.texts.len() > 2
+            && (self.texts.iter()).all(|t| t.contains(char::is_numeric) && !t.contains(['.', ',']))
+    }
 }
 
 impl Map {
@@ -144,6 +151,11 @@ impl Map {
                 continue;
             }
             let at = link.at(value);
+            let at = if link.whole() {
+                (24.0 * at).round() / 24.0
+            } else {
+                at
+            };
             params[link.ours] = match link.ours {
                 KEY | SCALE | MODE | VOICE | KEEP_VIBRATO | NOTES => at,
                 // Two knobs of it that move one of ours add up.
@@ -562,31 +574,45 @@ pub fn make(
             for link in &links {
                 from[link.ours] = link.at(listed[link.knob].value);
             }
+            // Where none of ours is nearer than the voice as it was sung, it is left so.
+            let mut amounts: Vec<[f32; 2]> =
+                (points.iter()).map(|p| [p[0], base[AMOUNT]]).collect();
             for (s, text) in knob.texts.iter().enumerate() {
                 if of == SCALE && read(text).is_none() {
                     progress(text, 0.15 + 0.05 * s as f32 / knob.texts.len() as f32);
                     let at = listed_at(knob.steps, s);
                     let wet = target(&take!(play(&[(i, at)]), continue));
-                    points.push([at, search(&wet, &from, SCALE).1[SCALE]]);
+                    let (alike, params) = search(&wet, &from, SCALE);
+                    points.push([at, params[SCALE]]);
+                    let sung = alike < wet.1.against(sung);
+                    amounts.push([at, if sung { 0.0 } else { base[AMOUNT] }]);
                 }
             }
-            points.sort_by(|a, b| a[0].total_cmp(&b[0]));
             named.push(i);
-            links.push(Link {
-                knob: i,
-                name: knob.name.clone(),
-                ours: of,
-                stepped: true,
-                points,
-                texts: knob.texts.clone(),
-                likeness: 1.0,
-                home: None,
-                behind: None,
-                shut: Vec::new(),
-            });
+            let home = base[AMOUNT];
+            let left =
+                amounts
+                    .iter()
+                    .any(|a| a[1] != home)
+                    .then_some((AMOUNT, amounts, Some(home)));
+            for (ours, mut points, home) in [(of, points, None)].into_iter().chain(left) {
+                points.sort_by(|a, b| a[0].total_cmp(&b[0]));
+                links.push(Link {
+                    knob: i,
+                    name: knob.name.clone(),
+                    ours,
+                    stepped: true,
+                    points,
+                    texts: knob.texts.clone(),
+                    likeness: 1.0,
+                    home,
+                    behind: None,
+                    shut: Vec::new(),
+                });
+            }
         }
     }
-    for link in &links {
+    for link in links.iter().filter(|l| l.ours != AMOUNT) {
         base[link.ours] = link.at(listed[link.knob].value);
     }
     // The key and scale it shows may be another's than the ones that fit; hear once more around them.
@@ -656,6 +682,8 @@ pub fn make(
             // One that goes by its name need not bring it far.
             let part = |of: usize| match round {
                 _ if likely == Some(of) => 0.12,
+                // Its name says it is something else.
+                _ if likely.is_some() => 0.6,
                 0 => 0.35,
                 _ => 0.25,
             };
@@ -791,7 +819,7 @@ pub fn make(
             0.88 + 0.02 * n as f32 / turned.len() as f32,
         );
         // Where it is well heard, and still lets the others be.
-        let at = if listed[i].value < 0.5 { 0.67 } else { 0.33 };
+        let at = if listed[i].value < 0.5 { 2.0 } else { 1.0 } / 3.0;
         let moved = target(&take!(play(&[(i, at)]), continue));
         if steady - alike(&anchor, &moved) < 3.0 * least {
             continue;
@@ -948,7 +976,7 @@ pub fn make(
         (report.notes).push(format!("{part} ({made:.3}, dry {dry:.3}) {names}"));
     }
     // Only its key and scale are known, by their names: it does nothing to the voice that ours does.
-    if shares.is_empty() || (map.links.iter()).all(|l| matches!(l.ours, KEY | SCALE)) {
+    if shares.is_empty() || (map.links.iter()).all(|l| matches!(l.ours, KEY | SCALE) || named.contains(&l.knob)) {
         return None;
     }
     map.likeness = shares.iter().sum::<f32>() / shares.len() as f32;
