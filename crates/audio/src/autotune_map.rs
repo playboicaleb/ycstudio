@@ -78,6 +78,9 @@ pub struct Link {
     /// The knob that lets this one be heard (a vibrato's shape, a formant switch), and its values that do.
     #[serde(default)]
     pub behind: Option<(usize, Vec<f32>)>,
+    /// The switches that take this knob away, and the value of each that does.
+    #[serde(default)]
+    pub shut: Vec<(usize, f32)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -135,7 +138,9 @@ impl Map {
             let open = link.behind.as_ref().is_none_or(|(gate, open)| {
                 (values.get(*gate)).is_some_and(|v| open.iter().any(|o| (o - v).abs() < 1e-3))
             });
-            if !open {
+            let shut = (link.shut.iter())
+                .any(|(by, v)| values.get(*by).is_some_and(|at| (at - v).abs() < 1e-3));
+            if !open || shut {
                 continue;
             }
             let at = link.at(value);
@@ -433,6 +438,8 @@ const CLOSER: f32 = 0.0015;
 /// Two settings this close sound the same.
 const ALIKE: f32 = 5e-4;
 const CHECKS: usize = 24;
+/// Off by this many frames, a take is not late as the others are.
+const OTHERWISE_LATE: usize = RATE as usize / 40;
 
 /// The map of the corrector `play` reaches, whose knobs are `listed`. `None` when it lets no voice through or does
 /// nothing to it, or `play` gave up. `progress` is told what it does and how far it is, 0 to 1.
@@ -453,6 +460,21 @@ pub fn make(
     let length = dry[0].len() - late;
     let sung = dry.map(|side| &side[..length]);
     let target = |wet: &Audio| -> Heard {
+        // A mode of it may be later or earlier than the rest.
+        let own = lag(
+            &mono(dry, dry[0].len()),
+            &mono([&wet[0], &wet[1]], dry[0].len()),
+            f64::from(RATE),
+        );
+        let late = if own.abs_diff(late) > OTHERWISE_LATE {
+            own
+        } else {
+            late
+        };
+        let mut wet = wet.clone();
+        for side in &mut wet {
+            side.resize(late + length, 0.0);
+        }
         let wet = wet.each_ref().map(|side| &side[late..]);
         let target = Target {
             dry: sung,
@@ -560,6 +582,7 @@ pub fn make(
                 likeness: 1.0,
                 home: None,
                 behind: None,
+                shut: Vec::new(),
             });
         }
     }
@@ -630,8 +653,13 @@ pub fn make(
                 }
                 sure => sure,
             };
-            let part = if round == 0 { 0.35 } else { 0.25 };
-            let Some((_, _, of)) = pick.filter(|p| p.0 > CLOSER.max(part * short)) else {
+            // One that goes by its name need not bring it far.
+            let part = |of: usize| match round {
+                _ if likely == Some(of) => 0.12,
+                0 => 0.35,
+                _ => 0.25,
+            };
+            let Some((_, _, of)) = pick.filter(|p| p.0 > CLOSER.max(part(p.2) * short)) else {
                 break;
             };
             let mut sum = 0.0;
@@ -657,6 +685,7 @@ pub fn make(
                     likeness: sum / takes.len() as f32,
                     home: Some(from[of]),
                     behind: None,
+                    shut: Vec::new(),
                 });
             }
         }
@@ -707,7 +736,9 @@ pub fn make(
         takes.sort_by(|a, b| a.0.total_cmp(&b.0));
         heard.push((i, None));
         let made = learn(i, &takes, &base, score);
-        if made.is_empty() {
+        // One whose every place ours does as it stands is no loss: another way to the same sound.
+        let lost = |t: &(f32, Heard, f32)| ours(&t.1, &base) < score - 2.0 * least;
+        if made.is_empty() && takes.iter().any(lost) {
             missing.push(knob.name.clone());
         }
         links.extend(made);
@@ -776,6 +807,83 @@ pub fn make(
         }
         silent.retain(|i| !found.contains(i));
     }
+    // Ours that a knob puts at the same place wherever it stands but at home, where that place does as well: there it
+    // stands. (A voice that is hardly moved keeps its formants either way.)
+    for of in [MODE, NOTES] {
+        for i in 0..links.len() {
+            let link: &Link = &links[i];
+            let home = listed[link.knob].value;
+            let mut away = link.points.iter().filter(|p| (p[0] - home).abs() > 1e-3);
+            let Some(place) = away.next().map(|p| p[1]) else {
+                continue;
+            };
+            let mut params = base;
+            params[of] = place;
+            if link.ours != of
+                || link.points.len() < 3
+                || place == base[of]
+                || away.any(|p| p[1] != place)
+                || ours(&anchor, &params) < score - CLOSER
+            {
+                continue;
+            }
+            base = params;
+            links.remove(i);
+            break;
+        }
+    }
+
+    // A switch may take another knob away, or be heard only once that one is moved.
+    let turned: Vec<usize> = (0..listed.len())
+        .filter(|&i| {
+            listed[i].steps == 0 && links.iter().any(|l| l.knob == i && l.behind.is_none())
+        })
+        .collect();
+    let switches = |i: &usize| listed[*i].steps == 1 && !listed[*i].skip && !named.contains(i);
+    let mut alone: Vec<(usize, f32, Heard)> = Vec::new();
+    for gate in (0..listed.len()).filter(switches) {
+        let on = if listed[gate].value < 0.5 { 1.0 } else { 0.0 };
+        alone.push((gate, on, target(&take!(play(&[(gate, on)]), continue))));
+    }
+    // One that lets the voice through takes everything away, which its own link says already.
+    alone.retain(|(_, _, wet)| wet.1.against(sung) < steady - least);
+    let mut told: Vec<usize> = Vec::new();
+    for (n, &i) in turned.iter().enumerate() {
+        progress(
+            &listed[i].name,
+            0.88 + 0.02 * n as f32 / turned.len() as f32,
+        );
+        // Where it is well heard, and still lets the others be.
+        let at = if listed[i].value < 0.5 { 0.67 } else { 0.33 };
+        let moved = target(&take!(play(&[(i, at)]), continue));
+        if steady - alike(&anchor, &moved) < 3.0 * least {
+            continue;
+        }
+        for (gate, on, wet) in &alone {
+            let both = target(&take!(play(&[(*gate, *on), (i, at)]), continue));
+            if steady - alike(wet, &both) < least {
+                for link in links.iter_mut().filter(|l| l.knob == i) {
+                    link.shut.push((*gate, *on));
+                }
+                continue;
+            }
+            let known = |links: &[Link]| links.iter().any(|l| l.knob == *gate);
+            if told.contains(gate) || known(&links) || steady - alike(&moved, &both) < 2.0 * least {
+                continue;
+            }
+            told.push(*gate);
+            let mut values: Vec<f32> = listed.iter().map(|k| k.value).collect();
+            values[i] = at;
+            let from = Map::with(&base, &links, &values);
+            let takes = [(listed[*gate].value, moved.clone(), 0.0), (*on, both, 1.0)];
+            let made = learn(*gate, &takes, &from, ours(&moved, &from));
+            missing.retain(|name| made.is_empty() || *name != listed[*gate].name);
+            heard.push((*gate, None));
+            links.extend(made);
+        }
+    }
+    heard.sort_unstable_by_key(|h| h.0);
+    heard.dedup_by_key(|h| h.0);
     let mut map = Map {
         plugin: plugin.to_owned(),
         base,
@@ -798,7 +906,6 @@ pub fn make(
         seed ^= seed << 5;
         seed as f32 / u32::MAX as f32
     };
-    heard.sort_by_key(|h| h.0);
     let mut shares: Vec<f32> = share(score, untouched, steady).into_iter().collect();
     for n in 0..CHECKS {
         progress("Prueba", 0.9 + 0.1 * n as f32 / CHECKS as f32);

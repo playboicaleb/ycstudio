@@ -29,6 +29,9 @@ fn listed() -> Vec<Listed> {
         knob("Shape", 0.0, &["None", "Sine"]),
         knob("Depth", 0.4, &[]),
         knob("Warmth", 0.0, &[]),
+        knob("Transpose", 0.5, &[]),
+        // Takes Transpose away, and is earlier.
+        knob("Old Engine", 0.0, &["Off", "On"]),
     ]
 }
 
@@ -44,6 +47,7 @@ fn ours(values: &[f32]) -> [f32; PARAMS] {
     p[HUMANIZE] = values[3];
     p[DETUNE] = values[4];
     p[MADE_DEPTH] = values[5] * values[6];
+    p[TRANSPOSE] = if values[9] > 0.5 { 0.5 } else { values[8] };
     (p[MADE_DELAY], p[MADE_RAMP]) = (0.2, 0.2);
     p
 }
@@ -61,11 +65,12 @@ fn mapped(works: bool) -> Option<(Map, honeydew_audio::autotune_map::Report)> {
             false => [voice.clone(), voice.clone()],
         };
         // None of ours does this one, and it is late.
+        let late = if values[9] > 0.5 { 40 } else { 2_640 };
         for side in &mut out {
             let drive = 1.0 + 30.0 * values[7];
             side.iter_mut()
                 .for_each(|x| *x = (*x * drive).tanh() / drive);
-            side.splice(0..0, std::iter::repeat_n(0.0, 2_640));
+            side.splice(0..0, std::iter::repeat_n(0.0, late));
             side.truncate(voice.len());
         }
         Ok(out)
@@ -99,6 +104,8 @@ fn each_knob_is_told_and_what_it_cannot_do_counts() {
     assert_eq!(of("Detune")[0], DETUNE);
     assert!(of("Depth").contains(&MADE_DEPTH), "behind Shape");
     assert_eq!(map.base[NOTES], 1.0);
+    let transpose = map.links.iter().find(|l| l.ours == TRANSPOSE).unwrap();
+    assert_eq!((transpose.knob, &transpose.shut[..]), (8, &[(9, 1.0)][..]));
     assert!(
         map.strict && (0.6..1.0).contains(&map.likeness),
         "{}",

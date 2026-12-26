@@ -161,6 +161,7 @@ fn semitones(st: f32) -> f32 {
     0.5 + st / (2.0 * SEMITONES)
 }
 
+#[derive(Clone)]
 pub(crate) struct Target<'a> {
     pub dry: [&'a [f32]; 2],
     pub heard: Vec<Option<f64>>,
