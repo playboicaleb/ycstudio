@@ -1,5 +1,6 @@
 # Skatotune's audio crates (https://github.com/sdunifon/skatotune, commit b214e6f, ISC), without its plugin and
-# benches. Their sources are unmodified; the manifests lost their dev-dependencies and benches.
+# benches. The manifests lost their dev-dependencies and benches; the
+# sources gained `Settings::direct` (YC Studio's, see `skato_core::Settings`) and are otherwise unmodified.
 [workspace]
 resolver = "3"
 members = ["skato_core", "skato_detect", "skato_control", "skato_shift", "skato_engine"]

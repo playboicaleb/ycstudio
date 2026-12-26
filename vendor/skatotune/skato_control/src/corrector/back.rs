@@ -9,7 +9,7 @@ use super::{Corrector, MEDIAN_CAP, STUDIO_ADVANCE_HOPS, STUDIO_ADVANCE_PERIODS, 
 use crate::ControlOutput;
 use crate::note_hmm::P_SWITCH;
 use crate::rules::past_midpoint;
-use crate::shape::{beyond_snap_max, flex_weight, snap_min};
+use crate::shape::{beyond_snap_max, direct_flex_weight, flex_weight, snap_min};
 use crate::targets::TargetSource;
 
 /// Automatic (scale) correction is clamped to ±600 c (R§7.6.2 G).
@@ -21,6 +21,9 @@ const SHIFT_CLAMP_C: f32 = 2400.0;
 const TRANSITION_END_C: f32 = 5.0;
 /// Humanize "stable" test (R§7.6.2 I).
 const HUMANIZE_NEAR_C: f32 = 40.0;
+/// `Settings::direct`'s: how fast the pitch it was at follows, and how far from it is another one.
+const DIRECT_FOLLOW_MS: f32 = 22.0;
+const DIRECT_STILL_C: f32 = 15.0;
 const HUMANIZE_SLOPE_MAX: f32 = 200.0;
 /// HQ/Max: abandon the current note when its posterior drops below this even
 /// if no single other note has reached `P_SWITCH` (design choice).
@@ -34,6 +37,9 @@ pub(super) struct BackState {
     c: f32,
     trans: bool,
     t_note: u32,
+    /// `Settings::direct`'s: the pitch it was at (0 for none yet), and for how many hops it has stayed.
+    follower: f32,
+    still: u32,
     /// Humanize sustain gate g_s, 0-1.
     g_s: f32,
     /// Voiced hops waited in the onset grace.
@@ -148,6 +154,7 @@ impl Corrector {
                     self.be.c = 0.0;
                 }
                 self.be.g_s = 0.0;
+                (self.be.follower, self.be.still) = (0.0, 0);
             }
             self.be.u = (self.be.u - self.d.ramp_step).max(0.0);
             self.be.last_voiced = false;
@@ -501,7 +508,9 @@ impl Corrector {
         self.be.key_hold = 0;
         self.be.trans = transition;
         self.be.t_note = 0;
-        self.be.g_s = 0.0;
+        if !self.s.direct {
+            self.be.g_s = 0.0;
+        }
         self.be.grace = 0;
         self.lfo.note_on();
         self.rules.reset();
@@ -568,12 +577,23 @@ impl Corrector {
         }
         let gap = self.targets.gap(n, if dev >= 0.0 { 1 } else { -1 });
         let clamp = if midi_t { MIDI_CLAMP_C } else { AUTO_CLAMP_C };
-        (flex_weight(dev.abs(), gap, self.s.flex_tune) * e2).clamp(-clamp, clamp)
+        let weight = if self.s.direct { direct_flex_weight } else { flex_weight };
+        (weight(dev.abs(), gap, self.s.flex_tune) * e2).clamp(-clamp, clamp)
     }
 
     /// I. Humanize sustain gate: g_s rises over 150 ms once a note has been
     /// stable for 150 ms, and falls over 20 ms otherwise.
     fn humanize(&mut self, f: &Frame, target: Option<f32>) {
+        if self.s.direct {
+            // The correction slows while the pitch stays where it has just been, and starts over when it leaves.
+            if self.be.follower == 0.0 || !self.be.follower.is_finite() {
+                self.be.follower = f.p_dec;
+            }
+            self.be.follower += self.clock.alpha(DIRECT_FOLLOW_MS) * (f.p_dec - self.be.follower);
+            self.be.still = if (f.p_dec - self.be.follower).abs() > DIRECT_STILL_C { 0 } else { self.be.still.saturating_add(1) };
+            self.be.g_s = if self.be.still > self.d.hum_sustain_hops { (self.be.g_s + self.d.hum_rise).min(1.0) } else { 0.0 };
+            return;
+        }
         let cap = self.pc_hist.len();
         if cap == 0 {
             return;

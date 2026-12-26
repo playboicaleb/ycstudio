@@ -48,6 +48,36 @@ pub(crate) fn flex_weight(d: f32, gap: f32, flex: f32) -> f32 {
     0.5 * (1.0 + (core::f32::consts::PI * t).cos())
 }
 
+/// YC Studio: Flex-Tune as measured on Auto-Tune, the share of a deviation of `d` cents that is corrected:
+/// `exp(-(d / width)^edge)`, whose width and edge fall with the knob. `gap` is as for [`flex_weight`].
+#[inline]
+pub(crate) fn direct_flex_weight(d: f32, gap: f32, flex: f32) -> f32 {
+    /// Flex, the width in parts of the gap, and the edge.
+    const MEASURED: [[f32; 3]; 7] = [
+        [0.0, 1.5, 4.0],
+        [16.7, 0.64, 4.0],
+        [33.3, 0.44, 4.0],
+        [50.0, 0.36, 4.0],
+        [66.7, 0.29, 2.2],
+        [83.3, 0.18, 1.5],
+        [100.0, 0.0, 1.5],
+    ];
+    if flex <= 0.0 {
+        return 1.0;
+    }
+    let mut at = 0;
+    while at + 2 < MEASURED.len() && flex > MEASURED[at + 1][0] {
+        at += 1;
+    }
+    let [a, b] = [MEASURED[at], MEASURED[at + 1]];
+    let t = ((flex - a[0]) / (b[0] - a[0])).clamp(0.0, 1.0);
+    let width = (a[1] + t * (b[1] - a[1])) * gap.max(0.0);
+    if width < 1e-3 {
+        return 0.0;
+    }
+    (-(d / width).powf(a[2] + t * (b[2] - a[2]))).exp()
+}
+
 /// Snap Max gate: `true` when the decision pitch is too far from the target
 /// to be corrected. `max_cents <= 0` disables it.
 #[inline]

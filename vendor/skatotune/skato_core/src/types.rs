@@ -369,6 +369,9 @@ pub struct Settings {
     /// Flex-tune 0-100: 0 corrects everything; higher values only correct pitch
     /// that is already close to the target.
     pub flex_tune: f32,
+    /// YC Studio: Retune, Humanize and Flex-tune follow the laws measured on Auto-Tune, not Skatotune's own, so that
+    /// the same numbers sound alike.
+    pub direct: bool,
     /// Correction amount 0-1 (scales the correction error).
     pub amount: f32,
     /// Hysteresis past the midpoint between notes before switching, cents
@@ -440,6 +443,7 @@ impl Default for Settings {
             transition_ms: None,
             humanize: 0.0,
             flex_tune: 0.0,
+            direct: false,
             amount: 1.0,
             tolerance_cents: 8.0,
             tolerance_ms: 0.0,

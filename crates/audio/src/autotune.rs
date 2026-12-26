@@ -8,7 +8,8 @@
 //! - Vibrato `200v` %: the depth of the sung vibrato, while Keep Vibrato has the correction follow the note's centre.
 //! - Formant and Transpose `24v − 12` semitones.
 //! - Notes ([`NOTES`]): Smooth waits until the voice is clearly on another note, so that a tremble stays on its own;
-//!   Direct goes to the nearest note at once, vibrato and all, which is what Auto-Tune does.
+//!   Direct goes to the nearest note at once, vibrato and all, which is what Auto-Tune does; its Retune, Flex and
+//!   Humanize follow the laws measured on it, so that the same numbers sound alike.
 //! - Detune `200v − 100` cents.
 //! - The vibrato it makes: Depth `100v` cents, 0 for none; Rate `0.1 + 9.9v` Hz; Delay and Ramp `2000v²` ms, from each
 //!   note on.
@@ -144,6 +145,7 @@ fn settings(params: &[f32]) -> Settings {
             Settings {
                 tier: QualityTier::Eco,
                 tolerance_cents: 0.0,
+                direct: true,
                 ignore_vibrato: false,
                 ..Settings::default()
             }

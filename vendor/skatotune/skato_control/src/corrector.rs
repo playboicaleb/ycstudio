@@ -59,6 +59,11 @@ const PARAM_SMOOTH_MS: f32 = 10.0;
 const UNVOICED_RAMP_MS: f32 = 5.0;
 const MIDI_RELEASE_MS: f32 = 50.0;
 const HUMANIZE_SUSTAIN_MS: f32 = 150.0;
+/// The laws of `Settings::direct`, as measured on Auto-Tune.
+const DIRECT_TAU: f32 = 1.6;
+const DIRECT_TAU_MS: f32 = 4.0;
+const DIRECT_HUMANIZE_MS: f32 = 170.0;
+const DIRECT_RISE_MS: f32 = 300.0;
 const HUMANIZE_RISE_MS: f32 = 150.0;
 const HUMANIZE_FALL_MS: f32 = 20.0;
 const HUMANIZE_SLOPE_MS: f32 = 20.0;
@@ -189,13 +194,14 @@ struct Derived {
 }
 
 fn derive(clock: &HopClock, s: &Settings, mode: LatencyMode) -> Derived {
-    let tau = s.retune_ms;
+    // Auto-Tune's milliseconds are not a one-pole's: measured, its time constant is 1.6 times them, and never under 4.
+    let tau = if s.direct { DIRECT_TAU * s.retune_ms + DIRECT_TAU_MS } else { s.retune_ms };
     let tau_tr = s.transition_ms.unwrap_or(tau);
     let h = s.humanize / 100.0;
     Derived {
         tau_ms: tau,
         tau_tr_ms: tau_tr,
-        humanize_ms: 300.0 * h * h,
+        humanize_ms: if s.direct { DIRECT_HUMANIZE_MS * h } else { 300.0 * h * h },
         trans_end_hops: 3.0 * clock.hops(tau_tr),
         grace_hops: if tau <= GRACE_TAU_MS { 0 } else { clock.whole_hops(ONSET_GRACE_MS, 1) },
         snap_onset: tau <= SNAP_ONSET_TAU_MS || s.engine == EngineKind::Classic,
@@ -209,7 +215,7 @@ fn derive(clock: &HopClock, s: &Settings, mode: LatencyMode) -> Derived {
         alpha_param: clock.alpha(PARAM_SMOOTH_MS),
         ramp_step: (clock.hop_ms / UNVOICED_RAMP_MS).min(1.0),
         hum_sustain_hops: clock.whole_hops(HUMANIZE_SUSTAIN_MS, 0),
-        hum_rise: (clock.hop_ms / HUMANIZE_RISE_MS).min(1.0),
+        hum_rise: (clock.hop_ms / if s.direct { DIRECT_RISE_MS } else { HUMANIZE_RISE_MS }).min(1.0),
         hum_fall: (clock.hop_ms / HUMANIZE_FALL_MS).min(1.0),
         tol_hops: if s.tolerance_ms > 0.0 { clock.whole_hops(s.tolerance_ms, 1) } else { 0 },
         near_persist_hops: clock.whole_hops(NEAR_PERSIST_MS, 1),
