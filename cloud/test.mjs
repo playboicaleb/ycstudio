@@ -453,6 +453,21 @@ test("beats: a page's owner says who sees it and what they may do", async () => 
   await ok(await bob("PUT", "beats/learn", { on: false }));
   assert.equal(examples().length, 0);
 
+  // Favourites are each one's own, and survive being sent twice.
+  const star = (who, keys, on) => who("PUT", "beats/stars", { keys, on });
+  await ok(await star(ana, ["beat:x/beats/tk", `sound:${hash}`], true));
+  await ok(await star(ana, [`sound:${hash}`], true));
+  assert.deepEqual([(await get(ana)).stars.sort(), (await get(bob)).stars], [["beat:x/beats/tk", `sound:${hash}`], []]);
+  await ok(await star(ana, ["beat:x/beats/tk"], false));
+  assert.deepEqual((await get(ana)).stars, [`sound:${hash}`]);
+  assert.equal(await status(star(ana, ["otra"], true)), 400);
+
+  // From a song: 32 bars, drums that are played with one key, and the first part's own name.
+  const long = { ...beat("Largo"), bars: 32, part: "Drums", layers: [{ name: "808", bars: 32, notes: [[60, 500, 4, 100]], hit: 60 }] };
+  await ok(await ana("PUT", "beats/largo", { page: "beats", beat: long }));
+  const kept = of((await get(ana)).libraries[0], "largo").data;
+  assert.deepEqual([kept.bars, kept.part, kept.layers[0].hit, kept.layers[0].notes.length], [32, "Drums", 60, 1]);
+
   await ok(await ana("DELETE", "beats/shares", { page: "beats", username: "beats_bob" }));
   assert.equal((await get(bob)).libraries.length, 1);
   assert.equal(await status(ana("DELETE", "beats/pages/mis")), 409);
@@ -513,7 +528,7 @@ test("rack survives doubling length and editing, including fractional timing and
   const b = api.fromSong({ name:"test", notes:[[0,.125,60,.4]], expression:[[23,true]] },123.45);
   b.snapshot = {hash:"rack"};
   b.preview = {hash:"audio"};
-  api.S.rack = {previousBars:2,beat:b,playbackKey:api.playbackKey(b)};
+  api.S.rack = {beat:b,keys:new Map([[b,api.playbackKey(b)]])};
   api.resize(b,4);
   api.touched();
   assert.equal(b.preview.hash,"audio");
@@ -524,6 +539,7 @@ test("rack survives doubling length and editing, including fractional timing and
   await api.gather(b);
   assert.equal(calls[0].bars,4);
   assert.equal(calls[0].tempo,123.45);
-  assert.deepEqual(calls[0].expression,[[23,true]]);
-  assert.deepEqual(calls[0].notes,[[0,.125,60,.7]]);
+  // Longer, the melody repeats, as its audio does.
+  assert.deepEqual(calls[0].expression,[[23,true],[23,true]]);
+  assert.deepEqual(calls[0].notes,[[0,.125,60,.7],[32,.125,60,.4]]);
 });

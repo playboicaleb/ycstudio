@@ -324,6 +324,7 @@ pub struct HoneydewApp {
     /// When the song's plugins last looked for their maps ([`crate::plugins::maps::link`]).
     /// The beat being tried on the song (`app/beats.rs`).
     trial: Option<beats::Trial>,
+    listen: Option<beats::Listen>,
     maps_looked: f64,
     /// When a plugin was first missing, while its notice waits for the cloud library's copies.
     noticed_at: Option<f64>,
@@ -376,6 +377,7 @@ impl Default for HoneydewApp {
             #[cfg(desktop)]
             mappings: Vec::new(),
             trial: None,
+            listen: None,
             maps_looked: f64::NEG_INFINITY,
             noticed_at: None,
             lost: Default::default(),
@@ -978,6 +980,8 @@ impl HoneydewApp {
         if solo.is_none() {
             self.preview = None;
         }
+        // What the Beats page has it play of the song goes before Preview.
+        let solo = (self.listen.as_ref().map(|l| l.song(&self.song))).or(solo);
         // A take's clip stays out of playback while it records.
         let song = solo.or_else(|| self.note_record.without_take(&self.song));
         let song = song.as_ref().unwrap_or(&self.song);
@@ -1099,6 +1103,9 @@ impl HoneydewApp {
 
     /// The loop the engine plays: Preview's ([`preview::engine_loop`]) while it is on, else the song's play loop.
     fn engine_loop(&self) -> Option<(u32, u32)> {
+        if let Some(listen) = &self.listen {
+            return Some(listen.span);
+        }
         match self.preview.and_then(|key| key.clip(&self.song)) {
             Some(clip) => preview::engine_loop(clip, self.song.play_loop),
             None => self.song.play_loop,

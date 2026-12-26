@@ -59,7 +59,7 @@ fn a_tried_beat_comes_and_goes_and_a_kept_one_is_one_undo_step() {
     assert_eq!((clip.loop_len_beats, clip.visible_len_beats), (8.0, 16.0));
     assert_eq!(clip.events.len(), 5);
     // Kept as a beat again it is the same one.
-    let (state, samples) = super::super::beats::export(&rig.app.song, &rig.app.files, 0);
+    let (state, samples) = super::super::beats::export(&rig.app.song, &rig.app.files, (0, 2), true);
     let rows = &state["channels"][0]["rows"];
     assert_eq!(
         rows[0]["hits"],
@@ -147,4 +147,56 @@ fn full_beat_trials_replace_every_layer_and_undo_together() {
     drop_beat(&mut rig, r#"{"mode":"keep"}"#, None);
     rig.app.step(&rig.ctx.clone(), Step::Undo, 0);
     assert_eq!(rig.app.song.channels.len(), before);
+}
+
+const KIT_AND_LEAD: &str = r#"{"mode":"new","bars":4,"len":4,"rows":[{"name":"Kick","builtin":"Kick","hits":[[0,0,1],[48,0,1]]},{"name":"Hat","builtin":"Closed Hat","hits":[[2,0,1]]}],"layers":[{"mode":"new","name":"Lead","bars":4,"len":4,"notes":[[0,4,60,0.8],[52,4,63,0.8]]}]}"#;
+
+#[test]
+fn the_bars_asked_for_are_told_with_only_what_is_picked() {
+    let mut rig = Rig::new();
+    drop_beat(&mut rig, KIT_AND_LEAD, None);
+    let export = |rig: &Rig, span, sound| {
+        super::super::beats::export(&rig.app.song, &rig.app.files, span, sound)
+    };
+    let (state, samples) = export(&rig, (0, 4), false);
+    assert!(samples.is_empty());
+    let channels = state["channels"].as_array().unwrap();
+    assert_eq!(channels.len(), 2);
+    let notes = |ch: &serde_json::Value| ch["notes"].as_array().map_or(0, Vec::len);
+    assert_eq!(channels[0]["rows"].as_array().unwrap().len(), 2);
+    assert_eq!(notes(&channels[1]), 2);
+    assert!(channels[1]["hit"].is_null());
+    // The last bar alone: its kick and the second note.
+    let (state, _) = export(&rig, (3, 1), false);
+    assert_eq!(state["channels"][0]["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(state["channels"][1]["notes"][0][0], 4.0);
+}
+
+#[test]
+fn listening_to_a_part_leaves_the_song_as_it_is() {
+    let mut rig = Rig::new();
+    drop_beat(&mut rig, KIT_AND_LEAD, None);
+    let steps = rig.app.history.steps();
+    let song = rig.app.song.clone();
+    let kit = song.channels.iter().find(|c| c.name == "Beat").unwrap().id;
+    let listen = format!(r#"{{"mode":"listen","at":1,"bars":2,"picks":[[{kit},[1]]]}}"#);
+    drop_beat(&mut rig, &listen, None);
+    assert!(rig.app.main_screen.playing);
+    let bar = 4 * crate::song::PPQ;
+    assert_eq!(rig.app.engine_loop(), Some((bar, 3 * bar)));
+    let heard = rig.app.listen.as_ref().unwrap().song(&rig.app.song);
+    let events = |song: &crate::song::Song| -> usize {
+        let clips = song
+            .channels
+            .iter()
+            .flat_map(|c| &c.lanes)
+            .flat_map(|l| &l.clips);
+        clips.map(|c| c.events.len()).sum()
+    };
+    assert_eq!(events(&heard), 1);
+    drop_beat(&mut rig, r#"{"mode":"hush"}"#, None);
+    assert!(!rig.app.main_screen.playing && rig.app.listen.is_none());
+    assert_eq!(events(&rig.app.song), events(&song));
+    assert_eq!(rig.app.engine_loop(), song.play_loop);
+    assert_eq!(rig.app.history.steps(), steps);
 }
