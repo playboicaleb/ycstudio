@@ -370,6 +370,7 @@ fn grid(ours: usize) -> &'static [f32] {
     match ours {
         MODE | KEEP_VIBRATO | NOTES => &[0.0, 1.0],
         SCALE => &GRID_SCALE,
+        TRANSPOSE => &GRID_TRANSPOSE,
         VOICE => &[0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0],
         RETUNE => &[0.0, 0.08, 0.14, 0.2, 0.27, 0.35, 0.45, 0.6, 0.8, 1.0],
         _ => &[0.0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1.0],
@@ -382,6 +383,17 @@ const GRID_SCALE: [f32; SCALES.len()] = {
     let mut i = 0;
     while i < all.len() {
         all[i] = i as f32 / (all.len() - 1) as f32;
+        i += 1;
+    }
+    all
+};
+
+/// Each semitone: a voice transposed by half of one too much is as far off as any.
+const GRID_TRANSPOSE: [f32; 25] = {
+    let mut all = [0.0; 25];
+    let mut i = 0;
+    while i < all.len() {
+        all[i] = i as f32 / 24.0;
         i += 1;
     }
     all
@@ -911,7 +923,7 @@ fn finely(of: usize) -> bool {
 
 /// `from` with `of` at each `step`th value it is tried at.
 fn tried(from: &[f32; PARAMS], of: usize, step: usize) -> Vec<[f32; PARAMS]> {
-    let step = if grid(of).len() > 4 && of != SCALE {
+    let step = if grid(of).len() > 4 && !matches!(of, SCALE | TRANSPOSE) {
         step
     } else {
         1
@@ -923,10 +935,14 @@ fn tried(from: &[f32; PARAMS], of: usize, step: usize) -> Vec<[f32; PARAMS]> {
     };
     let each = grid(of).iter().step_by(step).map(|&v| with(v));
     match of {
+        // Over a voice whose vibrato is corrected with the rest, and over one that keeps it.
         VIBRATO => each
-            .map(|mut params| {
-                params[KEEP_VIBRATO] = 1.0;
-                params
+            .flat_map(|params| {
+                [0.0, 1.0].map(|keep| {
+                    let mut params = params;
+                    params[KEEP_VIBRATO] = keep;
+                    params
+                })
             })
             .collect(),
         // A vibrato at another speed than the voice's is as far off as none.

@@ -24,6 +24,12 @@ const HUMANIZE_NEAR_C: f32 = 40.0;
 /// `Settings::direct`'s: how fast the pitch it was at follows, and how far from it is another one.
 const DIRECT_FOLLOW_MS: f32 = 22.0;
 const DIRECT_STILL_C: f32 = 15.0;
+/// `Settings::direct`'s vibrato: how closely the pitch is followed each way, what makes the sung depth of what is
+/// between them, and how long it takes to come in.
+const DIRECT_VIBRATO_FAST_MS: f32 = 20.0;
+const DIRECT_VIBRATO_SLOW_MS: f32 = 60.0;
+const DIRECT_VIBRATO: f32 = 1.75;
+const DIRECT_VIBRATO_MS: f32 = 500.0;
 const HUMANIZE_SLOPE_MAX: f32 = 200.0;
 /// HQ/Max: abandon the current note when its posterior drops below this even
 /// if no single other note has reached `P_SWITCH` (design choice).
@@ -40,6 +46,10 @@ pub(super) struct BackState {
     /// `Settings::direct`'s: the pitch it was at (0 for none yet), and for how many hops it has stayed.
     follower: f32,
     still: u32,
+    /// `Settings::direct`'s vibrato: the pitch followed closely and loosely, and how far it is let in, 0-1.
+    vib_fast: f32,
+    vib_slow: f32,
+    vib_in: f32,
     /// Humanize sustain gate g_s, 0-1.
     g_s: f32,
     /// Voiced hops waited in the onset grace.
@@ -155,6 +165,7 @@ impl Corrector {
                 }
                 self.be.g_s = 0.0;
                 (self.be.follower, self.be.still) = (0.0, 0);
+                self.be.vib_in = 0.0;
             }
             self.be.u = (self.be.u - self.d.ramp_step).max(0.0);
             self.be.last_voiced = false;
@@ -243,7 +254,13 @@ impl Corrector {
         }
 
         // J/K. Vibrato scaling (also on bypassed notes) and synthetic vibrato.
-        let s_vib = if pass { 0.0 } else { (self.be.depth - 1.0) * fp.v };
+        let s_vib = if self.s.direct && !self.s.preserve_vibrato {
+            (self.be.depth - 1.0) * self.direct_vibrato(fp.p)
+        } else if pass {
+            0.0
+        } else {
+            (self.be.depth - 1.0) * fp.v
+        };
         let s_lfo = if note.is_some() { self.lfo.step(&self.s.synth_vibrato, self.be.lfo_depth, self.clock.hop_s) } else { 0.0 };
 
         // L. Output. The voiced weight ramps in over 5 ms, except where the
@@ -561,7 +578,13 @@ impl Corrector {
         if self.targets.is_bypass(n) && !midi_t {
             return 0.0; // Bypass: legal note, never corrected (MIDI overrides).
         }
-        let reference = if self.s.preserve_vibrato { f.ref_c } else { f.p + (self.be.depth - 1.0) * f.v };
+        let reference = if self.s.preserve_vibrato {
+            f.ref_c
+        } else if self.s.direct {
+            f.p
+        } else {
+            f.p + (self.be.depth - 1.0) * f.v
+        };
         let e1 = self.be.amount * (target - reference);
         let mut e2 = snap_min(e1, self.s.snap_min_cents);
         let dev = f.p_dec - target;
@@ -615,6 +638,18 @@ impl Corrector {
         } else {
             (self.be.g_s - self.d.hum_fall).max(0.0)
         };
+    }
+
+    /// `Settings::direct`'s: the sung vibrato at pitch `p` as Auto-Tune's Natural Vibrato takes it, the pitch's quick
+    /// moves about where it has just been, let in over the phrase's first half second.
+    fn direct_vibrato(&mut self, p: f32) -> f32 {
+        if self.be.vib_in == 0.0 {
+            (self.be.vib_fast, self.be.vib_slow) = (p, p);
+        }
+        self.be.vib_in = (self.be.vib_in + self.clock.hop_ms / DIRECT_VIBRATO_MS).min(1.0);
+        self.be.vib_fast += self.clock.alpha(DIRECT_VIBRATO_FAST_MS) * (p - self.be.vib_fast);
+        self.be.vib_slow += self.clock.alpha(DIRECT_VIBRATO_SLOW_MS) * (p - self.be.vib_slow);
+        DIRECT_VIBRATO * self.be.vib_in * (self.be.vib_fast - self.be.vib_slow)
     }
 
     /// Total shift: voiced part + Transpose, clamped to ±2400 c.
