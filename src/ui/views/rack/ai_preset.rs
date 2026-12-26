@@ -280,14 +280,7 @@ impl Dialog {
                 .selectable_value(&mut self.minor, false, "Mayor")
                 .changed();
         });
-        if let Some(map) = voice_presets::artist() {
-            ui.label(format!(
-                "Base de Auto-Tune Artist · {:.0}% de parecido",
-                map.likeness * 100.
-            ));
-        } else {
-            ui.label("Afinación interna · Auto-Tune Artist pendiente de mapeo");
-        }
+        ui.label("Afinación con los ajustes de Auto-Tune");
         let current = voice_presets::current(ch).map(str::to_owned);
         let mut pick = current.clone().filter(|_| changed);
         for preset in &voice_presets::PRESETS {

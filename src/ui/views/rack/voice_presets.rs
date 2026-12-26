@@ -266,7 +266,8 @@ fn reverb(decay: f32, mix: f32) -> Fx {
     )
 }
 
-/// A retune of `ms`, `up` semitones and how much long notes are let go.
+/// Auto-Tune's own numbers: a Retune Speed of `ms`, the formants `up` semitones and its Humanize, 0 to 1. Direct notes
+/// follow the laws measured on it, and Modern, the default Mode, is the one that moves the formants.
 fn autotune(ms: f32, up: f32, humanize: f32) -> Fx {
     let semitones = 0.5 + up / (2.0 * tune::SEMITONES);
     (
@@ -275,6 +276,7 @@ fn autotune(ms: f32, up: f32, humanize: f32) -> Fx {
             (tune::RETUNE, (ms / tune::RETUNE_MS).sqrt()),
             (tune::FORMANT, semitones),
             (tune::HUMANIZE, humanize),
+            (tune::NOTES, 1.0),
         ],
     )
 }
@@ -296,18 +298,6 @@ pub(super) fn clear(ch: &mut Channel) -> bool {
     ch.rack.modules.len() != before
 }
 
-pub(super) fn artist() -> Option<honeydew_audio::autotune_map::Map> {
-    crate::plugins::cloud::presets(|m| {
-        m.file
-            .plugin
-            .as_ref()
-            .is_some_and(|p| p.name.to_lowercase().contains("auto-tune artist"))
-    })
-    .iter()
-    .filter_map(|m| crate::plugins::maps::corrector(m))
-    .max_by(|a, b| a.likeness.total_cmp(&b.likeness))
-}
-
 /// Puts `preset` at the end of the rack, in place of the one there, tuned to the song's `key` (0 = C).
 pub(super) fn apply(ch: &mut Channel, preset: &Preset, key: usize, minor: bool) -> bool {
     clear(ch);
@@ -315,11 +305,6 @@ pub(super) fn apply(ch: &mut Channel, preset: &Preset, key: usize, minor: bool) 
         .into_iter()
         .map(|(id, params)| {
             let mut module = ModuleInstance::new(id, 0);
-            if id == tune::AUTOTUNE
-                && let Some(map) = artist()
-            {
-                module.params = map.base.to_vec();
-            }
             for (index, value) in params {
                 module.params[index] = value.clamp(0.0, 1.0);
             }
@@ -355,6 +340,9 @@ mod tests {
             apply(ch, preset, 9, true);
             assert_eq!(current(ch), Some(preset.name));
             assert_eq!(ch.rack.modules.len(), 1 + (preset.chain)().len());
+            let tuned = ch.rack.modules.iter().find(|m| m.type_id == tune::AUTOTUNE);
+            let params = &tuned.unwrap().params;
+            assert_eq!([params[tune::NOTES], params[tune::MODE]], [1.0, 0.0]);
         }
         let tuned = ch.rack.modules.iter().find(|m| m.type_id == tune::AUTOTUNE);
         assert_eq!(tuned.unwrap().params[tune::KEY], 9.0 / 11.0);
