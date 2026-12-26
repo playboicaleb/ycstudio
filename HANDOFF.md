@@ -68,6 +68,10 @@ Update this file after each task (DONE + commit hash). The full task description
    records it and measures the change (`src/plugins/mapping.rs`, several plugins at once, `src/app/imitate.rs`).
    - Instruments: `automap_make.rs` measures, `automap.rs` plays recordings through measured band gains. On settings
      and notes never recorded: Surge XT 75%, Dexed 68% (untouched 52% and 65%).
+   - 2026-12-26, correctors again, on 319 takes of the real Auto-Tune Artist: a map's % is now a share (the untouched
+     voice is 0). Notes = Direct (`Settings::direct` in `vendor/skatotune`) follows Auto-Tune's own Retune, Humanize,
+     Flex-Tune and vibrato laws, so the same numbers sound alike. Not copied: microtonal scales, vibrato amplitude and
+     formant, Throat Length only in part.
    - Correctors: `autotune_map.rs` finds which Skatotune knob does what each of theirs does. 91% against a made-up
      corrector; not tried yet with Auto-Tune Pro.
    - The map is the plugin module's own state (`YCAMAP1` / `YCTUNE1`), so the copy is the same plugin where the real
