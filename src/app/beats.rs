@@ -7,6 +7,9 @@
 //!
 //! A beat being tried is in the song, on a channel of its own, so it plays with the rest in time: each try starts from
 //! the song as it was before the first (`Trial`), `keep` makes the last one an undo step and `cancel` takes it out.
+//!
+//! To keep a part of the song, the page asks for the bars it wants (`export`), has the studio play what is picked of
+//! them (`listen`, `hush`: [`Listen`], which leaves the song itself alone), and asks once more with its sound.
 
 use std::path::Path;
 
@@ -15,7 +18,7 @@ use honeydew_audio::device::AudioCommand;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{HoneydewApp, SongEdit};
+use super::{Handover, HoneydewApp, SongEdit};
 use crate::flm::chunk::{ContentPath, ContentRoot};
 use crate::project_files::{ProjectFiles, SAMPLES_FOLDER};
 use crate::song::{
@@ -29,8 +32,10 @@ const EXT: &str = "ycbeat";
 /// Steps in a beat of the song: a beat's grid is 16 to a 4/4 bar.
 const STEP: f64 = PPQ as f64 / 4.0;
 const STEPS: f64 = 16.0;
-/// The bars a beat is made of when the song's own are kept as one.
-const BARS: u32 = 2;
+/// The bars the page is first told of.
+const BARS: u32 = 4;
+/// The most bars of the song kept as one beat (`cloud/functions/api`, `cleanBeat`).
+const MAX_KEPT: u32 = 32;
 /// The most a beat may hold, whatever its file says.
 const MAX_BARS: u32 = 64;
 const MAX_HITS: usize = 4096;
@@ -42,12 +47,63 @@ pub(super) struct Trial {
     selected: usize,
 }
 
+/// What is picked of a song: channels by their id, each whole or some of its pads.
+type Picks = Vec<(i32, Option<Vec<u8>>)>;
+
+/// The studio plays some bars of the song over and over, only what is picked of them. The song stays as it is: only
+/// the engine is given another ([`HoneydewApp::rebuild_as`]).
+pub(super) struct Listen {
+    picks: Picks,
+    pub(super) span: (u32, u32),
+    /// Where the song was, to go back to.
+    back: u64,
+}
+
+impl Listen {
+    pub(super) fn song(&self, song: &Song) -> Song {
+        let mut song = picked(song, &self.picks);
+        song.play_loop = Some(self.span);
+        song
+    }
+}
+
+/// `song` with only what is picked of its notes, hits and audio.
+fn picked(song: &Song, picks: &Picks) -> Song {
+    let mut song = song.clone();
+    for ch in &mut song.channels {
+        let pads = picks.iter().find(|(id, _)| *id == ch.id).map(|(_, p)| p);
+        for lane in &mut ch.lanes {
+            match pads {
+                _ if lane.kind == LaneKind::Automation => {}
+                None => lane.clips.clear(),
+                Some(None) => {}
+                Some(Some(pads)) => {
+                    for clip in &mut lane.clips {
+                        (clip.events).retain(
+                            |e| !matches!(e, Event::Drum { pad, .. } if !pads.contains(pad)),
+                        );
+                    }
+                }
+            }
+        }
+    }
+    song
+}
+
 #[derive(Deserialize)]
 struct Beat {
     #[serde(default)]
     layers: Vec<Beat>,
-    /// `new` (a song made of it), `try`, `keep` or `cancel`.
+    /// `new` (a song made of it), `try`, `keep` or `cancel`; or of the song's own bars, `export`, `listen` or `hush`.
     mode: String,
+    #[serde(default)]
+    picks: Option<Picks>,
+    /// `export` with the racks, samples and rendered audio too.
+    #[serde(default)]
+    sound: bool,
+    /// Comes back with the answer to an `export`.
+    #[serde(default)]
+    reply: u32,
     #[serde(default)]
     name: String,
     /// The song takes this tempo.
@@ -331,7 +387,10 @@ fn preview(
 #[wasm_bindgen::prelude::wasm_bindgen]
 pub fn render_beat(json: &str, rack: &[u8]) -> Option<Vec<u8>> {
     let beat: Beat = serde_json::from_str(json).ok()?;
-    if !(1..=16).contains(&beat.bars) || beat.notes.is_empty() || rack.len() > MAX_BYTES as usize {
+    if !(1..=MAX_KEPT).contains(&beat.bars)
+        || beat.notes.is_empty()
+        || rack.len() > MAX_BYTES as usize
+    {
         return None;
     }
     let files = ProjectFiles::default();
@@ -430,17 +489,35 @@ fn restore(
     Some(())
 }
 
-/// What the song plays in the [`BARS`] bars from `bar` on, channel by channel, for the page to keep as a beat, and the
-/// samples in it (path in the user folder, bytes).
+/// A channel that is one drum: a sample always played at the same key, as each sound of an FL Studio song is.
+fn one_shot(ch: &Channel) -> Option<u8> {
+    let mut keys = (ch.lanes.iter())
+        .filter(|l| l.kind == LaneKind::Notes)
+        .flat_map(|l| &l.clips)
+        .flat_map(|c| &c.events)
+        .filter_map(|e| match e {
+            Event::Note { key, .. } => Some(*key),
+            _ => None,
+        });
+    let first = keys.next()?;
+    let sampler = ch.kind == ChannelKind::Synth(SynthKind::DwSampler);
+    (sampler && keys.all(|k| k == first)).then_some(first)
+}
+
+/// What the song plays in the `bars` bars from `bar` on, channel by channel, for the page to keep as a beat; with
+/// `sound`, also the samples in it, each channel's rack and what it sounds like (path in the user folder, bytes).
 pub(super) fn export(
     song: &Song,
     files: &ProjectFiles,
-    bar: u32,
+    (bar, bars): (u32, u32),
+    sound: bool,
 ) -> (Value, Vec<(String, Vec<u8>)>) {
-    let from = bar.min(9_999) * song.time_sig.bar_beats() * PPQ;
+    let bar = bar.min(9_999);
+    let bars = bars.clamp(1, MAX_KEPT);
+    let from = bar * song.time_sig.bar_beats() * PPQ;
     let span = (
         u64::from(from),
-        u64::from(from) + (f64::from(BARS) * STEPS * STEP) as u64,
+        u64::from(from) + (f64::from(bars) * STEPS * STEP) as u64,
     );
     let mut samples: Vec<(String, Vec<u8>)> = Vec::new();
     let mut keep = |path: Option<&ContentPath>| -> Option<String> {
@@ -451,7 +528,7 @@ pub(super) fn export(
         else {
             return None;
         };
-        if !samples.iter().any(|(p, _)| p == relative) {
+        if sound && !samples.iter().any(|(p, _)| p == relative) {
             let bytes = files
                 .read_user_file(&files.user_dir()?.join(relative))
                 .ok()?;
@@ -491,6 +568,7 @@ pub(super) fn export(
                     let tone = mine.first()?.2;
                     let builtin = slot.folder.strip_prefix("Built-in/");
                     Some(json!({
+                        "pad": pad,
                         "name": slot.display_name(),
                         "sample": slot.name,
                         "file": keep(slot.file.path.as_ref()),
@@ -504,7 +582,8 @@ pub(super) fn export(
             if !rows.is_empty() {
                 let swing = swing.map_or(0.0, |l| l.swing);
                 sources.push(index);
-                channels.push(json!({ "name": ch.name, "swing": swing, "rows": rows }));
+                channels
+                    .push(json!({ "id": ch.id, "name": ch.name, "swing": swing, "rows": rows }));
             }
             continue;
         }
@@ -532,30 +611,38 @@ pub(super) fn export(
                     _ => None,
                 })
                 .collect();
-            channels.push(json!({ "name": ch.name, "notes": notes, "expression": expression }));
+            channels.push(json!({
+                "id": ch.id,
+                "name": ch.name,
+                "notes": notes,
+                "expression": expression,
+                "hit": one_shot(ch),
+            }));
         }
     }
-    let mut selected = song.clone();
-    selected.play_loop = Some((from, span.1 as u32));
-    let mut cache = crate::sample_cache::SampleCache::default();
-    cache.load(&selected, &crate::sample_cache::reader(files));
-    for (item, index) in channels.iter_mut().zip(sources) {
-        let ch = &song.channels[index];
-        if let Some(bytes) = snapshot(ch, from, span.1 as u32) {
-            let path = format!("channel-{index}.flm");
-            item["snapshot"] = json!(path);
-            item["instrument"] = json!(
-                ch.rack
-                    .modules
-                    .first()
-                    .map(|m| m.title())
-                    .unwrap_or(&ch.name)
-            );
-            samples.push((path, bytes));
-            if let Some(bytes) = preview(&selected, &cache, index) {
-                let path = format!("preview-{index}.wav");
-                item["preview"] = json!(path);
+    if sound {
+        let mut selected = song.clone();
+        selected.play_loop = Some((from, span.1 as u32));
+        let mut cache = crate::sample_cache::SampleCache::default();
+        cache.load(&selected, &crate::sample_cache::reader(files));
+        for (item, index) in channels.iter_mut().zip(sources) {
+            let ch = &song.channels[index];
+            if let Some(bytes) = snapshot(ch, from, span.1 as u32) {
+                let path = format!("channel-{index}.flm");
+                item["snapshot"] = json!(path);
+                item["instrument"] = json!(
+                    ch.rack
+                        .modules
+                        .first()
+                        .map(|m| m.title())
+                        .unwrap_or(&ch.name)
+                );
                 samples.push((path, bytes));
+                if let Some(bytes) = preview(&selected, &cache, index) {
+                    let path = format!("preview-{index}.wav");
+                    item["preview"] = json!(path);
+                    samples.push((path, bytes));
+                }
             }
         }
     }
@@ -565,23 +652,26 @@ pub(super) fn export(
         .filter(|l| l.kind == LaneKind::Drums)
         .flat_map(|l| &l.clips)
         .any(|c| !c.events.is_empty() && end_tick(c) > f64::from(from));
-    let state = json!({ "bpm": song.tempo_bpm, "bar": bar, "drums": drums, "channels": channels });
+    let state = json!({
+        "bpm": song.tempo_bpm,
+        "bar": bar,
+        "bars": bars,
+        "total": (crate::render::song_length_beats(song) / f64::from(song.time_sig.bar_beats())) as u32,
+        "drums": drums,
+        "channels": channels,
+    });
     (state, samples)
 }
 
 impl HoneydewApp {
     /// Each frame: the beats dropped on the editor, and the channel rack's `Beats` button.
     pub(super) fn beats(&mut self, ctx: &egui::Context, tick: u64) {
-        if let Some(bar) = self.slots.channel_rack.beats.take() {
-            // The rack follows the song as it plays: a beat's bars go in twos from the first.
-            let bar = bar - bar % BARS;
-            let (state, samples) = export(&self.song, &self.files, bar);
-            #[cfg(not(target_os = "macos"))]
-            crate::project_files::cloud_beats(&state.to_string(), &samples);
-            #[cfg(target_os = "macos")]
-            if let Err(why) = self.cloud.beats_over(&state.to_string(), &samples) {
-                self.files.flash(why);
-            }
+        if std::mem::take(&mut self.slots.channel_rack.beats) {
+            // From the bar the playhead is in.
+            let bar = tick / u64::from(self.song.time_sig.bar_beats() * PPQ);
+            let bar = u32::try_from(bar).unwrap_or(0);
+            let (state, _) = export(&self.song, &self.files, (bar, BARS), false);
+            self.tell_beats(&state, &[]);
         }
         let ours = |f: &&egui::DroppedFile| {
             Path::new(&f.name)
@@ -612,7 +702,64 @@ impl HoneydewApp {
         }
     }
 
+    /// Hands the page what the song plays.
+    fn tell_beats(&mut self, state: &Value, samples: &[(String, Vec<u8>)]) {
+        #[cfg(not(target_os = "macos"))]
+        crate::project_files::cloud_beats(&state.to_string(), samples);
+        #[cfg(target_os = "macos")]
+        if let Err(why) = self.cloud.beats_over(&state.to_string(), samples) {
+            self.files.flash(why);
+        }
+    }
+
+    /// Plays what is picked of the bars, from the first when they are others or nothing played.
+    fn listen(&mut self, beat: &Beat, tick: u64) {
+        let bar = self.song.time_sig.bar_beats() * PPQ;
+        let from = beat.at.min(9_999) * bar;
+        let to = from + beat.bars.clamp(1, MAX_KEPT) * bar;
+        let was = self.listen.take();
+        let moved = was.as_ref().is_none_or(|l| l.span != (from, to));
+        self.listen = Some(Listen {
+            picks: beat.picks.clone().unwrap_or_default(),
+            span: (from, to),
+            back: was.map_or(tick, |l| l.back),
+        });
+        let start = moved || !self.main_screen.playing;
+        let at = if start { u64::from(from) } else { tick };
+        self.rebuild_as(at, Handover::Edit);
+        if start {
+            self.audio.send(AudioCommand::Seek(at));
+            self.main_screen.playing = true;
+            self.audio.send(AudioCommand::Play);
+        }
+    }
+
+    fn hush(&mut self) {
+        let Some(listen) = self.listen.take() else {
+            return;
+        };
+        if self.main_screen.playing {
+            self.main_screen.playing = false;
+            self.audio.send(AudioCommand::Stop);
+        }
+        self.rebuild_as(listen.back, Handover::Edit);
+        self.audio.send(AudioCommand::Seek(listen.back));
+    }
+
     fn take_beat(&mut self, beat: &Beat, entries: &[crate::zip::Entry], tick: u64) {
+        match beat.mode.as_str() {
+            "export" => {
+                let span = (beat.at, beat.bars);
+                let song = beat.picks.as_ref().map(|p| picked(&self.song, p));
+                let song = song.as_ref().unwrap_or(&self.song);
+                let (mut state, samples) = export(song, &self.files, span, beat.sound);
+                state["reply"] = json!(beat.reply);
+                return self.tell_beats(&state, &samples);
+            }
+            "listen" => return self.listen(beat, tick),
+            "hush" => return self.hush(),
+            _ => self.hush(),
+        }
         match beat.mode.as_str() {
             "cancel" => {
                 if let Some(trial) = self.trial.take() {

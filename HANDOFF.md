@@ -148,6 +148,13 @@ Update this file after each task (DONE + commit hash). The full task description
     In the Mac app (`src/app/cloud/pane.rs`, `crates/webpane`) both sections are the library's own page in a part of the
     window (WKWebView): it gets the session by script and answers with JSON (`ycPane` in `cloud/site/index.html`). A
     change to the page reaches the Mac app at once: keep `ycPane` working with the apps already out.
+    2026-12-26, "Guardar de esta canción": a rack with checkboxes. Tapping Beats sends what plays from the playhead (4 bars,
+    no sounds); the page then asks the editor for other bars (`export`, with a `reply` number), plays what is checked
+    (`listen`, `hush`: only the engine gets the reduced song, never the song itself) and, on saving, asks again with
+    `sound: true`, the only time samples are read and melodies rendered. An app that doesn't send `song.total` knows none
+    of this: the page falls back to what it sent. A beat can hold drums and melodies together (`layers`); a melody has no
+    steps in the rack, its underlined name opens the piano roll. `hit` marks notes that are one sample on one key (sounds
+    from an .flp), shown as steps. Favourites are in `beat_stars`.
 
 ## Task details
 

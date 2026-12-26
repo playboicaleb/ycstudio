@@ -71,8 +71,8 @@ pub struct State {
     add_open: bool,
     /// The add popup's pick, for the app.
     pub add: Option<AddChannelPick>,
-    /// `Beats` was tapped at this bar, for the app (`app/beats.rs`).
-    pub beats: Option<u32>,
+    /// `Beats` was tapped, for the app (`app/beats.rs`).
+    pub beats: bool,
     /// A pad's level or mute changed under a pointer still down.
     pending: bool,
 }
@@ -931,7 +931,7 @@ fn show_footer(state: &mut State, ui: &mut Ui, app: &mut AppCtx, rect: Rect) {
             colors.text_on_accent.to_color32(),
         );
         if button(ui, &cx, "beats", beats, "Beats", look) {
-            state.beats = Some(state.bar);
+            state.beats = true;
         }
     }
     state.add_open |= response.clicked();

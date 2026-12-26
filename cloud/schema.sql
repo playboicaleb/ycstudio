@@ -260,3 +260,11 @@ CREATE TABLE IF NOT EXISTS beat_examples (
   created INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS beat_examples_user ON beat_examples(user_id, created);
+
+-- What each user marked as a favourite in Beats: `beat:owner/page/id` or `sound:hash`.
+CREATE TABLE IF NOT EXISTS beat_stars (
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  key TEXT NOT NULL,
+  created INTEGER NOT NULL,
+  PRIMARY KEY (user_id, key)
+);
