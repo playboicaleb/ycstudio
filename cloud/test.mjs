@@ -311,6 +311,28 @@ test("a preset saved again takes its own place, and is deleted by its name", asy
   assert.deepEqual((await names()).map((n) => n[0]), ["General"]);
 });
 
+test("one plugin under two names stays one", async () => {
+  const ana = await signUp("ana");
+  const text = (s) => { const b = Buffer.alloc(2 + s.length); b.writeUInt16LE(s.length); b.write(s, 2); return b; };
+  const preset = (id, seed) => {
+    const chunk = Buffer.concat([text("VST3"), text(id), noise(20, seed)]);
+    const head = Buffer.alloc(8);
+    head.write("PLUG");
+    head.writeUInt32LE(chunk.length, 4);
+    return Buffer.concat([head, chunk]);
+  };
+  const save = async (source, name, bytes) => {
+    await ok(await ana("PUT", `blobs/${sha(bytes)}`, bytes));
+    return ok(await ana("POST", "plugins", { name, source, percent: 80, files: [{ path: "x.flmpst", hash: sha(bytes) }] }));
+  };
+  await save("Hybrid", "General", preset("abc", 1));
+  await save("Hybrid Test", "Whistle", preset("abc", 2));
+  await save("Hybrid Test", "General", preset("abc", 3));
+  await save("Twin", "General", preset("def", 4));
+  const { plugins } = await ok(await ana("GET", "plugins"));
+  assert.deepEqual(plugins.map((p) => [p.source, p.name]).sort(), [["Hybrid", "General"], ["Hybrid", "Whistle"], ["Twin", "General"]]);
+});
+
 test("a plugin's files stay inside its folder", async () => {
   const ana = await signUp("ana");
   const hash = await upload(ana, noise(10, 1));

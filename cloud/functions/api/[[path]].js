@@ -1359,6 +1359,7 @@ async function createPlugin(request, env, user) {
   const again = files.length === 1 && /\.flmpst$/i.test(files[0].path) ? await pluginPreset(env, user, source, name, files[0].hash) : null;
   const id = again ?? newId();
   const t = now();
+  const of = again || files.length !== 1 ? null : await pluginCalled(env, user, source, files[0]);
   const statements = again ? [
     env.DB.prepare("DELETE FROM sounds WHERE folder_id = ? AND owner_id = ?").bind(id, user.id),
     env.DB.prepare("UPDATE plugins SET percent = ? WHERE folder_id = ?").bind(percent ?? null, id),
@@ -1366,7 +1367,7 @@ async function createPlugin(request, env, user) {
     env.DB.prepare("INSERT INTO sound_folders (id, owner_id, parent_id, name, color, created, updated) VALUES (?, ?, NULL, ?, ?, ?, ?)").bind(
       id, user.id, cleanName(name), crypto.getRandomValues(new Uint8Array(1))[0] % 8, t, t,
     ),
-    env.DB.prepare("INSERT INTO plugins (folder_id, source, percent, created) VALUES (?, ?, ?, ?)").bind(id, cleanName(source), percent ?? null, t),
+    env.DB.prepare("INSERT INTO plugins (folder_id, source, percent, created) VALUES (?, ?, ?, ?)").bind(id, of ?? cleanName(source), percent ?? null, t),
   ];
   statements.push(
     // A sound's name holds no "/": a sample's folder goes in it with ":" (pluginFiles).
@@ -1384,7 +1385,22 @@ async function createPlugin(request, env, user) {
   return json({ plugin: { id } }, 201);
 }
 
-// The folder of the user's own preset `name` of plugin `source`, or null.
+// What the user's library calls the plugin whose preset `file` is, told by its identifier: one plugin that shows another name
+// (a new version of it, another format's) stays one. Null for one it does not have.
+async function pluginCalled(env, user, source, file) {
+  if (!/\.flmpst$/i.test(file.path)) return null;
+  const identity = await presetIdentity(env, file.hash);
+  if (!identity) return null;
+  // One preset tells each plugin.
+  const { results } = await env.DB.prepare(
+    `SELECT p.source, s.hash, MIN(p.created) AS first FROM plugins p JOIN sound_folders f ON f.id = p.folder_id JOIN sounds s ON s.folder_id = f.id
+     WHERE f.owner_id = ? AND s.name LIKE '%.flmpst' GROUP BY p.source ORDER BY p.source != ?, first`,
+  ).bind(user.id, cleanName(source)).all();
+  for (const p of results) if ((await presetIdentity(env, p.hash)) === identity) return p.source;
+  return null;
+}
+
+// Which plugin the preset file `hash` is of: its format and identifier.
 async function presetIdentity(env, hash) {
   const {size} = await readyBlob(env, hash);
   const cache = new Map();
@@ -1421,6 +1437,8 @@ async function presetIdentity(env, hash) {
   }
   return null;
 }
+
+// The folder of the user's own preset `name` of plugin `source`, or null.
 async function pluginPreset(env, user, source, name, hash) {
   if (hash) {
     const identity = await presetIdentity(env, hash);
