@@ -823,6 +823,15 @@ globalThis.ycBeats = (() => {
     const tags = el("div", "bt-tags");
     tags.append(el("i", b.type, TYPES[b.type]));
     if (group.some((r) => r.draft)) tags.append(el("i", "draft", "Borrador"));
+    const twin = el("button", "bt-twin", "Duplicar");
+    twin.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      if (twin.disabled) return;
+      twin.disabled = true;
+      await duplicate(S.place, group.map((r) => [r, shown(r), shown(r) === r.draft])).catch(failed);
+      twin.disabled = false;
+    });
+    tags.append(twin);
     box.append(top, mini(b, large ? 2 : 1), tags);
     return box;
   }
@@ -1036,13 +1045,36 @@ globalThis.ycBeats = (() => {
       box.append(find, list);
     });
   }
+  // Beats of one name are shown as versions of one, so a new one needs a name of its own.
+  function freeName(place, name, more = (n) => `${name} ${n}`) {
+    const taken = (x) => place?.beats.some((r) => [r.data, r.draft].some((b) => b && same(b.name, x)));
+    if (!taken(name)) return name;
+    let n = 2;
+    while (taken(more(n))) n++;
+    return more(n);
+  }
+  // Another of each of `list` ([row, beat as it is shown, whether that is a draft]) on the same page, or in the
+  // user's copies when they may not add there.
+  async function duplicate(place, list) {
+    place = places.find((p) => p.key === place.key) ?? place; // an open rack holds the page as it was then
+    const base = list[0][1].name.replace(/ \(copia( \d+)?\)$/, "").slice(0, 48);
+    const here = place.copies || may(place, "add");
+    const name = freeName(here ? place : places.find((p) => p.copies), `${base} (copia)`, (n) => `${base} (copia ${n})`);
+    let order = Date.now();
+    for (const [row, was, draft] of list) {
+      const beat = { ...clone(was), name, order: order++, type: was.type === "general" ? "estilo" : was.type };
+      if (place.copies || !here) await api(`beats/copies/${newId()}`, "PUT", { source: row.id, beat });
+      else await api(`beats/${newId()}`, "PUT", { ...ownerOf(place), page: place.page.id, from: row.id, beat, ...(draft && place.own ? { draft: true } : {}) });
+    }
+    toast(here ? `Duplicado: ${name} ✓` : `Duplicado en Mis copias: ${name} ✓`, 4000);
+    await reload();
+  }
   function blank() {
     const { place, genre } = S;
     const notes = place.page.kind === "notes";
     const beat = notes
-      ? { name: "Melodía nueva", genre: genre ?? "", type: "estilo", bpm: 140, swing: 0, bars: 2, open: false, order: Date.now(), label: "", notes: [], sound: null, root: 60, tip: null }
-      : { ...clone(BASE["base-trap"]), name: "Beat nuevo", genre: genre ?? "", type: "estilo", order: Date.now() };
-    if (!notes) for (const r of beat.rows) r.steps.fill(0);
+      ? { name: freeName(place, "Melodía nueva"), genre: genre ?? "", type: "estilo", bpm: 140, swing: 0, bars: 2, open: false, order: Date.now(), label: "", notes: [], sound: null, root: 60, tip: null }
+      : { name: freeName(place, "Beat nuevo"), genre: genre ?? "", type: "estilo", bpm: 140, swing: 0, bars: 2, open: false, order: Date.now(), label: "", rows: [] };
     S.edit = true;
     openRack([{ id: newId(), page: place.page.id, data: null, draft: beat, fresh: true }], 0);
     S.rack.dirty = true;
@@ -1293,23 +1325,29 @@ globalThis.ycBeats = (() => {
       box.append(line);
       if (rack.tip === i && tip && !edit) box.append(tipBubble(tip, l.name, l.color));
     });
-    const kit = parts(beat).find((p) => p.rows && p.rows.length < 16);
-    if (kit || !parts(beat).some((p) => p.rows))
-      box.append(el("button", "bt-more", "+ Agregar sonido", () =>
-        soundSheet((sound, builtin) => {
-          const name = sound ? ycLib.stem(sound.name).slice(0, 40) : NAMES[builtin] ?? builtin;
-          const to = kit ?? { name: "Drums", genre: "", type: beat.type, bpm: beat.bpm, swing: beat.swing, bars: beat.bars, open: false, order: 0, label: "", rows: [] };
-          if (!kit) (beat.layers ??= []).push(to);
-          let free = name;
-          for (let n = 2; to.rows.some((r) => same(r.name, free)); n++) free = `${name.slice(0, 36)} ${n}`;
-          to.rows.push({ name: free, builtin: builtin ?? guess(name), sound, level: LEVEL, tone: 0, tip: null, steps: Array(beat.bars * 16).fill(0) });
-          touched();
-          drawRack();
-        }),
-      ));
-    box.append(el("p", "bt-dim bt-hint", "Deja apretado un paso para la fuerza y los rolls."));
+    const drums = parts(beat).filter((p) => p.rows);
+    if (!lines.length) box.append(el("p", "bt-dim bt-pad", "Está vacío. Agrega los sonidos que quieras usar."));
+    if (!drums.length || drums.some((p) => p.rows.length < 16)) box.append(el("button", "bt-more", "+ Agregar sonido", () => soundSheet(addRow, { many: true })));
+    if (lines.length) box.append(el("p", "bt-dim bt-hint", "Deja apretado un paso para la fuerza y los rolls."));
     steps(box, lines);
     return box;
+  }
+  // One more drum in the open rack, in its kit or, among melodies alone, in a new one. False when it is full.
+  function addRow(sound, builtin) {
+    const { beat } = S.rack;
+    const drums = parts(beat).filter((p) => p.rows);
+    let kit = drums.find((p) => p.rows.length < 16);
+    if (!kit && drums.length) return toast("Caben 16 sonidos en un channel rack"), false;
+    if (!kit) {
+      kit = { name: "Drums", genre: "", type: beat.type, bpm: beat.bpm, swing: beat.swing, bars: beat.bars, open: false, order: 0, label: "", rows: [] };
+      (beat.layers ??= []).push(kit);
+    }
+    const name = sound ? ycLib.stem(sound.name).slice(0, 40) : NAMES[builtin] ?? builtin;
+    let free = name;
+    for (let n = 2; kit.rows.some((r) => same(r.name, free)); n++) free = `${name.slice(0, 36)} ${n}`;
+    kit.rows.push({ name: free, builtin: builtin ?? guess(name), sound, level: LEVEL, tone: 0, tip: null, steps: Array(beat.bars * 16).fill(0) });
+    touched();
+    drawRack();
   }
   // A drum's steps from `from` to `to`.
   function cells(line, i, from, to) {
@@ -1485,7 +1523,7 @@ globalThis.ycBeats = (() => {
           delete row.kept;
           touched();
           drawRack();
-        });
+        }, { sort: rowSort(row) });
       });
       slider(box, "Volumen", row.level, [0, 1, 0.01], (v) => `${Math.round(v * 100)}%`, (v) => { row.level = v; touched(); });
       slider(box, "Tono", row.tone, [-12, 12, 1], (v) => (v > 0 ? `+${v}` : String(v)), (v) => { row.tone = v; touched(); });
@@ -1501,87 +1539,151 @@ globalThis.ycBeats = (() => {
       });
       if (edit) item(box, row.tip ? "💡  Cambiar el consejo" : "💡  Agregar un consejo", () => { close(); tipSheet(row, row.name, line.color); });
       item(box, "Vaciar los pasos", () => { row.steps.fill(0); touched(); close(); drawRack(); });
-      if (part.rows.length > 1) item(box, "Quitar esta fila", () => { part.rows.splice(part.rows.indexOf(row), 1); S.rack.tip = -1; touched(); close(); drawRack(); }, "danger");
-      else if (beat.layers?.length) item(box, "Quitar esta fila", () => { close(); dropPart(at); }, "danger");
+      if (part.rows.length > 1 || !beat.layers?.length) item(box, "Quitar esta fila", () => { part.rows.splice(part.rows.indexOf(row), 1); S.rack.tip = -1; touched(); close(); drawRack(); }, "danger");
+      else item(box, "Quitar esta fila", () => { close(); dropPart(at); }, "danger");
     });
   }
 
-  // ---- Picking a sound: the drums that come with the page, or any of the user's ----
+  // ---- Picking a sound: the user's and the drums that come with the page, by what they are ----
+  // The kinds, in the order they are shown, with other words people look for them by.
+  const SORTS = [
+    ["kick", "Kicks", "kick bombo"],
+    ["808", "808 y bajos", "808 bajo bass sub"],
+    ["snare", "Snares", "snare caja redoblante"],
+    ["clap", "Claps", "clap palma"],
+    ["hat", "Hi-hats", "hi hat hihat hh"],
+    ["open", "Open hats", "open hat"],
+    ["perc", "Percs", "perc percusion"],
+    ["crash", "Crash", "crash plato cymbal"],
+    ["tune", "Melodías", "melodia"],
+    ["fx", "Voces y FX", "voz vocal fx efecto"],
+    ["other", "Otros", ""],
+  ];
+  const DRUM_SORT = { Kick: "kick", Snare: "snare", Clap: "clap", "Closed Hat": "hat", "Open Hat": "open", Tom: "perc", Perc: "perc", Crash: "crash" };
+  // "GoKick1 (Pi'erre).wav" → "go kick 1 pi erre wav"; without accents.
+  const plainWords = (text) =>
+    text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/([a-z])([A-Z])/g, "$1 $2").replace(/([a-zA-Z])(\d)/g, "$1 $2").replace(/(\d)([a-zA-Z])/g, "$1 $2").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  // What a name says the sound is, or null.
+  function sortNamed(name) {
+    const n = ` ${plainWords(name)} `;
+    const is = (r) => r.test(n);
+    if (is(/ (tags?|vox|vocals?|voz|voces|chants?|s?fx|risers?|adlibs?) /)) return "fx";
+    if (is(/ open | oh /)) return "open";
+    if (is(/ (hi ?)?hats? | hhs? | ch /)) return "hat";
+    if (is(/ [ck]laps? | palmas? /)) return "clap";
+    if (is(/ snares? | snr | sd | cajas? | redoblantes? /)) return "snare";
+    if (is(/ kicks? | bombos? | bd /)) return "kick";
+    if (is(/ 808\d* | sub | bass | bajos? /)) return "808";
+    if (is(/ crash(es)? | cymbals? | ride | platos? /)) return "crash";
+    if (is(/ percs? | percu\w* | toms? | rims?(shot)? | shakers? | cong\w+ | bong\w+ | claves? | timbal\w* | guir\w+ | drums? | golpes? | cowbells? | scratch /)) return "perc";
+    if (is(/ lead | pads? | melod\w+ | loops? | synths? | piano | keys | guitar\w* | strings? | violin | bells? | plucks? | flute | whistle | chords? | arp /)) return "tune";
+    return null;
+  }
+  // By its own name, else by the nearest folder that says it. A whole song among the sounds is no drum.
+  function sortOf(sound) {
+    const names = sound.path.split("/").reverse();
+    if (sound.size > (/\.(mp3|m4a|aac|ogg|opus)$/i.test(names[0]) ? 1.5e6 : 15e6)) return "other";
+    for (const name of names) {
+      const sort = sortNamed(name);
+      if (sort) return sort;
+    }
+    return "other";
+  }
+  const rowSort = (row) => sortNamed(row.name) ?? DRUM_SORT[builtinOf(row)];
+  // The user's sounds as the picker lists them: each file once, the ones of a kind together.
+  function indexed(sounds) {
+    const seen = new Set();
+    const rank = new Map(SORTS.map(([id], i) => [id, i]));
+    const list = [];
+    for (const s of sounds) {
+      if (seen.has(s.hash)) continue;
+      seen.add(s.hash);
+      const dirs = s.path.split("/");
+      const name = dirs.pop();
+      list.push(listed({ hash: s.hash, name }, null, ycLib.stem(name), dirs.pop() || "Mis sonidos", sortOf(s), s.path));
+    }
+    return list.sort((a, b) => rank.get(a.sort) - rank.get(b.sort) || a.label.localeCompare(b.label, "es", { numeric: true }));
+  }
+  function listed(sound, builtin, label, from, sort, path) {
+    const words = `${plainWords(path)} ${SORTS.find(([id]) => id === sort)[2]}`;
+    return { sound, builtin, label, from, sort, name: plainWords(label), words, joined: words.replace(/ /g, "") };
+  }
+  const OURS = DRUMS.map((d) => listed(null, d, NAMES[d] ?? d, "YC Studio", DRUM_SORT[d], `YC Studio/${NAMES[d] ?? d}`));
+  // Those that have every word looked for, the ones that say it in their own name first.
+  function findSounds(list, query) {
+    const words = plainWords(query).split(" ").filter(Boolean);
+    const whole = words.join("");
+    // "hihat" finds "Hi Hat"; a short word joined would find anything.
+    const hits = list.filter((s) => words.every((w) => s.words.includes(w)) || (whole.length > 4 && s.joined.includes(whole)));
+    const own = (s) => words.every((w) => s.name.includes(w));
+    return [...hits.filter(own), ...hits.filter((s) => !own(s))];
+  }
   let library = null;
-  function soundSheet(onpick) {
-    sheet("Escoge un sonido", (box, close) => {
+  // `sort` is the kind it opens on; `many` keeps it open, to add several.
+  function soundSheet(onpick, { sort = "all", many = false } = {}) {
+    sheet(many ? "Agregar sonidos" : "Escoge un sonido", (box, close) => {
       const find = el("input", "bt-field");
-      find.placeholder = "Buscar en tus sonidos";
+      find.placeholder = "Buscar en todos tus sonidos";
+      const tabs = el("div");
       const list = el("div", "bt-list");
-      let folder = null;
-      let starred = false;
-      const favorite = (hash) => `sound:${hash}`;
-      const line = (label, sub, hear, use, hash) => {
+      let most = 100;
+      const line = (s) => {
         const row = el("div", "bt-pick");
-        const text = el("button", "bt-text", null, hear);
-        text.append(el("b", "", label), el("small", "", sub));
-        if (hash) row.append(el("button", "bt-round", stars.has(favorite(hash)) ? "★" : "☆", () => {
-          flipStar(favorite(hash));
-          draw();
-        }));
-        row.append(text, el("button", "bt-pink", "Usar", () => { close(); use(); }));
+        const text = el("button", "bt-text", null, () => taste(s.sound, s.builtin ?? "Kick"));
+        text.append(el("b", "", s.label), el("small", "", s.from));
+        row.append(text);
+        if (s.sound) {
+          const key = `sound:${s.sound.hash}`;
+          const star = el("button", "bt-round", stars.has(key) ? "★" : "☆", () => {
+            flipStar(key);
+            star.textContent = stars.has(key) ? "★" : "☆";
+          });
+          star.setAttribute("aria-label", "Favorito");
+          row.append(star);
+        }
+        const use = el("button", "bt-pink", many ? "Agregar" : "Usar", () => {
+          if (!many) close();
+          if (onpick(s.sound, s.builtin) !== false && many) use.textContent = "Listo ✓";
+        });
+        row.append(use);
         list.append(row);
       };
       const draw = () => {
-        const q = find.value.trim().toLowerCase();
-        list.replaceChildren();
-        item(list, starred ? "‹ Todos los sonidos" : "★ Favoritos", () => { starred = !starred; folder = null; draw(); });
-        if (!q && folder === null && !starred) {
-          item(list, "⬆️  Subir un sonido", () => pickFile(async (file) => {
-            const sound = await uploadSound(file);
-            // Among the user's sounds too, for the next beat.
-            await api("sounds", "POST", { ...sound, folder: null });
-            close();
-            onpick(sound, null);
-          }));
-          item(list, "🥁  Sonidos de YC Studio", () => { folder = ""; draw(); });
-        }
-        if (folder !== null) item(list, "‹  " + (folder || "YC Studio"), () => {
-          folder = folder.split("/").slice(0, -1).join("/") || null;
+        const all = [...(library ?? []), ...OURS];
+        const has = new Set(all.map((s) => s.sort));
+        if (library && sort !== "all" && sort !== "stars" && !has.has(sort)) sort = "all";
+        const q = find.value.trim();
+        // A search is of everything, whatever kind was open.
+        const picked = q ? null : sort;
+        const kept = tabs.firstChild?.scrollLeft;
+        tabs.replaceChildren(pills([["all", "Todos"], ["stars", "★ Favoritos"], ...SORTS.filter(([id]) => has.has(id))], picked, (v) => {
+          sort = v;
           find.value = "";
+          most = 100;
           draw();
-        });
-        if (folder === "") {
-          for (const d of DRUMS) line(NAMES[d] ?? d, "YC Studio", () => taste(null, d), () => onpick(null, d));
-          return;
-        }
-        if (!library) return list.append(el("p", "bt-dim", "Cargando tus sonidos…"));
-        const dir = (p) => p.split("/").slice(0, -1).join("/") || "Mis sonidos";
-        const prefix = folder ? folder + "/" : "";
-        const dirs = new Map();
-        const words = q.split(/\s+/);
-        const hits = library.filter((s) => {
-          if (starred) return stars.has(favorite(s.hash)) && words.every(w=>s.path.toLowerCase().includes(w));
-          const path = dir(s.path);
-          if (path !== folder && !path.startsWith(prefix)) return false;
-          if (q) return words.every((w) => s.path.toLowerCase().includes(w));
-          if (path === folder) return true;
-          const child = path.slice(prefix.length).split("/")[0];
-          dirs.set(child, (dirs.get(child) ?? 0) + 1);
-          return false;
-        });
-        if (dirs.size) list.append(el("p", "bt-label", "Carpetas"));
-        for (const [d, n] of [...dirs].sort((a,b) => a[0].localeCompare(b[0], "es"))) {
-          item(list, `📁  ${d} (${n})`, () => { folder = prefix + d; draw(); });
-        }
-        if (!hits.length && dirs.size) return;
-        for (const s of hits.slice(0, 150)) {
-          const name = s.path.split("/").pop();
-          const sound = { hash: s.hash, name };
-          line(ycLib.stem(name), dir(s.path), () => taste(sound, "Kick"), () => onpick(sound, null), s.hash);
-        }
-        if (!hits.length) list.append(el("p", "bt-dim", "Nada con ese nombre."));
-        if (hits.length > 150) list.append(el("p", "bt-dim", "Hay más: escribe parte del nombre."));
+          list.scrollTop = 0;
+        }, "thin"));
+        if (kept === undefined) setTimeout(() => tabs.querySelector(".on")?.scrollIntoView({ block: "nearest", inline: "center" }));
+        else tabs.firstChild.scrollLeft = kept;
+        list.replaceChildren();
+        if (!library) list.append(el("p", "bt-dim", "Cargando tus sonidos…"));
+        const hits = q ? findSounds(all, q) : all.filter((s) => sort === "all" || (sort === "stars" ? s.sound && stars.has(`sound:${s.sound.hash}`) : s.sort === sort));
+        for (const s of hits.slice(0, most)) line(s);
+        if (hits.length > most) item(list, `Ver más (${hits.length - most})`, () => { most += 200; const at = list.scrollTop; draw(); list.scrollTop = at; });
+        if (library && !hits.length) list.append(el("p", "bt-dim", q ? "Nada con ese nombre." : "Todavía no tienes favoritos: toca la ☆ de un sonido."));
       };
-      find.addEventListener("input", draw);
-      box.append(find, list);
+      find.addEventListener("input", () => { most = 100; draw(); list.scrollTop = 0; });
+      box.append(find, tabs, list);
+      item(box, "⬆️  Subir un sonido", () => pickFile(async (file) => {
+        const sound = await uploadSound(file);
+        // Among the user's sounds too, for the next beat.
+        await api("sounds", "POST", { ...sound, folder: null });
+        close();
+        onpick(sound, null);
+      }));
+      if (many) item(box, "Cerrar", close, "strong");
       draw();
-      api("sounds/all").then(({ sounds }) => { library = sounds; if (box.isConnected) draw(); }, failed);
+      api("sounds/all").then(({ sounds }) => { library = indexed(sounds); if (box.isConnected) draw(); }, failed);
     });
   }
   function pickFile(use) {
@@ -1762,7 +1864,7 @@ globalThis.ycBeats = (() => {
           delete beat.kept;
           touched();
           drawRack();
-        });
+        }, { sort: sortNamed(beat.name) ?? "tune" });
       });
       if (beat.sound) {
         slider(box, "Nota del sonido original", beat.root, [24, 84, 1], noteName, (v) => { beat.root = v; touched(); });
@@ -1833,6 +1935,7 @@ globalThis.ycBeats = (() => {
       if (kitRows(beat).length) act("🥁  Cambiar todo el kit, mismo ritmo", kitSheet);
       act("↔️  Largo: " + plural(beat.bars, "compás", "compases"), () =>
         sheet("Largo", (sh, done) => sh.append(pills([1, 2, 4, 8, 16, 32].map((n) => [n, plural(n, "compás", "compases")]), beat.bars, (n) => { resize(beat, n); rack.bar = 0; touched(); done(); drawRack(); }))));
+      act("⧉  Duplicar", () => duplicate(place, [[row, beat, !row.data || shown(row, edit) === row.draft]]));
       if (edit) act("💾  Guardar mi copia", async () => { await saveCopy(); toast("Guardado en Mis copias ✓"); });
       if (edit && !row.fresh && place.own) act("🕘  Versiones anteriores", () => historySheet(row));
       if (place.own && !place.copies && row.draft && row.data) act("Botar el borrador", async () => { rack.dirty = false; await api(`beats/${row.id}`, "PUT", { page: place.page.id, beat: row.data }); await afterSave(row.id); });
@@ -2004,6 +2107,7 @@ globalThis.ycBeats = (() => {
   async function toStudio() {
     const { rack } = S;
     const { beat, row } = rack;
+    if (!linesOf(beat).length) throw new Error("Está vacío: agrega un sonido primero");
     const len = Math.max(8, beat.bars);
     // The Mac app makes the song itself.
     if (globalThis.ycPane) {
@@ -2549,6 +2653,7 @@ globalThis.ycBeats = (() => {
   .bt-tags { display: flex; gap: 6px; margin-top: 10px; }
   .bt-tags i { font-style: normal; font-size: 12px; font-weight: 700; border-radius: 999px; padding: 4px 10px; background: #143733; color: #7ce9d3; }
   .bt-tags i.general { background: var(--pink); color: #fff; } .bt-tags i.replica { background: #4a2a12; color: #ffb27d; }
+  .bt-tags { align-items: center; flex-wrap: wrap; } .bt .bt-twin { margin-left: auto; background: #262a32; color: #c9d0db; border-radius: 999px; padding: 6px 12px; font-size: 13px; font-weight: 600; } .bt-twin:disabled { opacity: .5; }
   .bt-tags i.draft { background: #3a3f49; color: #dfe4ec; }
   .bt .bt-play { width: 36px; height: 36px; border-radius: 50%; background: #fff; flex: none; position: relative; }
   .bt-play::before { content: ""; position: absolute; left: 14px; top: 11px; border: 7px solid transparent; border-left: 11px solid #101114; border-right: 0; }

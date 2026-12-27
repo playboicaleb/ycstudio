@@ -178,6 +178,9 @@ Update this file after each task (DONE + commit hash). The full task description
     YCMAP_KEEP set to a folder, `ycmap` leaves its takes there. On the real plugins (2026-12-27): Pro-DS 84%
     (accepted), Pro-C 3 38% (refused: its dry gain beside the pressed sound, and its styles; the owner decides whether to
     go on). R-Vox and CLA-76 are not on the owner's Mac.
+  Beats, 2026-12-27: the sound picker (`soundSheet`) lists sounds by kind, told from their names and folders (`sortOf`),
+  not by folder; a new beat starts with no rows; `duplicate` copies a beat or melody on its page, or into the user's
+  copies when they may not add there (a guest's keeps the sounds they were not shown: `from` in `putBeat`).
 
 ## Task details
 

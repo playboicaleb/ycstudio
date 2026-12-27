@@ -1763,7 +1763,7 @@ async function setBeatStars(request, env, user) {
 
 async function putBeat(request, env, user, id) {
   beatId(id);
-  const { owner, page, beat, draft } = await body(request);
+  const { owner, page, beat, draft, from } = await body(request);
   const at = await beatAccess(env, user, owner, beatId(page));
   const was = await env.DB.prepare("SELECT * FROM beats WHERE owner_id = ? AND id = ?").bind(at.owner, id).first();
   // A built-in beat has no row until someone changes it.
@@ -1775,7 +1775,16 @@ async function putBeat(request, env, user, id) {
     if (was?.removed || (was?.draft && !was.data)) fail(409, "Ese beat ya no está en la página");
   }
   const old = was?.data ?? null;
-  const data = cleanBeat(beat, at.own ? null : old && JSON.parse(old));
+  let stored = at.own ? null : old && JSON.parse(old);
+  if (!at.own && !was && from) {
+    // A guest's duplicate keeps the sounds they were not shown, and stays as closed as the beat it comes from.
+    const source = await env.DB.prepare("SELECT data FROM beats WHERE owner_id = ? AND id = ? AND page = ? AND removed IS NULL").bind(at.owner, beatId(from), page).first();
+    if (source?.data) {
+      stored = JSON.parse(source.data);
+      if (beat && !stored.open) beat.open = false;
+    }
+  }
+  const data = cleanBeat(beat, stored);
   if (!was) {
     const count = await env.DB.prepare("SELECT COUNT(*) n FROM beats WHERE owner_id = ?").bind(at.owner).first();
     if (count.n >= MAX_BEATS) fail(413, "La página está llena");

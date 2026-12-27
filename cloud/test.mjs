@@ -461,6 +461,12 @@ test("beats: a page's owner says who sees it and what they may do", async () => 
   // Allowed to add and remove: what they remove is still the owner's, one call away.
   await ok(await ana("POST", "beats/shares", { page: "beats", username: "beats_bob", can: 5 }));
   await ok(await put(bob, "otro", { ...theirs, beat: beat("Nuevo") }));
+  // A duplicate they make keeps the sounds they were not shown, and does not open them.
+  const twin = { ...of((await get(bob)).libraries[1], "tk").data, name: "Tay Keith (copia)", open: true };
+  await ok(await put(bob, "tk2", { ...theirs, from: "tk", beat: twin }));
+  const copied = of((await get(ana)).libraries[0], "tk2").data;
+  assert.deepEqual([copied.rows[0].sound.hash, copied.open], [hash, false]);
+  assert.equal(of((await get(bob)).libraries[1], "tk2").data.rows[0].sound, null);
   await ok(await bob("POST", "beats/tk/remove", { ...theirs, page: "beats" }));
   await ok(await bob("POST", "beats/base-trap/remove", { ...theirs, page: "beats" }));
   assert.equal(await status(bob("POST", "beats/mio/remove", { ...theirs, page: "beats" })), 404);
@@ -568,4 +574,34 @@ test("rack survives doubling length and editing, including fractional timing and
   // Longer, the melody repeats, as its audio does.
   assert.deepEqual(calls[0].expression,[[23,true],[23,true]]);
   assert.deepEqual(calls[0].notes,[[0,.125,60,.7],[32,.125,60,.4]]);
+});
+
+test("the sound picker goes by what a sound is, not by the song's folder it came in", () => {
+  const source = readFileSync(join(here, "site/beats.js"), "utf8").replace("return { mount,", "return { indexed, findSounds, mount,");
+  const page = { matches: false, addEventListener() {} };
+  const lib = readFileSync(join(here, "site/yc-lib.js"), "utf8");
+  const { indexed, findSounds } = new Function("document", "matchMedia", `${lib};${source};return globalThis.ycBeats;`)(page, () => page);
+  const files = {
+    kick: ["PLUGG/Kicks/GoKick1.wav", "Yo Perreo Sola/KICK 1.wav", "POOF/pi'erre kick - 1.wav", "Kit/808 Kick.wav"],
+    808: ["PLUGG/808s/Goyxrd 8081.wav", "PLUGG/808s/3 (POLOBOYSHAWTY).wav", "PLUGG/808s/XanGang Sub.wav", "DIOR/MELO 808 2.wav"],
+    snare: ["PLUGG/Snares/GoSNR.wav", "PLUGG/Snares/4.wav", "DIOR/DIOR SNARE.wav"],
+    clap: ["PLUGG/Klaps/Klap1.wav", "PLUGG/Klaps/3 (Plugg).wav", "POOF/luger clap.wav"],
+    hat: ["PLUGG/HHs/(RARE) MexikoDro HiHat.wav", "PLUGG/HHs/6.wav", "Bryson Tiller/Hi Hat 1.wav", "PLUGG/HHs/Goyxrd MainHH.wav"],
+    open: ["friendzone:(/@xhqrr - nice simple open hat.wav"],
+    perc: ["PLUGG/Percs/7 (MEXIKODRO).wav", "frente al mar/Conga.wav", "PLUGG/Percs/GoRim (2).wav"],
+    tune: ["POOF/POOF LEAD.wav", "DIOR/Dior String.mp3"],
+    fx: ["POOF/ah shit tag.wav", "DIOR/[Vox] Tribal Chant (Drillers).wav"],
+    other: ["Extra/Lighter.wav", "DIOR/POP SMOKE - DIOR (Official Instrumental) Prod By 808Melo.mp3"],
+  };
+  const sounds = Object.values(files).flat().map((path, i) => ({ path, hash: String(i), size: path.includes("Official") ? 5e6 : 1e5 }));
+  const list = indexed([...sounds, { ...sounds[0], path: "Otra/GoKick1.wav" }]);
+  assert.equal(list.length, sounds.length); // one file in two folders is one sound
+  for (const [sort, paths] of Object.entries(files)) assert.deepEqual(list.filter((s) => s.sort === sort).map((s) => s.sound.name).sort(), paths.map((p) => p.split("/").pop()).sort(), sort);
+  const found = (q) => findSounds(list, q).map((s) => s.label);
+  assert.equal(found("clap")[0], "luger clap");
+  assert.ok(found("clap").includes("Klap1"));
+  assert.ok(found("hihat").includes("Hi Hat 1") && found("hi hat").includes("(RARE) MexikoDro HiHat"));
+  assert.ok(found("percusión").includes("Conga"));
+  assert.deepEqual(found("dior snare"), ["DIOR SNARE"]);
+  assert.deepEqual(found("nada de esto"), []);
 });
