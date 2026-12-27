@@ -167,14 +167,16 @@ Update this file after each task (DONE + commit hash). The full task description
     BandLab's compressor, gate and 104 ms delay, and a tone fitted on the owner's own take against BandLab's render of it.
     Checked by numbers only, not by ear.
 6w. Compressors, limiters, gates and de-essers are mapped too (`levelmap.rs`, module data `YCLEVEL1`; 2026-12-26), for the
-    owner's Waves R-Vox, FabFilter Pro-DS and Waves CLA-76. One law of 19 numbers (threshold, slope, knee, range, a gate,
-    times, the part it listens to, split or wide, mix) is fitted to tones at rising levels (`stairs`); each knob is what it
-    moves in the law, in as few numbers as tell it, so that knobs add up. A knob that does not is left out and named.
-    `likeness` is the share of what the plugin does on a voice (`sung`) at settings not measured, 0 for the untouched voice
-    at the plugin's loudness; under 30% there is no map. On Linux: ZamComp 82%, ZaMaximX2 74%, ZamGate 39%, our own De-esser
-    79%. Not copied: distortion, a de-esser's bell, look-ahead. An effect with numbered bands is tried as an equalizer
-    first, and one that stands idle is found by turning its knobs. NOT DONE: the real three (the owner's Mac was off); the
-    owner is told a map works only once it is measured on the real plugin, so publish after that.
+    owner's Waves R-Vox, FabFilter Pro-DS and Waves CLA-76. One law of 25 numbers (threshold, slope, knee, range, a gate,
+    times, the part it listens to, split or wide, mix, how much of an ess it takes, look-ahead, left and right) is fitted
+    to tones and esses at rising levels (`stairs`); each knob is what it moves in the law, in as few numbers as tell it,
+    so that knobs add up. A knob that does not is left out and named. `likeness` is the share of what the plugin does on
+    a voice (`sung`) at settings not measured, 0 for the untouched voice at the plugin's loudness; under 30% there is no
+    map. On Linux: ZaMaximX2 91%, ZamComp 77%, ZamGate 34%. Pro-DS, on takes recorded from the real one: about 80%. Not
+    copied: distortion, a de-esser's bell, a look-ahead over 6 ms (the app makes up for no delay). An effect with
+    numbered bands is tried as an equalizer first, and one that stands idle is found by turning its knobs. With
+    YCMAP_KEEP set to a folder, `ycmap` leaves its takes there. NOT DONE: the final run on the real three; the owner is
+    told a map works only once it is measured on the real plugin, so publish after that.
 
 ## Task details
 
