@@ -211,6 +211,40 @@ fn through<'a>(
     }
 }
 
+/// Names the folder where all that was heard is written, for who works on this: an effect that is only on the owner's
+/// Mac is gone on with from there.
+const KEEPS: &str = "YCMAP_KEEP";
+
+type Kept = (Vec<(usize, f32)>, Feed, Result<Audio, Fail>);
+
+/// Writes the takes (`takes.json`, and the left side of each, 32 bit floats) and the notes.
+fn keep(listed: &[Listed], report: &eqmap::Report, takes: &[Kept]) {
+    let Some(folder) = std::env::var_os(KEEPS) else {
+        return;
+    };
+    let folder = std::path::PathBuf::from(folder);
+    let write = || -> std::io::Result<()> {
+        std::fs::create_dir_all(&folder)?;
+        let index: Vec<_> = takes.iter().map(|t| (&t.0, t.1, t.2.is_ok())).collect();
+        std::fs::write(
+            folder.join("takes.json"),
+            serde_json::to_vec(&(listed, index))?,
+        )?;
+        let notes = [&report.notes[..], &report.left].concat().join("\n");
+        std::fs::write(folder.join("notes.txt"), notes)?;
+        for (i, take) in takes.iter().enumerate() {
+            if let Ok([left, _]) = &take.2 {
+                let bytes: Vec<u8> = left.iter().flat_map(|x| x.to_le_bytes()).collect();
+                std::fs::write(folder.join(format!("{i}.f32")), bytes)?;
+            }
+        }
+        Ok(())
+    };
+    if let Err(why) = write() {
+        eprintln!("{}: {why}", folder.display());
+    }
+}
+
 /// A compressor, a gate or a de-esser.
 fn leveler(
     name: &str,
@@ -218,9 +252,26 @@ fn leveler(
     play: &mut Play,
     tell: &dyn Fn(&str, f32),
 ) -> Result<Mapped, String> {
-    let (map, report) = levelmap::make(name, listed, &mut through(play), &mut |what, done| {
-        tell(what, done)
-    })?;
+    let mut report = eqmap::Report::default();
+    let keeps = std::env::var_os(KEEPS).is_some();
+    let mut takes = Vec::new();
+    let mut play = through(play);
+    let mut kept = |moved: &[(usize, f32)], feed: Feed| {
+        let take = play(moved, feed);
+        if keeps {
+            takes.push((moved.to_vec(), feed, take.clone()));
+        }
+        take
+    };
+    let map = levelmap::make(
+        name,
+        listed,
+        &mut kept,
+        &mut |what, done| tell(what, done),
+        &mut report,
+    );
+    keep(listed, &report, &takes);
+    let map = map?;
     Ok(Mapped {
         likeness: map.likeness,
         itself: 1.0,
