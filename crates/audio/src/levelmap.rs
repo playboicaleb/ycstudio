@@ -728,8 +728,10 @@ fn gains(take: &[f32], late: usize) -> (Vec<f32>, f32) {
     (out, dirt.get(dirt.len() / 2).copied().unwrap_or(-90.0))
 }
 
+type Powers = Vec<(f32, f32)>;
+
 /// What a part has at each frequency: octaves over 1 kHz, and its power, as that of a tone with a peak of 1.
-fn powers(part: &Part) -> Vec<(f32, f32)> {
+fn powers(part: &Part) -> Powers {
     let mut all = Vec::new();
     if let Some((hz, level)) = part.tone {
         all.push(((hz / 1000.0).log2(), 10f32.powf(level / 10.0)));
@@ -755,7 +757,7 @@ const SPIKY: f32 = 6.0;
 /// What a law does to each millisecond of [`stairs`], dB.
 fn does(law: &Law, ear: Ear) -> Vec<f32> {
     const PARTS: usize = 3;
-    static SENT: std::sync::LazyLock<Vec<(Part, Vec<(f32, f32)>)>> =
+    static SENT: std::sync::LazyLock<Vec<(Part, Powers)>> =
         std::sync::LazyLock::new(|| parts().into_iter().map(|p| (p, powers(&p))).collect());
     let step = 1.0 / PARTS as f32;
     let pace = Pace::new(law, step);
