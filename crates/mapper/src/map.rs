@@ -217,7 +217,7 @@ const KEEPS: &str = "YCMAP_KEEP";
 
 type Kept = (Vec<(usize, f32)>, Feed, Result<Audio, Fail>);
 
-/// Writes the takes (`takes.json`, and the left side of each, 32 bit floats) and the notes.
+/// Writes the takes (`takes.json`, and each side of each, 32 bit floats) and the notes.
 fn keep(listed: &[Listed], report: &eqmap::Report, takes: &[Kept]) {
     let Some(folder) = std::env::var_os(KEEPS) else {
         return;
@@ -233,9 +233,9 @@ fn keep(listed: &[Listed], report: &eqmap::Report, takes: &[Kept]) {
         let notes = [&report.notes[..], &report.left].concat().join("\n");
         std::fs::write(folder.join("notes.txt"), notes)?;
         for (i, take) in takes.iter().enumerate() {
-            if let Ok([left, _]) = &take.2 {
-                let bytes: Vec<u8> = left.iter().flat_map(|x| x.to_le_bytes()).collect();
-                std::fs::write(folder.join(format!("{i}.f32")), bytes)?;
+            for (side, take) in take.2.iter().flat_map(|t| t.iter().enumerate()) {
+                let bytes: Vec<u8> = take.iter().flat_map(|x| x.to_le_bytes()).collect();
+                std::fs::write(folder.join(format!("{i}.{side}.f32")), bytes)?;
             }
         }
         Ok(())
@@ -272,6 +272,12 @@ fn leveler(
     );
     keep(listed, &report, &takes);
     let map = map?;
+    if map.likeness < levelmap::LEAST_ALIKE {
+        return Err(format!(
+            "Cambia con lo fuerte que entra, y la copia solo haría el {:.0}% de lo que hace",
+            100.0 * map.likeness
+        ));
+    }
     Ok(Mapped {
         likeness: map.likeness,
         itself: 1.0,
