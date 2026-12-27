@@ -175,8 +175,9 @@ Update this file after each task (DONE + commit hash). The full task description
     map. On Linux: ZaMaximX2 91%, ZamComp 77%, ZamGate 35%. Pro-DS, on takes recorded from the real one: about 85%. Not
     copied: distortion, a de-esser's bell, a look-ahead over 6 ms (the app makes up for no delay). An effect with
     numbered bands is tried as an equalizer first, and one that stands idle is found by turning its knobs. With
-    YCMAP_KEEP set to a folder, `ycmap` leaves its takes there. NOT DONE: the final run on the real three; the owner is
-    told a map works only once it is measured on the real plugin, so publish after that.
+    YCMAP_KEEP set to a folder, `ycmap` leaves its takes there. On the real plugins (2026-12-27): Pro-DS 84%
+    (accepted), Pro-C 3 38% (refused: its dry gain beside the pressed sound, and its styles; the owner decides whether to
+    go on). R-Vox and CLA-76 are not on the owner's Mac.
 
 ## Task details
 
