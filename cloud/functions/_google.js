@@ -1,5 +1,5 @@
 // A user's own Google Drive as the store of their sounds: the sign-in (OAuth, scope drive.file: only the files this
-// site makes itself), and a sound's parts as files in a folder "YC Studio" of theirs. No route is exported here.
+// site makes itself), and a sound's parts as files in a folder "YC Studio" of theirs, laid out as their library is. No route is exported here.
 //
 // GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET are secrets of the Pages project. Without them nothing of this is offered
 // and sounds stay in D1.
@@ -158,6 +158,66 @@ export async function getPart(env, part) {
   if (res.ok) return res;
   await res.body?.cancel();
   if (res.status === 429 || res.status === 403 || res.status >= 500) throw Object.assign(new Error("busy"), { busy: true });
+  return null;
+}
+
+// The folder `path` ("Sonidos/Kit/Kicks") inside the folder of `row`, made if it is not there yet; null when Google did
+// not answer. Its id is asked for and written down first, so steps at the same time make one folder and not two.
+async function folderAt(env, row, access, path) {
+  let parent = row.folder_id;
+  const names = path.split("/");
+  for (let depth = 1; depth <= names.length; depth++) {
+    const at = [row.user_id, row.folder_id, names.slice(0, depth).join("/")];
+    const known = () => env.DB.prepare("SELECT id, made FROM drive_folders WHERE user_id = ? AND root = ? AND path = ?").bind(...at).first();
+    let folder = await known();
+    if (!folder) {
+      const res = await fetch(`${FILES}/generateIds?count=1&space=drive`, { headers: { authorization: `Bearer ${access}` } });
+      if (!res.ok) return null;
+      const [id] = (await res.json()).ids;
+      await env.DB.prepare("INSERT OR IGNORE INTO drive_folders (user_id, root, path, id) VALUES (?, ?, ?, ?)").bind(...at, id).run();
+      folder = await known();
+      if (!folder) return null;
+    }
+    if (!folder.made) {
+      const res = await fetch(`${FILES}?fields=id`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${access}`, "content-type": "application/json" },
+        body: JSON.stringify({ id: folder.id, name: names[depth - 1], parents: [parent], mimeType: "application/vnd.google-apps.folder" }),
+      });
+      await res.body?.cancel();
+      // 409: another step made it just now.
+      if (!res.ok && res.status !== 409) return null;
+      await env.DB.prepare("UPDATE drive_folders SET made = 1 WHERE user_id = ? AND root = ? AND path = ?").bind(...at).run();
+    }
+    parent = folder.id;
+  }
+  return parent;
+}
+
+// Gives the file of a part its name and its folder. The file stays the same one, so what plays it finds it as before.
+// "ok" once Google says it is there, "gone" for a file the user deleted, null to try again.
+export async function placePart(env, row, fileId, dir, name) {
+  const access = await accessToken(env, row);
+  const folder = access && (await folderAt(env, row, access, dir));
+  if (!folder) return null;
+  const headers = { authorization: `Bearer ${access}` };
+  const now = await fetch(`${FILES}/${fileId}?fields=parents,explicitlyTrashed`, { headers });
+  if (now.status === 404) return "gone";
+  if (!now.ok) return null;
+  const { parents, explicitlyTrashed } = await now.json();
+  if (explicitlyTrashed) return "gone";
+  const old = (parents ?? []).filter((id) => id !== folder);
+  const query = new URLSearchParams({ fields: "id,trashed", addParents: folder });
+  if (old.length) query.set("removeParents", old.join(","));
+  const res = await fetch(`${FILES}/${fileId}?${query}`, {
+    method: "PATCH",
+    headers: { ...headers, "content-type": "application/json" },
+    body: JSON.stringify({ name }),
+  });
+  const file = res.ok ? await res.json() : null;
+  if (file && !file.trashed) return "ok";
+  // The user deleted the folder in their Drive: the next try makes it again.
+  if (file || res.status === 404) await env.DB.prepare("DELETE FROM drive_folders WHERE user_id = ?1 AND (path = ?2 OR instr(?2, path || '/') = 1)").bind(row.user_id, dir).run();
   return null;
 }
 

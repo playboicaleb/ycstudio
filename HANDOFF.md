@@ -28,6 +28,8 @@ Update this file after each task (DONE + commit hash). The full task description
    GOOGLE_CLIENT_SECRET are in Cloudflare Pages. `cloud/schema.sql` must be applied to the D1 database before a deploy
    that adds tables (all `CREATE TABLE IF NOT EXISTS`). TODO (owner): fill Google's Branding page with the site,
    /privacidad.html and /terminos.html, then "Publicar app"; until then test users only, reconnecting every 7 days.
+   Its files are laid out as the library is (`tidyDrive`: Sonidos, Plugins, Canciones, Beats, Otros), by a server job made
+   when the library opens and something moved or changed its name; `drive_chunks.place` is where each one was last put.
 6d. DONE Plugins section: an instrument plugin recorded key by key (`src/song/capture.rs`, `src/app/capture.rs`), by itself
    while used or from "Imitar plugin de PC"; "Imitar autotune" on a third-party effect's card (`src/app/imitate.rs`,
    `crates/audio/src/autotune_fit.rs`); "+ Instalar"; requests from friends. No list of known plugins and no licence

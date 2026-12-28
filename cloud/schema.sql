@@ -141,7 +141,8 @@ CREATE TABLE IF NOT EXISTS google_accounts (
   expires INTEGER NOT NULL,
   folder_id TEXT NOT NULL,
   state TEXT NOT NULL DEFAULT 'on', -- on, off (kept to read, new sounds go to D1), full, lost (to connect again)
-  created INTEGER NOT NULL
+  created INTEGER NOT NULL,
+  tidied INTEGER NOT NULL DEFAULT 0 -- when its files were last compared with the library
 );
 -- The parts of a blob kept in a Drive; any other part is in blob_chunks.
 CREATE TABLE IF NOT EXISTS drive_chunks (
@@ -150,7 +151,17 @@ CREATE TABLE IF NOT EXISTS drive_chunks (
   size INTEGER NOT NULL,
   user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   file_id TEXT NOT NULL,
+  place TEXT, -- the folder and name its file was last given there; null for a new one, named by its hash
   PRIMARY KEY (hash, idx)
+);
+-- The folders made inside a user's YC Studio folder (`root`). The id is written down before the folder is made.
+CREATE TABLE IF NOT EXISTS drive_folders (
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  root TEXT NOT NULL,
+  path TEXT NOT NULL,
+  id TEXT NOT NULL,
+  made INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (user_id, root, path)
 );
 
 -- The "Plugins" section: an instrument recorded key by key (src/app/capture.rs) or made from one note. It is a sound

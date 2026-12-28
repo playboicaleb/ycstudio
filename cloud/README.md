@@ -9,7 +9,7 @@ The start screen (Biblioteca), accounts and cloud saving, on Cloudflare Pages wi
   save and, once edits settle, every autosave (`src/project_files/web.rs`).
 - `functions/api/[[path]].js`: the API (Pages Functions), with D1 bound as `DB`.
 - `functions/_google.js`: a user's own Google Drive as the store of their sounds. It needs the secrets `GOOGLE_CLIENT_ID`
-  and `GOOGLE_CLIENT_SECRET` in the Pages project; without them sounds stay in D1. `node --test cloud/test.mjs` runs the
+  and `GOOGLE_CLIENT_SECRET` in the Pages project; without them sounds stay in D1. The files are laid out in folders as the library is (`tidyDrive`). `node --test cloud/test.mjs` runs the
   API against an SQLite database and a stand-in for Google.
 - `import-cron/worker.js`: a Worker of its own, run every minute, that goes on with Google Drive imports while no page is
   open. Without it an import goes on only while the library is open (`BACKGROUND_IMPORTS` in `site/index.html`).

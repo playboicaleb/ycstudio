@@ -52,7 +52,7 @@ function d1() {
 let env, google;
 beforeEach(() => {
   env = { DB: d1(), GOOGLE_CLIENT_ID: "id", GOOGLE_CLIENT_SECRET: "secret" };
-  google = { files: new Map(), folders: 0, refresh: 0, down: false, revoked: false, corrupt: false };
+  google = { files: new Map(), folders: 0, refresh: 0, down: false, revoked: false, corrupt: false, ids: 0, tree: new Map(), places: new Map() };
 });
 
 globalThis.fetch = async (input, init = {}) => {
@@ -86,6 +86,26 @@ globalThis.fetch = async (input, init = {}) => {
   if (url.searchParams.get("alt") === "media") {
     const bytes = google.files.get(url.pathname.split("/").pop());
     return bytes ? new Response(bytes) : answer({}, 404);
+  }
+  if (url.pathname.endsWith("/generateIds")) return answer({ ids: [`made${google.ids++}`] });
+  if (init.method === "PATCH" || url.searchParams.get("fields")?.startsWith("parents")) {
+    const id = url.pathname.split("/").pop();
+    if (!google.files.has(id)) return answer({}, 404);
+    const at = google.places.get(id) ?? { parents: ["folder1"] };
+    if (init.method !== "PATCH") return answer(at);
+    const to = url.searchParams.get("addParents");
+    if (!google.tree.has(to)) return answer({}, 404);
+    const parents = [...at.parents.filter((p) => !(url.searchParams.get("removeParents") ?? "").split(",").includes(p)), to];
+    google.places.set(id, { parents, ...JSON.parse(init.body) });
+    return answer({ id, trashed: false });
+  }
+  if (init.method === "POST" && JSON.parse(init.body).id) {
+    const { id, name, parents } = JSON.parse(init.body);
+    if (google.tree.has(id)) return answer({}, 409);
+    const up = google.tree.get(parents[0]);
+    assert.ok(up !== undefined || parents[0] === "folder1");
+    google.tree.set(id, up ? `${up}/${name}` : name);
+    return answer({ id });
   }
   if (init.method === "POST") return answer({ id: `folder${++google.folders}` });
   return answer({ files: google.folders ? [{ id: "folder1" }] : [] });
@@ -220,6 +240,68 @@ test("without Google a sound still saves; a lost connection says so and comes ba
   await ok(await call("PATCH", "google", { on: false }));
   await upload(call, noise(100, 6));
   assert.equal(count("blob_chunks"), 2);
+});
+
+test("the Drive is laid out as the library is, and follows it", async () => {
+  const call = await signUp("ana");
+  await connect(call);
+  const kick = await upload(call, noise(100, 1), "Kick 1.wav");
+  const big = await upload(call, noise(1_500_000, 2), "Loop.wav");
+  const stray = noise(90, 3);
+  await ok(await call("PUT", `blobs/${sha(stray)}`, stray));
+  const files = [];
+  for (const [path, seed] of [["Mellow.sfz", 4], ["Mellow/C3.ogg", 5]]) {
+    const bytes = noise(80, seed);
+    await ok(await call("PUT", `blobs/${sha(bytes)}`, bytes));
+    files.push({ path, hash: sha(bytes) });
+  }
+  await ok(await call("POST", "plugins", { name: "Mellow EP", source: "Purity", percent: null, files }));
+  const inSong = noise(70, 6);
+  await ok(await call("PUT", `blobs/${sha(inSong)}`, inSong));
+  const { song } = await ok(await call("POST", "songs", { name: "Milan" }));
+  await ok(await call("PUT", `songs/${song.id}/sounds`, { sounds: [{ path: "My Samples/voz.wav", hash: sha(inSong) }, { path: "k.wav", hash: kick }] }));
+  const { folder } = await ok(await call("POST", "sound-folders", { name: "Kit" }));
+  const id = env.DB.db.prepare("SELECT id FROM sounds WHERE hash = ?").get(kick).id;
+  await ok(await call("PATCH", `sounds/${id}`, { folder: folder.id }));
+
+  // Steps at the same time, as the page asks for them.
+  const tidy = async () => {
+    env.DB.db.exec("UPDATE google_accounts SET tidied = 0");
+    for (let round = 0; round < 40; round++) {
+      env.DB.db.exec("UPDATE drive_import_items SET lease = 0");
+      const { imports } = await ok(await call("GET", "drive-imports"));
+      if (!imports.length) return round;
+      await Promise.all([1, 2, 3].map(async () => ok(await call("POST", `drive-imports/${imports[0].id}/step`))));
+    }
+    assert.fail("it does not end");
+  };
+  const layout = () => [...google.places.values()].map((f) => `${google.tree.get(f.parents.join())}/${f.name}`).sort();
+  await tidy();
+  assert.deepEqual(layout(), [
+    "Canciones/Milan/voz.wav",
+    `Otros/${sha(stray).slice(0, 12)}`,
+    "Plugins/Purity/Mellow EP/Mellow.sfz",
+    "Plugins/Purity/Mellow EP/Mellow:C3.ogg",
+    "Sonidos/Kit/Kick 1.wav",
+    "Sonidos/Loop.wav (parte 1 de 2)",
+    "Sonidos/Loop.wav (parte 2 de 2)",
+  ]);
+  assert.equal(new Set(google.tree.values()).size, google.tree.size, "no folder twice");
+  for (const hash of [kick, big, sha(stray), sha(inSong)]) assert.equal(await download(call, hash), hash);
+  assert.equal(await tidy(), 0, "nothing left to do");
+
+  await ok(await call("PATCH", `sounds/${id}`, { name: "Bombo.wav" }));
+  google.tree.clear(); // the user deleted the folders in their Drive
+  await tidy();
+  assert.ok(layout().includes("Sonidos/Kit/Bombo.wav"));
+  await ok(await call("PATCH", `sounds/${id}`, { name: "Otro.wav" }));
+  const file = env.DB.db.prepare("SELECT file_id FROM drive_chunks WHERE hash = ?").get(kick).file_id;
+  const bytes = google.files.get(file);
+  google.files.delete(file);
+  await tidy();
+  assert.equal(await tidy(), 0, "a file deleted there is not tried forever");
+  google.files.set(file, bytes);
+  assert.equal(await download(call, kick), kick);
 });
 
 test("without the secrets nothing changes", async () => {
