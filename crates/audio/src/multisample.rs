@@ -199,8 +199,39 @@ pub(crate) fn find_loop(
 /// and Ogg Vorbis bytes. Each zone plays up to halfway to its neighbours in key and velocity, at the level it was
 /// recorded at.
 pub fn instrument(folder: &str, zones: &[Zone], rate: u32) -> (String, Vec<(String, Vec<u8>)>) {
-    let mut text = String::from("// YC Studio: an instrument recorded key by key.\n");
     let mut files = Vec::new();
+    let text = regions(zones, |zone| {
+        let name = format!("{:03} v{:03}.ogg", zone.note.key, zone.note.velocity);
+        let mut ogg = OggEncoder::new(rate, true);
+        ogg.push(&zone.audio);
+        files.push((name.clone(), ogg.finish()));
+        (None, format!("{folder}/{name}"))
+    });
+    (text, files)
+}
+
+/// The instrument of `zones` with all its samples in one Ogg Vorbis file, `sample` in its SFZ: the SFZ's text and the
+/// file. A bank's presets are one file to upload and to fetch each.
+pub fn instrument_in_one(sample: &str, zones: &[Zone], rate: u32) -> (String, Vec<u8>) {
+    let mut ogg = OggEncoder::new(rate, true);
+    let mut at = 0;
+    let text = regions(zones, |zone| {
+        let from = at;
+        ogg.push(&zone.audio);
+        ogg.push(&[vec![0.0; BETWEEN], vec![0.0; BETWEEN]]);
+        at += zone.audio[0].len() + BETWEEN;
+        (Some(from), sample.to_owned())
+    });
+    (text, ogg.finish())
+}
+
+/// The silence between two samples of one file, so that the codec spreads none into the next.
+const BETWEEN: usize = 4096;
+
+/// The SFZ of `zones`; `place` keeps each one's sample and says where it is: its first frame, when others share its
+/// file, and the file.
+fn regions(zones: &[Zone], mut place: impl FnMut(&Zone) -> (Option<usize>, String)) -> String {
+    let mut text = String::from("// YC Studio: an instrument recorded key by key.\n");
     let mut keys: Vec<u8> = zones.iter().map(|z| z.note.key).collect();
     keys.sort_unstable();
     keys.dedup();
@@ -235,7 +266,8 @@ pub fn instrument(folder: &str, zones: &[Zone], rate: u32) -> (String, Vec<(Stri
             let to = (layers.get(l + 1)).map_or(127, |n| halfway(velocity, n.note.velocity));
             let played = 1.0 - track * (1.0 - square(zone));
             let volume = 20.0 * (zone.level / played.max(1e-3)).log10();
-            let name = format!("{key:03} v{velocity:03}.ogg");
+            let (shared, sample) = place(zone);
+            let first = shared.unwrap_or(0);
             let _ = write!(
                 text,
                 "<region> lokey={low} hikey={high} pitch_keycenter={key} lovel={from} hivel={to} \
@@ -244,20 +276,22 @@ pub fn instrument(folder: &str, zones: &[Zone], rate: u32) -> (String, Vec<(Stri
                 volume.clamp(-144.0, 6.0),
                 zone.release
             );
+            if shared.is_some() {
+                let last = first + zone.audio[0].len() - 1;
+                let _ = write!(text, " offset={first} end={last}");
+            }
             if let Some((start, end)) = zone.looped {
                 let _ = write!(
                     text,
-                    " loop_mode=loop_continuous loop_start={start} loop_end={}",
-                    end - 1
+                    " loop_mode=loop_continuous loop_start={} loop_end={}",
+                    first + start,
+                    first + end - 1
                 );
             }
-            let _ = writeln!(text, " sample={folder}/{name}");
-            let mut ogg = OggEncoder::new(rate, true);
-            ogg.push(&zone.audio);
-            files.push((name, ogg.finish()));
+            let _ = writeln!(text, " sample={sample}");
         }
     }
-    (text, files)
+    text
 }
 
 /// The instrument `text` ([`instrument`]) with only the samples `notes` (key, velocity) play, over the whole keyboard
@@ -408,6 +442,35 @@ mod tests {
 
     fn note(key: u8, velocity: u8) -> Note {
         Note { key, velocity }
+    }
+
+    #[test]
+    fn an_instrument_in_one_file_plays_each_note_from_its_place() {
+        let notes = [note(57, 100), note(60, 100), note(72, 100)];
+        // The last one dies away.
+        let mut audio = render(&notes, 1.0, |_| 1.0);
+        let dying = render(&notes, 0.05, |_| 1.0);
+        audio[144_000..].copy_from_slice(&dying[144_000..]);
+        let zones = cut([&audio, &audio], &notes, slots());
+        let (text, file) = instrument_in_one("Pad/notas.ogg", &zones, RATE);
+        let file = crate::sample::decode_with_limit(&file, usize::MAX).unwrap();
+        let regions: Vec<_> = (text.lines().filter(|l| l.starts_with("<region>"))).collect();
+        assert_eq!(regions.len(), 3);
+        for (line, zone) in regions.iter().zip(&zones) {
+            let value = |name: &str| -> Option<usize> {
+                let rest = line.split_once(&format!(" {name}="))?.1;
+                rest.split(' ').next()?.parse().ok()
+            };
+            let (from, last) = (value("offset").unwrap(), value("end").unwrap());
+            assert_eq!(last + 1 - from, zone.audio[0].len());
+            let looped = value("loop_start").zip(value("loop_end"));
+            let looped = looped.map(|(start, end)| (start - from, end + 1 - from));
+            assert_eq!(looped, zone.looped);
+            let off = (file.left[from..=last].iter().zip(&zone.audio[0]))
+                .fold(0.0f32, |m, (a, b)| m.max((a - b).abs()));
+            assert!(off < 0.1, "{off}");
+            assert!(line.ends_with(" sample=Pad/notas.ogg"));
+        }
     }
 
     #[test]

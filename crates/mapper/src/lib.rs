@@ -7,6 +7,7 @@
 //! files from a shell.
 #![cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
 
+pub mod bank;
 pub mod child;
 pub mod map;
 mod player;

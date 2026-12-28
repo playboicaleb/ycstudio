@@ -2,6 +2,7 @@
 //! folders, Sonidos, Compartido and `+ Nuevo`. A song opened from it, or made new in it, saves back to the cloud by
 //! itself a few seconds after each change. Requests run off the audio and UI threads.
 mod api;
+mod bank;
 mod pane;
 use super::capture::{Captured, Whose};
 use super::*;
@@ -12,6 +13,8 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 /// How long after the last autosave a changed song waits before the next one.
 const AUTOSAVE_SECS: f64 = 15.;
+/// How long after a recorded plugin did not go up it is tried again.
+const RETRY_SECS: f64 = 60.;
 
 enum Reply {
     Login(Api, String),
@@ -22,7 +25,8 @@ enum Reply {
     Sound(String, Vec<u8>),
     Saved(SongInfo, bool),
     /// A recorded plugin is in the account.
-    Uploaded(String),
+    /// One of a bank's presets is told of only by how many are left.
+    Uploaded(String, bool),
     /// A friend's request was answered with a no.
     Declined,
     Logout,
@@ -73,9 +77,16 @@ enum Action {
     Imitate(String, Option<Request>),
     /// The installed effect with this uid on a new track, to be mapped once it is as the user likes it.
     ImitateEffect(String),
+    /// Every preset of the installed instrument with this uid recorded, or as many as a trial has.
+    Bank(String, Option<usize>),
     /// "+ Instalar": a picked plugin file goes to the user's plugin folder.
     Install,
 }
+
+/// How many presets a trial of a bank records.
+const TRIAL: usize = 30;
+/// The room of a bank's two buttons beside its instrument.
+const BANK_BUTTONS: f32 = 270.;
 
 /// `Imitar plugin de PC`: a plugin on a track of its own while the user looks for the sound to record.
 struct Imitating {
@@ -114,9 +125,13 @@ pub(super) struct Cloud {
     /// The installed plugins are listed to pick one, by this search.
     picking: Option<String>,
     imitating: Option<Imitating>,
+    /// An instrument's presets being recorded.
+    banking: Option<bank::Banking>,
     /// Recorded plugins to upload, one at a time: the folders they wait in ([`Captured::keep`]).
     uploads: std::collections::VecDeque<PathBuf>,
     uploading: Option<Pending>,
+    /// When what did not go up is tried again.
+    retry: Option<f64>,
     /// The cloud song the open project saves to.
     bound: Option<SongInfo>,
     /// The open project was made with `+ Nuevo`: its first autosave creates its cloud song.
@@ -221,7 +236,15 @@ impl Captured {
             std::fs::write(folder.join(i.to_string()), bytes)?;
             names.push(name);
         }
-        let about = (self.name, self.source, self.percent, self.request, names);
+        let Self {
+            name,
+            source,
+            percent,
+            request,
+            category,
+            ..
+        } = self;
+        let about = (name, source, percent, request, names, category);
         std::fs::write(folder.join(ABOUT), serde_json::to_vec(&about)?)?;
         Ok(folder)
     }
@@ -236,8 +259,19 @@ impl Captured {
     /// The plugin [`Self::keep`] wrote to `folder`.
     fn kept(folder: &Path) -> std::io::Result<Self> {
         let about = std::fs::read(folder.join(ABOUT))?;
-        type About = (String, String, Option<u8>, Option<String>, Vec<String>);
-        let (name, source, percent, request, names): About = serde_json::from_slice(&about)?;
+        let mut about: Vec<serde_json::Value> = serde_json::from_slice(&about)?;
+        // An app from before banks wrote no category.
+        about.resize(6, serde_json::Value::Null);
+        type About = (
+            String,
+            String,
+            Option<u8>,
+            Option<String>,
+            Vec<String>,
+            Option<String>,
+        );
+        let (name, source, percent, request, names, category): About =
+            serde_json::from_value(about.into())?;
         let files = (names.into_iter().enumerate())
             .map(|(i, name)| Ok((name, std::fs::read(folder.join(i.to_string()))?)))
             .collect::<std::io::Result<_>>()?;
@@ -247,6 +281,7 @@ impl Captured {
             percent,
             files,
             request,
+            category,
         })
     }
 }
@@ -383,7 +418,7 @@ impl Cloud {
                     self.status = format!("«{name}» se añadió a tus sonidos");
                     polled.sound = Some((name, data));
                 }
-                Ok(Reply::Saved(..) | Reply::Uploaded(_)) => {}
+                Ok(Reply::Saved(..) | Reply::Uploaded(..)) => {}
                 Ok(Reply::Declined) => self.list(ctx, String::new()),
                 Ok(Reply::Logout) => {
                     store_session(None);
@@ -402,10 +437,11 @@ impl Cloud {
         if let Some(result) = take(&self.uploading) {
             self.uploading = None;
             match result {
-                Ok(Reply::Uploaded(name)) => {
+                Ok(Reply::Uploaded(name, bank)) => {
                     self.status = format!("«{name}» ya está en tu cuenta, en Plugins");
-                    polled.uploaded = Some(name);
-                    if self.tab == Tab::Plugins && self.pending.is_none() {
+                    polled.uploaded = Some(name).filter(|_| !bank);
+                    let last = !bank || self.uploads.is_empty();
+                    if last && self.tab == Tab::Plugins && self.pending.is_none() {
                         let status = self.status.clone();
                         self.list(ctx, String::new());
                         self.status = status;
@@ -414,9 +450,22 @@ impl Cloud {
                 Ok(_) => {}
                 Err(error) => {
                     self.status = format!(
-                        "No se subió un plugin grabado: {error}. Se intentará al abrir la app otra vez."
+                        "No se subió un plugin grabado: {error}. Se intentará otra vez en un minuto."
                     );
+                    self.retry = Some(ctx.input(|i| i.time) + RETRY_SECS);
                 }
+            }
+        }
+        let now = ctx.input(|i| i.time);
+        if self.uploading.is_none()
+            && self.uploads.is_empty()
+            && let Some(at) = self.retry
+        {
+            if now >= at {
+                self.retry = None;
+                self.uploads = waiting().into();
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(at - now));
             }
         }
         if self.uploading.is_none()
@@ -425,10 +474,10 @@ impl Cloud {
         {
             self.uploading = Some(spawn(ctx, move || {
                 let plugin = Captured::kept(&folder).map_err(|e| e.to_string())?;
-                let name = plugin.name.clone();
+                let (name, bank) = (plugin.name.clone(), plugin.category.is_some());
                 api.save_plugin(plugin).map_err(|e| e.to_string())?;
                 let _ = std::fs::remove_dir_all(&folder);
-                Ok::<_, String>(Reply::Uploaded(name))
+                Ok::<_, String>(Reply::Uploaded(name, bank))
             }));
         }
         if let Some(result) = take(&self.saving) {
@@ -478,6 +527,13 @@ impl Cloud {
             _ => {}
         }
         self.api.is_some()
+    }
+
+    /// Uploads what waits in `folder` ([`Captured::keep`]) in its turn.
+    fn upload_kept(&mut self, folder: PathBuf) {
+        if !self.uploads.contains(&folder) {
+            self.uploads.push_back(folder);
+        }
     }
 
     /// The account's answer to `job`, off this thread; `None` when nobody is signed in.
@@ -575,6 +631,7 @@ impl HoneydewApp {
         self.keep_cloud_song();
         self.show_saved(ctx);
         self.auto_capture(ctx);
+        self.bank_frame(ctx);
         if !self.cloud.home {
             self.imitating_ui(ctx);
             if matches!(self.nav.overlays.last(), Some(Overlay::MainMenu(_))) {
@@ -638,6 +695,7 @@ impl HoneydewApp {
             Some(Action::Save) => self.cloud_save(ctx, true),
             Some(Action::Install) => self.install_plugin(),
             Some(Action::Imitate(uid, request)) => self.imitate(ctx, &uid, request),
+            Some(Action::Bank(uid, trial)) => self.record_bank(ctx, &uid, trial),
             Some(Action::ImitateEffect(uid)) => self.imitate_effect(ctx, &uid),
             None => {}
         }
@@ -973,6 +1031,8 @@ impl HoneydewApp {
     /// The Plugins tab: `Imitar plugin de PC`, what friends ask for, and the instruments recorded so far.
     fn plugins_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, busy: bool) -> Option<Action> {
         let mut action = None;
+        self.bank_ui(ui);
+        let free = self.cloud.banking.is_none() && self.cloud.api.is_some();
         if let Some(search) = &mut self.cloud.picking {
             let mut close = false;
             ui.horizontal(|ui| {
@@ -1002,13 +1062,30 @@ impl HoneydewApp {
                         PluginKind::Effect => " · Mapear efecto",
                     };
                     let text = format!("{}    {} · {}{effect}", p.name, p.vendor, p.format);
-                    let size = egui::vec2(ui.available_width(), 32.);
-                    if ui.add(egui::Button::new(text).min_size(size)).clicked() {
-                        action = Some(match p.kind {
-                            PluginKind::Instrument => Action::Imitate(p.uid, None),
-                            PluginKind::Effect => Action::ImitateEffect(p.uid),
-                        });
-                    }
+                    let instrument = p.kind == PluginKind::Instrument;
+                    ui.horizontal(|ui| {
+                        let banks = if instrument { BANK_BUTTONS } else { 0. };
+                        let size = egui::vec2(ui.available_width() - banks, 32.);
+                        let button = egui::Button::new(text).truncate();
+                        if ui.add_sized(size, button).clicked() {
+                            action = Some(match instrument {
+                                true => Action::Imitate(p.uid.clone(), None),
+                                false => Action::ImitateEffect(p.uid.clone()),
+                            });
+                        }
+                        if !instrument {
+                            return;
+                        }
+                        for (label, trial) in
+                            [("30 de prueba", Some(TRIAL)), ("Todos sus presets", None)]
+                        {
+                            let button = egui::Button::new(label).min_size(egui::vec2(0., 32.));
+                            let hint = "Graba sus presets uno tras otro y los sube a tu cuenta";
+                            if ui.add_enabled(free, button).on_hover_text(hint).clicked() {
+                                action = Some(Action::Bank(p.uid.clone(), trial));
+                            }
+                        }
+                    });
                 }
             });
             if close || action.is_some() {
@@ -1493,12 +1570,19 @@ mod tests {
             percent: Some(94),
             files: files.clone(),
             request: None,
+            category: Some("Pads".into()),
         };
         let folder = plugin.keep(&dir).unwrap();
         let kept = Captured::kept(&folder).unwrap();
         assert_eq!((kept.name.as_str(), kept.percent), ("Pad", Some(94)));
         assert_eq!((kept.source.as_str(), kept.request), ("Synth", None));
         assert_eq!(kept.files, files);
+        assert_eq!(kept.category.as_deref(), Some("Pads"));
+        // As the app before banks wrote it.
+        let about = r#"["Pad","Synth",94,null,["Pad.sfz","Pad/C4.wav"]]"#;
+        std::fs::write(folder.join(ABOUT), about).unwrap();
+        let kept = Captured::kept(&folder).unwrap();
+        assert_eq!((kept.files, kept.category), (files, None));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

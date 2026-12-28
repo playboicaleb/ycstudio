@@ -8,6 +8,7 @@ use honeydew_audio::{autotune_map, levelmap};
 use os_host::{Plugin, SharedPlugin};
 
 use crate::RATE;
+use crate::wire::Load;
 
 const BLOCK: usize = 512;
 /// Blocks the take before may ring on for, at most.
@@ -17,6 +18,9 @@ const LONG_TAIL: usize = 6 * TAIL;
 
 /// The note before a take ([`honeydew_audio::automap_make::Manner::warm`]).
 const WARM: usize = TAIL / 8;
+
+/// How long a plugin is given to bring up a preset.
+const LOADING: std::time::Duration = std::time::Duration::from_millis(800);
 
 pub struct Player {
     plugin: SharedPlugin,
@@ -126,6 +130,41 @@ impl Player {
         self.states.push((state, values));
         self.now = self.states.len() - 1;
         p.stopped().is_none().then_some(shown)
+    }
+
+    /// Puts the plugin in one of its presets, which is then the state its takes are from. `None` when it did not take it.
+    pub fn load(&mut self, load: &Load, pump: &mut dyn FnMut()) -> Option<Vec<u8>> {
+        let instrument = self.voice.is_none();
+        let mut p = self.plugin.lock().ok()?;
+        p.reset();
+        match load {
+            Load::File(path) => {
+                if !p.load_state(&std::fs::read(path).ok()?) {
+                    return None;
+                }
+            }
+            Load::Midi([high, low, program]) => {
+                p.midi(0, [0xB0, 0, *high]);
+                p.midi(0, [0xB0, 32, *low]);
+                p.midi(0, [0xC0, *program, 0]);
+            }
+        }
+        // Some read the preset's sounds on a thread of theirs, or when their host's main thread is idle.
+        let since = std::time::Instant::now();
+        while since.elapsed() < LOADING {
+            settle(&mut *p, instrument);
+            pump();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let state = p.save_state()?;
+        let was = &self.states[0].1;
+        let values = (self.ids.iter().zip(was))
+            .map(|(&id, &was)| p.param_value(id).unwrap_or(was))
+            .collect();
+        self.states = vec![(state.clone(), values)];
+        self.now = 0;
+        self.moved.clear();
+        p.stopped().is_none().then_some(state)
     }
 
     /// The take; `None` once the plugin stopped.

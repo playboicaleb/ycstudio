@@ -93,6 +93,8 @@ pub(super) struct Captured {
     pub files: Vec<(String, Vec<u8>)>,
     /// The friend's request it answers.
     pub request: Option<String>,
+    /// One of a bank's ([`super::bank`]): its category there.
+    pub category: Option<String>,
 }
 
 /// The notes recorded, then the ones the recording is checked by.
@@ -266,6 +268,7 @@ impl HoneydewApp {
                     Whose::Friend(request) => Some(request.clone()),
                     _ => None,
                 },
+                category: None,
             });
             lines.push(match uploads {
                 true => "Se está subiendo a tu cuenta, en Plugins".into(),

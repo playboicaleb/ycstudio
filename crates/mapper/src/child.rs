@@ -7,7 +7,7 @@ use std::sync::Arc;
 use os_host::{Format, Library};
 
 use crate::player::Player;
-use crate::wire::{Open, Opened, receive, send, send_take};
+use crate::wire::{Open, Opened, Request, receive, send, send_take};
 use crate::{RATE, wire};
 
 pub(crate) const TOKEN: &str = "YCMAP_TOKEN";
@@ -60,7 +60,14 @@ fn serve(port: u16) -> std::io::Result<()> {
         Err(why) => return send(&mut app, &Opened::Failed(why)),
     };
     loop {
-        let ask = wire::receive(&mut app)?;
+        let ask = match wire::receive(&mut app)? {
+            Request::Take(ask) => ask,
+            Request::Load(load) => {
+                let state = player.load(&load, &mut pump);
+                send(&mut app, &state)?;
+                continue;
+            }
+        };
         pump();
         let take = player.take(&ask);
         send_take(&mut app, take.as_ref())?;
