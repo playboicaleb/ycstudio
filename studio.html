@@ -313,6 +313,16 @@ const ycLib = (() => {
     };
   }
 
+  // How like the original a plugin of the library is, and what that was measured on: the numbers don't compare without it.
+  // An effect's is a share of what the real one does: a copy that does nothing is 0.
+  function likeness({ percent, measured, presetHash, source, name, fx }) {
+    if (percent != null && measured === "setting") return fx ? `Hace el ${percent}% de lo que hace el real con estos ajustes` : `${percent}% igual al real en este sonido`;
+    if (percent != null && measured === "knobs") return `Hace el ${percent}% de lo que hace el real, en promedio al mover sus perillas`;
+    if (percent != null && measured === "recording") return `Grabación ${percent}% igual al real`;
+    // Our own Autotune has no original.
+    return presetHash && (source !== "Skatotune" || /^Copia de /.test(name)) ? "Parecido con el real sin medir" : "";
+  }
+
   // The instruments a picked file holds: a .sf2 itself, or each .sfz and .sf2 of a .zip. `files(name)` gives an
   // instrument's files, under `name`, as `plugins` keeps them.
   async function instruments(file) {
@@ -390,7 +400,7 @@ const ycLib = (() => {
     return files;
   }
 
-  return { instruments, noteInstrument, AUDIO, PROJECTS, ext, base, stem, sha256, readZip, writeZip, uploadBlobs, getBlob, each };
+  return { likeness, instruments, noteInstrument, AUDIO, PROJECTS, ext, base, stem, sha256, readZip, writeZip, uploadBlobs, getBlob, each };
 })();
 // "Beats": pages of ready-made drums and melodies, by genre and tempo. The library shows them in its Beats tab
 // (`ycBeats.mount`) and the editor in a sheet over the song (`ycBeats.studio`), so both pages load this file inline
@@ -3466,7 +3476,7 @@ globalThis.ycBeats = (() => {
       ycBeats.studio({ state, files: [...files].map((f) => ({ path: f.path, bytes: f.bytes.slice() })), drop: dropFile });
     },
     // A mapped plugin's preset saved on its card, and one deleted there.
-    async keepPlugin({ source, name, percent, file, bytes }) {
+    async keepPlugin({ source, name, percent, measured, file, bytes }) {
       try {
         const data = bytes.slice();
         const hash = await ycLib.sha256(data);
@@ -3474,7 +3484,7 @@ globalThis.ycBeats = (() => {
         await api("plugins", {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ source, name, percent, files: [{ path: file, hash }] }),
+          body: JSON.stringify({ source, name, percent, measured, files: [{ path: file, hash }] }),
         });
         setStatus(`Preset «${name}» guardado en tu cuenta ✓`);
       } catch (err) {
@@ -3704,8 +3714,8 @@ globalThis.ycBeats = (() => {
     <!-- wasm-opt off here: tools/web-dist.sh runs `wasm-opt -O3` itself after Trunk, as OpenPlayground's build does. -->
     
 <script type="module">
-import init, * as bindings from './honeydew-3010c9cf31d27ebc.js';
-const wasm = await init({ module_or_path: './honeydew-3010c9cf31d27ebc_bg.wasm' });
+import init, * as bindings from './honeydew-22044c2bfc6cbb9b.js';
+const wasm = await init({ module_or_path: './honeydew-22044c2bfc6cbb9b_bg.wasm' });
 
 
 window.wasmBindings = bindings;
@@ -3784,7 +3794,7 @@ dispatchEvent(new CustomEvent("TrunkApplicationStarted", {detail: {wasm}}));
         display: none;
       }
     </style>
-  <link rel="modulepreload" href="./honeydew-3010c9cf31d27ebc.js" crossorigin="anonymous"><link rel="preload" href="./honeydew-3010c9cf31d27ebc_bg.wasm.gz" as="fetch" crossorigin="anonymous"></head>
+  <link rel="modulepreload" href="./honeydew-22044c2bfc6cbb9b.js" crossorigin="anonymous"><link rel="preload" href="./honeydew-22044c2bfc6cbb9b_bg.wasm.gz" as="fetch" crossorigin="anonymous"></head>
   <body>
     <canvas id="the_canvas_id"></canvas>
     <p id="unsupported">Honeydew needs a newer browser: Chrome 96, Firefox 113 or Safari 16.4, or later.</p>

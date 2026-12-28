@@ -1381,14 +1381,16 @@ async function allSounds(env, user) {
 // ---- Plugins: instruments recorded key by key ----
 
 const PLUGIN_FILES = 1000;
+const MEASURED = ["setting", "knobs", "recording"];
 // The file that is the plugin: an SFZ, a SoundFont someone installed, or our Autotune's preset fitted to another one.
 const MAIN = /^[^/]+\.(sfz|sf2|flmpst)$/i;
 
 // The user's own, then what is shared with them.
+// All of `plugins`, not by name: the live database may get a column later than this code.
 async function pluginRows(env, user) {
   const rows = await env.DB.prepare(
     `SELECT sound_folders.id, sound_folders.name, sound_folders.color, sound_folders.updated, sound_folders.owner_id, users.username AS owner,
-       plugins.source, plugins.percent, plugins.category, plugins.created,
+       plugins.*,
        EXISTS (SELECT 1 FROM plugin_stars WHERE user_id = ?1 AND folder_id = sound_folders.id) AS starred,
        (SELECT hash FROM sounds WHERE folder_id = sound_folders.id AND name LIKE '%.flmpst' LIMIT 1) AS presetHash,
        (SELECT COUNT(*) FROM shares WHERE item_type = 'sound_folder' AND item_id = sound_folders.id) AS shared
@@ -1453,7 +1455,7 @@ async function onePluginFiles(env, user, id) {
 // Keeps an instrument whose files are uploaded: `files` are { path, hash }, the SFZ (or SoundFont) at the top and its samples beside
 // it or in a folder. Made for a request of a friend's, it is shared with them and the request is done.
 async function createPlugin(request, env, user) {
-  const { name, source, percent, category, files, request: asked } = await body(request);
+  const { name, source, percent: said, measured: how, category, files, request: asked } = await body(request);
   const part = /^[^/\\:\u0000-\u001f\u007f]{1,100}$/;
   if (!Array.isArray(files) || !files.length || files.length > PLUGIN_FILES) fail(400, "Datos no válidos");
   for (const f of files) {
@@ -1461,7 +1463,11 @@ async function createPlugin(request, env, user) {
     if (!HASH.test(f?.hash ?? "") || parts.length > 2 || !parts.every((p) => part.test(p) && !p.startsWith("."))) fail(400, "Datos no válidos");
   }
   if (files.filter((f) => MAIN.test(f.path)).length !== 1) fail(400, "Datos no válidos");
-  if (percent != null && !(Number.isInteger(percent) && percent >= 0 && percent <= 100)) fail(400, "Datos no válidos");
+  if (said != null && !(Number.isInteger(said) && said >= 0 && said <= 100)) fail(400, "Datos no válidos");
+  // What the percent was measured on (`plugins.measured`). An app from before it said so gave every preset of a mapped
+  // plugin the percent of the whole map: that one is not kept.
+  const measured = said == null ? null : MEASURED.includes(how) ? how : files.some((f) => /\.flmpst$/i.test(f.path)) ? null : "recording";
+  const percent = measured && said;
   const { missing } = await (await missingBlobs(new Request("http://x", { method: "POST", body: JSON.stringify({ hashes: files.map((f) => f.hash) }) }), env)).json();
   if (missing.length) fail(409, "Faltan sonidos por subir");
   const wish = asked ? await env.DB.prepare("SELECT * FROM plugin_requests WHERE id = ? AND to_id = ? AND state = 'open'").bind(asked, user.id).first() : null;
@@ -1473,12 +1479,12 @@ async function createPlugin(request, env, user) {
   const of = again || files.length !== 1 ? null : await pluginCalled(env, user, source, files[0]);
   const statements = again ? [
     env.DB.prepare("DELETE FROM sounds WHERE folder_id = ? AND owner_id = ?").bind(id, user.id),
-    env.DB.prepare("UPDATE plugins SET percent = ? WHERE folder_id = ?").bind(percent ?? null, id),
+    env.DB.prepare("UPDATE plugins SET percent = ?, measured = ? WHERE folder_id = ?").bind(percent, measured, id),
   ] : [
     env.DB.prepare("INSERT INTO sound_folders (id, owner_id, parent_id, name, color, created, updated) VALUES (?, ?, NULL, ?, ?, ?, ?)").bind(
       id, user.id, cleanName(name), crypto.getRandomValues(new Uint8Array(1))[0] % 8, t, t,
     ),
-    env.DB.prepare("INSERT INTO plugins (folder_id, source, percent, category, created) VALUES (?, ?, ?, ?, ?)").bind(id, of ?? cleanName(source), percent ?? null, category ? cleanName(category) : null, t),
+    env.DB.prepare("INSERT INTO plugins (folder_id, source, percent, measured, category, created) VALUES (?, ?, ?, ?, ?, ?)").bind(id, of ?? cleanName(source), percent, measured, category ? cleanName(category) : null, t),
   ];
   statements.push(
     // A sound's name holds no "/": a sample's folder goes in it with ":" (pluginFiles).

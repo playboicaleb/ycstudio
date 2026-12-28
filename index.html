@@ -141,7 +141,7 @@
   .yp-bar { display: flex; align-items: center; gap: 12px; padding: 10px 16px; } .yp-bar h1 { font-size: 22px; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .yp .yp-ic { width: 44px; height: 44px; border-radius: 50%; background: #232733; display: grid; place-items: center; flex: none; }
   .yp-now { background: var(--c); color: #101114; display: grid; grid-template-columns: 56px minmax(0, 1fr) 56px; align-items: center; padding: 12px 8px; text-align: center; } .yp .yp-now button { height: 64px; display: grid; place-items: center; border-radius: 14px; color: inherit; } .yp-now button:active { background: rgba(0,0,0,.12); }
-  .yp .yp-now h2 { margin: 0; font-size: clamp(23px, 6.4vw, 34px); line-height: 1.1; letter-spacing: -.02em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .yp-now p { margin: 4px 0 0; font-size: 14px; font-weight: 500; }
+  .yp .yp-now h2 { margin: 0; font-size: clamp(23px, 6.4vw, 34px); line-height: 1.1; letter-spacing: -.02em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .yp-now p { margin: 4px 0 0; font-size: 14px; font-weight: 500; } .yp .yp-now small { display: block; min-height: 30px; margin-top: 2px; color: inherit; font-size: 12px; line-height: 1.25; text-wrap: balance; }
   .yp-opts { padding-top: 10px; } .yp-chips { display: flex; gap: 8px; overflow-x: auto; padding: 0 16px 10px; scrollbar-width: none; } .yp-chips::-webkit-scrollbar { display: none; }
   .yp-auto { display: flex; align-items: center; gap: 6px; padding: 0 16px 10px; font-size: 14px; color: var(--dim); } .yp-auto > span { flex: 1; } .yp-seg { display: flex; background: var(--card); border-radius: 99px; padding: 3px; } .yp .yp-seg button { height: 38px; padding: 0 13px; border-radius: 99px; font-weight: 600; font-size: 14px; color: var(--dim); } .yp .yp-seg .on { background: #fff; color: #111; }
   .yp-list { overflow-y: auto; overscroll-behavior: contain; padding: 0 16px 12px; } .yp-list li.on .yp-t span { color: var(--c); font-weight: 700; } .yp-list li.on .yp-sw { height: 44px; }
@@ -158,7 +158,7 @@
     .yp-in:not(.fx) > .yp-opts { grid-column: 2; grid-row: 3; } .yp-in:not(.fx) > .yp-list { grid-column: 2; grid-row: 4; } .yp-opts .yp-chips { display: none; } .yp-now { padding: 18px 24px; }
     .yp-kinds { display: block; grid-column: 1; grid-row: 3 / 5; overflow-y: auto; padding: 10px; border-right: 1px solid var(--line); } .yp .yp-kinds button { display: flex; justify-content: space-between; width: 100%; padding: 11px 12px; border-radius: 10px; font-weight: 600; font-size: 15px; } .yp .yp-kinds .on { background: #232733; }
   }
-  @media (max-height: 560px) { .yp-now { padding: 2px 8px; } .yp .yp-now button { height: 48px; } .yp-kb { height: 96px; } .yp-bar { padding-block: 4px; } }
+  @media (max-height: 560px) { .yp-now { padding: 2px 8px; } .yp .yp-now small { min-height: 15px; margin-top: 0; } .yp .yp-now button { height: 48px; } .yp-kb { height: 96px; } .yp-bar { padding-block: 4px; } }
   @media (max-height: 560px) and (min-width: 560px) and (max-width: 899px) {
     .yp-in:not(.fx) { grid-template: "bar now" auto "opts list" minmax(0, 1fr) "foot foot" auto / 290px minmax(0, 1fr); }
     .yp-in:not(.fx) > .yp-bar { grid-area: bar; } .yp-in:not(.fx) > .yp-now { grid-area: now; } .yp-in:not(.fx) > .yp-list { grid-area: list; } .yp-in:not(.fx) > .yp-foot { grid-area: foot; }
@@ -477,6 +477,16 @@ const ycLib = (() => {
     };
   }
 
+  // How like the original a plugin of the library is, and what that was measured on: the numbers don't compare without it.
+  // An effect's is a share of what the real one does: a copy that does nothing is 0.
+  function likeness({ percent, measured, presetHash, source, name, fx }) {
+    if (percent != null && measured === "setting") return fx ? `Hace el ${percent}% de lo que hace el real con estos ajustes` : `${percent}% igual al real en este sonido`;
+    if (percent != null && measured === "knobs") return `Hace el ${percent}% de lo que hace el real, en promedio al mover sus perillas`;
+    if (percent != null && measured === "recording") return `Grabación ${percent}% igual al real`;
+    // Our own Autotune has no original.
+    return presetHash && (source !== "Skatotune" || /^Copia de /.test(name)) ? "Parecido con el real sin medir" : "";
+  }
+
   // The instruments a picked file holds: a .sf2 itself, or each .sfz and .sf2 of a .zip. `files(name)` gives an
   // instrument's files, under `name`, as `plugins` keeps them.
   async function instruments(file) {
@@ -554,11 +564,11 @@ const ycLib = (() => {
     return files;
   }
 
-  return { instruments, noteInstrument, AUDIO, PROJECTS, ext, base, stem, sha256, readZip, writeZip, uploadBlobs, getBlob, each };
+  return { likeness, instruments, noteInstrument, AUDIO, PROJECTS, ext, base, stem, sha256, readZip, writeZip, uploadBlobs, getBlob, each };
 })();
 </script>
 <script type="importmap">{"imports":{"./snippets/honeydew-472e52edcdb6a1f5/src/content/web.js":"./snippets/honeydew-472e52edcdb6a1f5/src/content/web.js?v=88f9dc9cc889","./snippets/honeydew-472e52edcdb6a1f5/src/recording/web_input.js":"./snippets/honeydew-472e52edcdb6a1f5/src/recording/web_input.js?v=fa04eb9c77e7"}}</script>
-<script>globalThis.ycEngineFile="./honeydew-3010c9cf31d27ebc";
+<script>globalThis.ycEngineFile="./honeydew-22044c2bfc6cbb9b";
 // "Beats": pages of ready-made drums and melodies, by genre and tempo. The library shows them in its Beats tab
 // (`ycBeats.mount`) and the editor in a sheet over the song (`ycBeats.studio`), so both pages load this file inline
 // (tools/cloud-site.sh). Who may see or change a page is decided by the API (functions/api, "Beats"); this only offers
@@ -3805,7 +3815,7 @@ globalThis.ycPlugins = (() => {
     const { g, preset } = view;
     return `<div class="yp-bar"><button class="yp-ic" data-yp="leave" aria-label="Volver">${icon.close}</button><h1>${esc(g.name)}</h1>${preset.presetHash && !tools.pane ? '<button class="yp-pill" data-yp="knobs">Perillas</button>' : ""}<button class="yp-ic" data-yp="menu" aria-label="Más">${icon.more}</button></div>`;
   }
-  const nowBox = () => `<div class="yp-now"><button data-yp="prev" aria-label="Preset anterior">${icon.prev}</button><div aria-live="polite"><h2></h2><p></p></div><button data-yp="next" aria-label="Preset siguiente">${icon.next}</button></div>`;
+  const nowBox = () => `<div class="yp-now"><button data-yp="prev" aria-label="Preset anterior">${icon.prev}</button><div aria-live="polite"><h2></h2><p></p><small></small></div><button data-yp="next" aria-label="Preset siguiente">${icon.next}</button></div>`;
   function instrument() {
     const { g, root } = view;
     const kinds = ["Todos", "Favoritos", ...(g.kinds.length > 1 ? g.kinds : [])];
@@ -3840,7 +3850,8 @@ globalThis.ycPlugins = (() => {
     const list = inKind(view.kind);
     const at = list.indexOf(preset);
     root.querySelector(".yp-now h2").textContent = preset.name;
-    root.querySelector(".yp-now p").textContent = [preset.kind, at < 0 ? presetsSay(g) : `${num(at + 1)} de ${num(list.length)}`, preset.percent == null ? "" : `${preset.percent}% de parecido`].filter(Boolean).join(" · ");
+    root.querySelector(".yp-now small").textContent = ycLib.likeness(preset);
+    root.querySelector(".yp-now p").textContent = [preset.kind, at < 0 ? presetsSay(g) : `${num(at + 1)} de ${num(list.length)}`].filter(Boolean).join(" · ");
     for (const li of root.querySelectorAll(".yp-list li")) li.classList.toggle("on", li.dataset.id === preset.id);
   }
   function choose(p, sound = true) {
@@ -4091,7 +4102,8 @@ globalThis.ycPlugins = (() => {
       <div class="yp-foot"><div class="yp-tools tall"><button class="yp-pb ${round || view.working ? "on" : ""}" data-yp="sing" aria-label="Oír la voz">${round || view.working ? icon.stop : icon.play}</button><small>${view.working ? "Preparando…" : round ? "Suena en bucle" : "Oír la voz"}</small><button class="yp-pill red" data-yp="use">Usar en una canción</button></div></div></div>`;
     const list = g.presets;
     root.querySelector(".yp-now h2").textContent = preset.name;
-    root.querySelector(".yp-now p").textContent = [`${num(preset.i + 1)} de ${num(list.length)}`, preset.percent == null ? "" : `${preset.percent}% de parecido`].filter(Boolean).join(" · ");
+    root.querySelector(".yp-now small").textContent = ycLib.likeness(preset);
+    root.querySelector(".yp-now p").textContent = `${num(preset.i + 1)} de ${num(list.length)}`;
     if (sound) voicePlay();
   }
 
@@ -5019,7 +5031,7 @@ globalThis.ycPlugins = (() => {
     sheet(p.name, (box, close) => {
       const note = document.createElement("p");
       note.className = "note pad";
-      note.textContent = `${p.source}${p.percent == null ? "" : ` · Se parece ${p.percent}% al original`}`;
+      note.textContent = [p.source, ycLib.likeness(p)].filter(Boolean).join(" · ");
       box.append(note);
       if (mine) {
         const folder = { id: p.id, name: p.name };
