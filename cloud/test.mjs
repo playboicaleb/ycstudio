@@ -26,7 +26,7 @@ function d1() {
   db.exec(readFileSync(join(here, "schema.sql"), "utf8"));
   const statement = (sql, args = []) => {
     const run = () => {
-      if (env.away) throw new Error("D1_ERROR: Your account has exceeded D1's free limit");
+      if (env.away) throw new Error("Your account has exceeded D1's free tier daily row read limit. Upgrade to a paid plan or wait until tomorrow");
       const s = db.prepare(sql);
       const results = s.columns().length ? s.all(...args) : (s.run(...args), []);
       return { results, meta: {} };
