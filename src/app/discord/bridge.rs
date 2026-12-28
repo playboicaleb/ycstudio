@@ -303,7 +303,7 @@ fn obey(order: &str, said: &Value, ctx: &egui::Context, bot: &Arc<Bot>, guest: &
                 return;
             };
             let named = |room: &Room| said["room"].as_str() == Some(&room.channel.to_string());
-            if let Some(room) = rooms.into_iter().find(named) {
+            if let Some(room) = rooms.list.into_iter().find(named) {
                 bot.join(room);
             }
         }
@@ -315,14 +315,14 @@ fn describe(status: &Status) -> Value {
     match status {
         Status::Off => json!({ "status": "off" }),
         Status::Connecting => json!({ "status": "connecting" }),
-        Status::NoServer(_) => json!({ "status": "noserver" }),
+        Status::NoServer(invite) => json!({ "status": "noserver", "invite": invite }),
         Status::Live(room) => json!({ "status": "live", "text": room }),
         Status::Failed(message) => json!({ "status": "failed", "text": message }),
         Status::Choose(rooms) => {
-            let rooms: Vec<_> = (rooms.iter())
+            let list: Vec<_> = (rooms.list.iter())
                 .map(|r| json!({ "id": r.channel.to_string(), "name": r.name, "people": r.people }))
                 .collect();
-            json!({ "status": "choose", "rooms": rooms })
+            json!({ "status": "choose", "rooms": list, "nothing": rooms.nothing(), "invite": rooms.invite })
         }
     }
 }

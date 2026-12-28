@@ -100,11 +100,13 @@
     if (wanted && state.status === "live") {
       return [line(`En vivo en ${state.text}. Tus amigos escuchan lo que suena en el studio.`), button("Desconectar", stop)];
     }
+    // A Mac app from before this link says nothing of it.
+    const invite = (text) => (state.invite ? [button(text, () => open(state.invite, "_blank", "noopener"))] : []);
     if (wanted && state.status === "choose") {
       const rooms = state.rooms.map((r) => button(r.people ? `${r.name} (${r.people})` : r.name, () => ycMac.send({ do: "join", room: r.id })));
-      return [line("¿En qué canal de voz se escucha?"), ...rooms, cancel];
+      return [line(rooms.length ? "¿En qué canal de voz se escucha?" : state.nothing ?? "El bot no ve ningún canal de voz."), ...rooms, ...invite("Agregar el bot a otro servidor"), cancel];
     }
-    if (wanted && state.status === "noserver") return [line("El bot no está en ningún servidor. Agrégalo desde YC Studio en la Mac."), cancel];
+    if (wanted && state.status === "noserver") return [line("Falta agregar el bot a tu servidor. Ábrelo, elige el servidor y autoriza; aquí sigue solo."), ...invite("Agregar el bot a mi servidor"), cancel];
     if (wanted) return [line("Conectando…"), cancel];
     const forget = button("Unir con otra Mac", () => {
       stop();

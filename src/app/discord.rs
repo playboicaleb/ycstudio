@@ -9,9 +9,8 @@
 use super::HoneydewApp;
 use eframe::egui;
 use honeydew_audio::tap::{self, Ring};
-use serenity::all::{
-    ChannelId, ChannelType, Client, Context, EventHandler, GatewayIntents, GuildId,
-};
+use serenity::all::{ChannelId, Client, Context, EventHandler, GatewayIntents, GuildId};
+use serenity::http::{LightMethod, Request, Route};
 use songbird::input::core::io::MediaSource;
 use songbird::input::{Input, RawAdapter};
 use songbird::{CoreEvent, Event, EventContext, Songbird};
@@ -44,6 +43,33 @@ struct Room {
     people: usize,
 }
 
+/// What there is to choose from.
+#[derive(Clone, Debug, PartialEq)]
+struct Rooms {
+    list: Vec<Room>,
+    /// The servers the bot is in, by name: with no channel to show, where it looked.
+    servers: Vec<String>,
+    /// The link that adds the bot to another one.
+    invite: String,
+    /// Discord's error, when it did not say what channels there are.
+    error: Option<String>,
+}
+
+impl Rooms {
+    /// Why there is nothing to choose, and what to do.
+    fn nothing(&self) -> String {
+        if let Some(error) = &self.error {
+            return format!("Discord no dejó ver los canales. Se intenta otra vez solo. ({error})");
+        }
+        let servers: Vec<_> = self.servers.iter().map(|s| format!("«{s}»")).collect();
+        format!(
+            "El bot está en {}, pero no ve ningún canal de voz ahí. Crea uno en Discord. Si ya hay uno y es privado, \
+             agrega el bot en Editar canal, Permisos. Aquí sale solo.",
+            servers.join(", ")
+        )
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 enum Status {
     #[default]
@@ -51,7 +77,7 @@ enum Status {
     Connecting,
     /// The bot is in no server yet: the link that adds it to one.
     NoServer(String),
-    Choose(Vec<Room>),
+    Choose(Rooms),
     Live(String),
     Failed(String),
 }
@@ -282,6 +308,7 @@ async fn broadcast(
     let start = Instant::now();
     // By itself it joins only at first; a channel that fills up later waits for the owner's tap.
     let mut alone = true;
+    let mut channels = Channels::default();
     let mut tick = tokio::time::interval(Duration::from_millis(500));
     loop {
         let command = tokio::select! {
@@ -297,16 +324,22 @@ async fn broadcast(
                 if waiting && start.elapsed() < Duration::from_secs(5) {
                     continue;
                 }
-                let rooms = rooms(&context);
                 if context.cache.guild_count() == 0 {
                     show(Status::NoServer(invite.clone()));
                     continue;
                 }
+                channels.look(&context).await;
+                let rooms = rooms(&context, &channels.found);
                 match only_one_with_people(&rooms) {
                     Some(room) if alone => room.clone(),
                     _ => {
                         alone = false;
-                        show(Status::Choose(rooms));
+                        show(Status::Choose(Rooms {
+                            list: rooms,
+                            servers: servers(&context),
+                            invite: invite.clone(),
+                            error: channels.error.clone(),
+                        }));
                         continue;
                     }
                 }
@@ -390,33 +423,86 @@ fn instruments() -> Vec<serde_json::Value> {
         .collect()
 }
 
-/// Every voice channel of the bot's servers, those with people first.
-fn rooms(context: &Context) -> Vec<Room> {
+/// The voice channels of each server the bot is in, asked of Discord. Not taken from the servers as serenity keeps
+/// them: it leaves out, without a word, any channel with a field it does not know how to read.
+#[derive(Default)]
+struct Channels {
+    found: Vec<(GuildId, ChannelId, String)>,
+    /// When, and of how many servers.
+    looked: Option<(Instant, usize)>,
+    error: Option<String>,
+}
+
+impl Channels {
+    /// Looks again when a server was added, and every few seconds for a channel just made or opened to the bot.
+    async fn look(&mut self, context: &Context) {
+        let guilds = context.cache.guilds();
+        if let Some((at, count)) = self.looked
+            && count == guilds.len()
+            && at.elapsed() < Duration::from_secs(5)
+        {
+            return;
+        }
+        let mut found = Vec::new();
+        self.error = None;
+        for &guild in &guilds {
+            let request = Request::new(Route::GuildChannels { guild_id: guild }, LightMethod::Get);
+            match context.http.fire::<serde_json::Value>(request).await {
+                Ok(list) => {
+                    found.extend(voice_channels(&list).map(|(id, name)| (guild, id, name)));
+                }
+                // As it was: the next look may do better.
+                Err(e) => {
+                    self.error = Some(e.to_string());
+                    found.extend(self.found.iter().filter(|c| c.0 == guild).cloned());
+                }
+            }
+        }
+        self.found = found;
+        self.looked = Some((Instant::now(), guilds.len()));
+    }
+}
+
+/// The voice channels in Discord's list of a server's channels.
+fn voice_channels(list: &serde_json::Value) -> impl Iterator<Item = (ChannelId, String)> {
+    (list.as_array().into_iter().flatten())
+        .filter(|c| c["type"].as_u64() == Some(2))
+        .filter_map(|c| {
+            let id: u64 = c["id"].as_str()?.parse().ok().filter(|id| *id != 0)?;
+            Some((ChannelId::new(id), c["name"].as_str()?.to_owned()))
+        })
+}
+
+fn servers(context: &Context) -> Vec<String> {
+    let guilds = context.cache.guilds().into_iter();
+    let mut names: Vec<_> = guilds
+        .filter_map(|id| Some(context.cache.guild(id)?.name.clone()))
+        .collect();
+    names.sort();
+    names
+}
+
+/// `channels` with who is in them, those with people first.
+fn rooms(context: &Context, channels: &[(GuildId, ChannelId, String)]) -> Vec<Room> {
+    let several = context.cache.guild_count() > 1;
     let mut rooms = Vec::new();
-    let servers = context.cache.guild_count();
-    for id in context.cache.guilds() {
-        let Some(guild) = context.cache.guild(id) else {
+    for (id, channel, name) in channels {
+        let Some(guild) = context.cache.guild(*id) else {
             continue;
         };
-        for channel in guild.channels.values() {
-            if channel.kind != ChannelType::Voice {
-                continue;
-            }
-            let people = (guild.voice_states.values())
-                .filter(|state| state.channel_id == Some(channel.id))
-                .filter(|state| !state.member.as_ref().is_some_and(|m| m.user.bot))
-                .count();
-            rooms.push(Room {
-                guild: id,
-                channel: channel.id,
-                name: if servers > 1 {
-                    format!("{} · {}", guild.name, channel.name)
-                } else {
-                    channel.name.clone()
-                },
-                people,
-            });
-        }
+        let people = (guild.voice_states.values())
+            .filter(|state| state.channel_id == Some(*channel))
+            .filter(|state| !state.member.as_ref().is_some_and(|m| m.user.bot))
+            .count();
+        rooms.push(Room {
+            guild: *id,
+            channel: *channel,
+            name: match several {
+                true => format!("{} · {name}", guild.name),
+                false => name.clone(),
+            },
+            people,
+        });
     }
     rooms.sort_by(|a, b| b.people.cmp(&a.people).then_with(|| a.name.cmp(&b.name)));
     rooms
@@ -602,11 +688,14 @@ impl Discord {
                 }
             }
             Status::Choose(rooms) => {
-                ui.label("¿En qué canal de voz se escucha?");
+                ui.label(match rooms.list.is_empty() {
+                    true => rooms.nothing(),
+                    false => "¿En qué canal de voz se escucha?".to_owned(),
+                });
                 egui::ScrollArea::vertical()
                     .max_height(280.)
                     .show(ui, |ui| {
-                        for room in rooms {
+                        for room in rooms.list {
                             let name = match room.people {
                                 0 => room.name.clone(),
                                 1 => format!("{} (1 persona)", room.name),
@@ -617,6 +706,9 @@ impl Discord {
                             }
                         }
                     });
+                if ui.button("Agregar el bot a otro servidor").clicked() {
+                    let _ = webbrowser::open(&rooms.invite);
+                }
                 if ui.button("Cancelar").clicked() {
                     self.bot.stop();
                 }
@@ -713,6 +805,24 @@ mod tests {
             name: String::new(),
             people,
         }
+    }
+
+    /// Discord's answer, with fields and kinds that this app does not know.
+    #[test]
+    fn the_voice_channels_are_read_whatever_else_comes() {
+        let list = serde_json::json!([
+            { "id": "11", "type": 0, "name": "general" },
+            { "id": "12", "type": 2, "name": "General", "position": -1, "flags": "new", "rtc_region": 7 },
+            { "id": "13", "type": 13, "name": "Tarima" },
+            { "id": "14", "type": 2 },
+            { "id": "15", "type": 99, "name": "?" },
+        ]);
+        let found: Vec<_> = voice_channels(&list).collect();
+        assert_eq!(found, [(ChannelId::new(12), "General".to_owned())]);
+        assert_eq!(
+            voice_channels(&serde_json::json!({ "message": "no" })).count(),
+            0
+        );
     }
 
     #[test]
