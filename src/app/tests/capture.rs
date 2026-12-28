@@ -394,7 +394,7 @@ fn a_mapped_plugin_keeps_its_presets() {
     for (name, value) in [("Whistle", 0.75), ("General", 0.25)] {
         module.params[1] = value;
         module.file.preset_name = name.into();
-        (rig.app.keep_preset("Hybrid Test", name, Some(80), &module)).unwrap();
+        (rig.app.keep_preset("Hybrid Test", name, None, &module)).unwrap();
     }
     let names = || -> Vec<String> { cloud::of("Hybrid Test").into_iter().map(|p| p.1).collect() };
     assert_eq!(names(), ["General", "Whistle"]);

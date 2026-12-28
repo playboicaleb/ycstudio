@@ -158,7 +158,7 @@
     .yp-in:not(.fx) > .yp-opts { grid-column: 2; grid-row: 3; } .yp-in:not(.fx) > .yp-list { grid-column: 2; grid-row: 4; } .yp-opts .yp-chips { display: none; } .yp-now { padding: 18px 24px; }
     .yp-kinds { display: block; grid-column: 1; grid-row: 3 / 5; overflow-y: auto; padding: 10px; border-right: 1px solid var(--line); } .yp .yp-kinds button { display: flex; justify-content: space-between; width: 100%; padding: 11px 12px; border-radius: 10px; font-weight: 600; font-size: 15px; } .yp .yp-kinds .on { background: #232733; }
   }
-  @media (max-height: 560px) { .yp-now { padding: 2px 8px; } .yp .yp-now button { height: 48px; } .yp-kb { height: 96px; } .yp-bar { padding-block: 4px; } }
+  @media (max-height: 560px) { .yp-now { padding: 2px 8px; } .yp .yp-now small { min-height: 15px; margin-top: 0; } .yp .yp-now button { height: 48px; } .yp-kb { height: 96px; } .yp-bar { padding-block: 4px; } }
   @media (max-height: 560px) and (min-width: 560px) and (max-width: 899px) {
     .yp-in:not(.fx) { grid-template: "bar now" auto "opts list" minmax(0, 1fr) "foot foot" auto / 290px minmax(0, 1fr); }
     .yp-in:not(.fx) > .yp-bar { grid-area: bar; } .yp-in:not(.fx) > .yp-now { grid-area: now; } .yp-in:not(.fx) > .yp-list { grid-area: list; } .yp-in:not(.fx) > .yp-foot { grid-area: foot; }

@@ -4,8 +4,9 @@
 use honeydew_audio::mapped::MAPPED;
 
 use super::HoneydewApp;
+use super::capture::Alike;
 #[cfg(desktop)]
-use super::capture::{Alike, Captured};
+use super::capture::Captured;
 use crate::plugins::cloud::{self, Kind};
 use crate::plugins::maps;
 use crate::project_files::CLOUD_PLUGINS;
