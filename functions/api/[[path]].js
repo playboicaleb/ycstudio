@@ -33,7 +33,7 @@ export async function onRequest(ctx) {
 }
 
 // The database does not answer: past its free reads of the day, or down. A query of ours that is wrong is not that.
-const isAway = (err) => /\bD1_|D1 DB/.test(String(err?.message)) && !/no such|syntax error|constraint|SQLITE_(ERROR|CONSTRAINT|MISMATCH)/i.test(err.message);
+const isAway = (err) => /\bD1_|D1 DB|D1's/.test(String(err?.message)) && !/no such|syntax error|constraint|SQLITE_(ERROR|CONSTRAINT|MISMATCH)/i.test(err.message);
 const AWAY = "La nube de YC Studio no responde o llegó a su límite de hoy";
 
 // Whoever keeps songs in their Drive carries the way to it, for when the database is away (`away`).
