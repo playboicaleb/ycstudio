@@ -1479,12 +1479,12 @@ async function createPlugin(request, env, user) {
   const of = again || files.length !== 1 ? null : await pluginCalled(env, user, source, files[0]);
   const statements = again ? [
     env.DB.prepare("DELETE FROM sounds WHERE folder_id = ? AND owner_id = ?").bind(id, user.id),
-    env.DB.prepare("UPDATE plugins SET percent = ?, measured = ? WHERE folder_id = ?").bind(percent, measured, id),
+    env.DB.prepare("UPDATE plugins SET percent = ? WHERE folder_id = ?").bind(percent, id),
   ] : [
     env.DB.prepare("INSERT INTO sound_folders (id, owner_id, parent_id, name, color, created, updated) VALUES (?, ?, NULL, ?, ?, ?, ?)").bind(
       id, user.id, cleanName(name), crypto.getRandomValues(new Uint8Array(1))[0] % 8, t, t,
     ),
-    env.DB.prepare("INSERT INTO plugins (folder_id, source, percent, measured, category, created) VALUES (?, ?, ?, ?, ?, ?)").bind(id, of ?? cleanName(source), percent, measured, category ? cleanName(category) : null, t),
+    env.DB.prepare("INSERT INTO plugins (folder_id, source, percent, category, created) VALUES (?, ?, ?, ?, ?)").bind(id, of ?? cleanName(source), percent, category ? cleanName(category) : null, t),
   ];
   statements.push(
     // A sound's name holds no "/": a sample's folder goes in it with ":" (pluginFiles).
@@ -1501,6 +1501,8 @@ async function createPlugin(request, env, user) {
   // One that had been left out is here now.
   statements.push(env.DB.prepare("DELETE FROM plugin_skipped WHERE user_id = ? AND source = ? AND name = ?").bind(user.id, of ?? cleanName(source), cleanName(name)));
   await env.DB.batch(statements);
+  // By itself: a database without the column yet still keeps the plugin, and its percent reads as not measured.
+  await env.DB.prepare("UPDATE plugins SET measured = ? WHERE folder_id = ?").bind(measured, id).run().catch(() => {});
   return json({ plugin: { id } }, 201);
 }
 
