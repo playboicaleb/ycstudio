@@ -762,3 +762,8 @@ test("the sound picker goes by what a sound is, not by the song's folder it came
   assert.deepEqual(found("dior snare"), ["DIOR SNARE"]);
   assert.deepEqual(found("nada de esto"), []);
 });
+
+test("the looks at who uses a file go by an index", () => {
+  const plan = (sql) => env.DB.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all("x").map((r) => r.detail).join();
+  for (const table of ["sounds", "song_sounds"]) assert.match(plan(`SELECT 1 FROM ${table} WHERE hash = ?`), /USING .*INDEX/);
+});

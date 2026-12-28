@@ -13,7 +13,7 @@ use std::time::Duration;
 use eframe::egui;
 
 use super::api::Api;
-use super::{uploads_path, waiting};
+use super::{Tab, uploads_path, waiting};
 use crate::app::HoneydewApp;
 use crate::app::capture::Captured;
 use crate::plugins::mapping::bank::{self, Entry, FOLDER, Named, Recorded, SAMPLE, Source, Status};
@@ -152,6 +152,12 @@ impl HoneydewApp {
         }
         lines.extend(ended.err());
         self.files.message = Some(lines);
+        // Its last upload lists them when it ends after the bank.
+        let cloud = &mut self.cloud;
+        let sent = cloud.uploading.is_none() && cloud.uploads.is_empty();
+        if sent && cloud.tab == Tab::Plugins && cloud.pending.is_none() {
+            cloud.list(ctx, String::new());
+        }
     }
 
     /// How far the bank under way is, and `Detener`.

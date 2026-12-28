@@ -914,7 +914,7 @@ async function driveStep(request, env, user, id) {
     const [hash, file] = [item.drive_id, item.name];
     // Its rows first, in one go with the look at who uses it, so that nothing gets to use a file on its way out.
     await env.DB.prepare(`DELETE FROM blobs WHERE hash = ?1 AND ${UNUSED}`).bind(hash).run();
-    if (await env.DB.prepare("SELECT 1 FROM drive_chunks WHERE file_id = ?").bind(file).first()) {
+    if (await env.DB.prepare("SELECT 1 FROM drive_chunks WHERE hash = ? AND file_id = ?").bind(hash, file).first()) {
       await env.DB.batch(end(1));
       return reply();
     }

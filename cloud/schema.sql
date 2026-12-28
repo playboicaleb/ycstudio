@@ -81,6 +81,8 @@ CREATE TABLE IF NOT EXISTS song_sounds (
   hash TEXT NOT NULL REFERENCES blobs(hash),
   PRIMARY KEY (song_id, path)
 );
+-- Who uses a file: looked at for each blob deleted, by the foreign key too.
+CREATE INDEX IF NOT EXISTS song_sounds_hash ON song_sounds(hash);
 -- The sound library ("Sonidos"): folders (kits) and sounds, private unless shared.
 CREATE TABLE IF NOT EXISTS sound_folders (
   id TEXT PRIMARY KEY,
@@ -103,6 +105,7 @@ CREATE TABLE IF NOT EXISTS sounds (
   updated INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS sounds_owner ON sounds(owner_id, folder_id);
+CREATE INDEX IF NOT EXISTS sounds_hash ON sounds(hash);
 
 -- Imports of a Google Drive folder's sounds, which the server copies itself, a part of a file at a time
 -- (functions/api, "Google Drive"). `token` lets the background Worker (cloud/import-cron) go on with one.

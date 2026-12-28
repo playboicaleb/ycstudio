@@ -194,6 +194,12 @@ Update this file after each task (DONE + commit hash). The full task description
     "Keep only the knobs when they sound alike" is off on purpose (owner, 2026-12-27) until instruments map better.
   Drive clean-up, 2026-12-27: a `sweep-<user>` job in `drive_imports` deletes Drive files that nothing uses (`SWEEP`, `UNUSED`
   in `functions/api`). Nothing starts one: it is put in the database by hand, with the owner's yes to the list.
+  It used up D1's free 5 million rows READ a day (2026-12-28), and the cloud refused reads and writes until 00:00 UTC. A query
+  counts every row it looks at, not those it returns: anything run per file or per preset must go by an index
+  (`EXPLAIN QUERY PLAN`), and whole tables are not counted by hand on the live database. Cloudflare's GraphQL
+  `d1QueriesAdaptiveGroups` says what read how much, for free. Rows written: 100,000 a day.
+  A web save the cloud refuses (`notSaved` in `site/studio-cloud.js`, 2026-12-28) stays in the browser (IndexedDB
+  `yc-unsaved`), is tried again each minute, and opens in place of the cloud's file next time.
   Beats, 2026-12-27: the sound picker (`soundSheet`) lists sounds by kind, told from their names and folders (`sortOf`),
   not by folder; a new beat starts with no rows; `duplicate` copies a beat or melody on its page, or into the user's
   copies when they may not add there (a guest's keeps the sounds they were not shown: `from` in `putBeat`).

@@ -448,7 +448,8 @@ impl Cloud {
                 Ok(Reply::Uploaded(name, bank)) => {
                     self.status = format!("«{name}» ya está en tu cuenta, en Plugins");
                     polled.uploaded = (!bank).then_some(name);
-                    let last = !bank || self.uploads.is_empty();
+                    // Listing the plugins reads all of their rows in the cloud: once for a bank, at its end.
+                    let last = !bank || (self.uploads.is_empty() && self.banking.is_none());
                     if last && self.tab == Tab::Plugins && self.pending.is_none() {
                         let status = self.status.clone();
                         self.list(ctx, String::new());
