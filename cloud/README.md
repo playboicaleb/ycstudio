@@ -15,6 +15,8 @@ The start screen (Biblioteca), accounts and cloud saving, on Cloudflare Pages wi
   open. Without it an import goes on only while the library is open (`BACKGROUND_IMPORTS` in `site/index.html`).
 - `site/beats.js`: the library's "Beats" tab and the editor's `Beats` sheet, inlined in both pages; `site/drums/` holds the
   built-in drums it plays (`cargo run -p honeydew-audio --example drum_wavs -- cloud/site/drums`).
+- `site/plugins.js`: the library's "Plugins" tab: every recorded preset and effect is tried there, with no song. SFZ
+  presets play in the page; mapped ones and effects are rendered by the engine (`render_beat_with`, `render_effect`).
 - `schema.sql`: the D1 tables. Everything is private to its owner; a row in `shares` opens one song or one folder
   (and all inside it) to one user, to read or to edit,
   and one in `beat_shares` a page of beats. Until that user accepts, it is a row of `share_requests` and opens nothing.

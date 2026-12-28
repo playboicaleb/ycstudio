@@ -184,6 +184,15 @@ Update this file after each task (DONE + commit hash). The full task description
   not by folder; a new beat starts with no rows; `duplicate` copies a beat or melody on its page, or into the user's
   copies when they may not add there (a guest's keeps the sounds they were not shown: `from` in `putBeat`).
 
+Plugins section redone (2026-12-28, branch `menu-plugins`). `cloud/site/plugins.js` lists one card per plugin and plays
+   its presets with no song open: ◀ ▶, kinds (`plugins.category`), favourites (`plugin_stars`), a keyboard, and effects on
+   a voice with and without. "Quedaron fuera" (`plugin_skipped`) lists what a recorder left out, and `wanted` = 1 is one
+   the user asks for. The page's own SFZ sampler honours offset, end, loop_start and loop_end, so a preset may be one
+   Ogg. The Mac app shows this page under its own buttons (`src/app/cloud/pane.rs`); a preset used in a song goes to
+   `Grabados/<plugin>/<preset>` (`ProjectFiles::keep_preset`). Not tried on a real Mac or iPhone.
+   Beats: a rack whose plugin is missing plays its recorded copy, else another preset of that plugin, else a built-in
+   sound of its kind (`render_beat_with`, `instead` in `beats.js`), and says so; the saved beat keeps the original.
+
 ## Task details
 
 ### 5. "Canción desde un beat"
