@@ -49,6 +49,8 @@ mod discord;
 mod export;
 mod input;
 mod keys;
+#[cfg(target_arch = "wasm32")]
+mod live_sound;
 mod midi;
 pub(crate) mod note_record;
 mod panel;

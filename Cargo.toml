@@ -123,6 +123,9 @@ rayon = "1.11"
 serenity = { version = "0.12.5", default-features = false, features = ["cache", "client", "gateway", "http", "model", "rustls_backend"] }
 songbird = "0.6.1"
 tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "sync", "time", "macros"] }
+# The studio in a browser to the Mac's bot (`app/discord/bridge.rs`). Already in the tree through songbird.
+tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 
 # M11 J2: MIDI input over ALSA (cpal's `alsa 0.11`), CoreMIDI and WinMM. 0.11.1 takes `alsa >=0.9, <0.13`: cpal 0.18's
 # 0.11 (0.10.x needs `^0.9`, and two `alsa-sys` cannot link). Its ALSA backend is Linux only, so FreeBSD has no MIDI

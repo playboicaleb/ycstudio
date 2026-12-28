@@ -1234,7 +1234,7 @@ impl<R: AudioRenderer> CallbackState<R> {
         while at < frames {
             let length = (frames - at).min(SUB_BLOCK) * channels;
             self.render(&mut scratch[..length], channels);
-            crate::tap::push(&scratch[..length], channels, sample_rate);
+            crate::tap::OUTPUT.push(&scratch[..length], channels, sample_rate);
             out(at, &scratch[..length]);
             at += SUB_BLOCK;
         }

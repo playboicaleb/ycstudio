@@ -1,0 +1,324 @@
+//! The studio in a browser to this Mac's bot. A browser can't join Discord's voice, so its page sends the sound here
+//! through a relay (cloud/discord-relay), and the bot plays it. While the app is open and was ever paired, a thread
+//! keeps a connection to the relay's room of the two; it asks nothing of the window, which may be hidden.
+use super::{Bot, Room, Status, load_secret, store_secret};
+use eframe::egui;
+use futures_util::{SinkExt, StreamExt};
+use honeydew_audio::tap::BROWSER;
+use serde_json::{Value, json};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::sync::oneshot;
+use tokio::time::Instant;
+use tokio_tungstenite::tungstenite::{Error, Message};
+
+const RELAY: &str = "yc-discord.demenciaemail.workers.dev";
+/// The room's key, beside the token: who has it can play through the bot.
+const ROOM: &str = "discord-room";
+/// No letters or digits that look alike.
+const LETTERS: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+/// A browser that is gone longer than this ends the broadcast; a phone that changes networks comes back sooner.
+const GONE: Duration = Duration::from_secs(20);
+
+type Code = Arc<Mutex<Option<Result<String, String>>>>;
+
+pub(super) struct Bridge {
+    code: Code,
+    /// Dropped with the bridge, which ends its thread.
+    _alive: oneshot::Sender<()>,
+}
+
+impl Bridge {
+    /// The bridge of a Mac paired before.
+    pub fn resume(ctx: &egui::Context, bot: &Arc<Bot>) -> Option<Self> {
+        // A test never answers for whoever runs it.
+        let key = (!cfg!(test)).then(|| load_secret(ROOM)).flatten()?;
+        Some(Self::open(
+            ctx,
+            bot,
+            format!("wss://{RELAY}/room/{key}?as=mac"),
+        ))
+    }
+
+    fn open(ctx: &egui::Context, bot: &Arc<Bot>, url: String) -> Self {
+        let (alive, mut ended) = oneshot::channel();
+        let (ctx, bot) = (ctx.clone(), bot.clone());
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build();
+            let Ok(runtime) = runtime else { return };
+            runtime.block_on(async {
+                tokio::select! {
+                    () = keep(&url, &ctx, &bot) => {}
+                    _ = &mut ended => {}
+                }
+            });
+        });
+        Self {
+            code: Code::default(),
+            _alive: alive,
+        }
+    }
+
+    /// The code to type in the browser, or why there is none.
+    pub fn code(&self) -> Option<Result<String, String>> {
+        super::lock(&self.code).clone()
+    }
+
+    /// Asks for a new code. The key stays the same, so browsers paired before go on.
+    pub fn pair(bridge: &mut Option<Self>, ctx: &egui::Context, bot: &Arc<Bot>) {
+        let key = load_secret(ROOM).or_else(|| {
+            let key: String = random::<16>()?.iter().map(|b| format!("{b:02x}")).collect();
+            store_secret(ROOM, &key).ok().map(|()| key)
+        });
+        if bridge.is_none() {
+            *bridge = Self::resume(ctx, bot);
+        }
+        let (Some(key), Some(bridge)) = (key, bridge) else {
+            return;
+        };
+        let (shown, ctx) = (bridge.code.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let code = offer(&key).ok_or("No hay conexión. Intenta otra vez.".to_owned());
+            *super::lock(&shown) = Some(code.map(|c| format!("{} {}", &c[..4], &c[4..])));
+            ctx.request_repaint();
+        });
+    }
+}
+
+fn random<const N: usize>() -> Option<[u8; N]> {
+    let mut bytes = [0; N];
+    getrandom::fill(&mut bytes).ok()?;
+    Some(bytes)
+}
+
+/// Leaves the key with the relay under a new code.
+fn offer(key: &str) -> Option<String> {
+    let code: String = (random::<8>()?.iter())
+        .map(|b| char::from(LETTERS[usize::from(b % 32)]))
+        .collect();
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .build()
+        .ok()?;
+    let answer = client
+        .put(format!("https://{RELAY}/code/{code}"))
+        .body(key.to_owned())
+        .send()
+        .ok()?;
+    answer.status().is_success().then_some(code)
+}
+
+/// Stays in the room, coming back whenever the connection drops.
+async fn keep(url: &str, ctx: &egui::Context, bot: &Arc<Bot>) {
+    let mut wait = 2;
+    // Whether the bot is at the browser's sound, and since when the browser is away.
+    let mut guest = Guest::default();
+    loop {
+        let start = Instant::now();
+        let replaced = matches!(serve(url, ctx, bot, &mut guest).await, Ok(true));
+        guest.away.get_or_insert_with(Instant::now);
+        // Another copy of the app took the place: leave it a good while, or the two would take turns.
+        wait = match () {
+            () if replaced => 300,
+            () if start.elapsed() > Duration::from_secs(60) => 2,
+            () => (wait * 2).min(60),
+        };
+        let until = Instant::now() + Duration::from_secs(wait);
+        while Instant::now() < until {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            guest.end_if_gone(bot);
+        }
+    }
+}
+
+#[derive(Default)]
+struct Guest {
+    playing: bool,
+    away: Option<Instant>,
+}
+
+impl Guest {
+    fn end_if_gone(&mut self, bot: &Bot) {
+        if self.playing && self.away.is_some_and(|at| at.elapsed() > GONE) {
+            self.playing = false;
+            bot.stop();
+        }
+    }
+}
+
+/// One connection, until it ends: whether another Mac took its place.
+async fn serve(
+    url: &str,
+    ctx: &egui::Context,
+    bot: &Arc<Bot>,
+    guest: &mut Guest,
+) -> Result<bool, Error> {
+    let (socket, _) = tokio_tungstenite::connect_async(url).await?;
+    let (mut send, mut receive) = socket.split();
+    let mut tick = tokio::time::interval(Duration::from_millis(250));
+    let mut told = None;
+    let (mut pinged, mut heard) = (Instant::now(), Instant::now());
+    loop {
+        tokio::select! {
+            message = receive.next() => {
+                heard = Instant::now();
+                match message {
+                    Some(Ok(Message::Binary(sound))) => {
+                        if guest.playing && let Some((rate, sound)) = decode(&sound) {
+                            BROWSER.push(&sound, 2, rate);
+                        }
+                    }
+                    Some(Ok(Message::Text(text))) => {
+                        let said: Value = serde_json::from_str(&text).unwrap_or_default();
+                        match said["phone"].as_bool() {
+                            Some(true) => guest.away = None,
+                            Some(false) => guest.away = Some(Instant::now()),
+                            None => {}
+                        }
+                        if let Some(order) = said["do"].as_str() {
+                            guest.away = None;
+                            told = None;
+                            obey(order, &said, ctx, bot, guest);
+                        }
+                    }
+                    Some(Ok(Message::Close(why))) => {
+                        return Ok(why.is_some_and(|w| u16::from(w.code) == 4000));
+                    }
+                    Some(Ok(_)) => {}
+                    Some(Err(e)) => return Err(e),
+                    None => return Ok(false),
+                }
+            }
+            _ = tick.tick() => {
+                guest.end_if_gone(bot);
+                // A sleep or another network can leave a dead connection that never says so.
+                if heard.elapsed() > Duration::from_secs(75) {
+                    return Ok(false);
+                }
+                if pinged.elapsed() > Duration::from_secs(30) {
+                    pinged = Instant::now();
+                    send.send("ping".into()).await?;
+                }
+                if guest.away.is_none() && guest.playing {
+                    let now = bot.status();
+                    if told.as_ref() != Some(&now) {
+                        send.send(describe(&now).to_string().into()).await?;
+                        guest.playing = !matches!(now, Status::Off | Status::Failed(_));
+                        told = Some(now);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// What the browser asks.
+fn obey(order: &str, said: &Value, ctx: &egui::Context, bot: &Arc<Bot>, guest: &mut Guest) {
+    match order {
+        // Asked again by a browser that came back: it is told how things stand.
+        "start" if guest.playing && bot.busy() => {}
+        "start" => {
+            guest.playing = true;
+            // A test has no bot: it is live at once.
+            #[cfg(test)]
+            {
+                *super::lock(&bot.status) = Status::Live("General".into());
+                let _ = ctx;
+            }
+            #[cfg(not(test))]
+            match super::load_token() {
+                Some(token) => bot.start(ctx, token, &BROWSER),
+                None => {
+                    bot.stop();
+                    *super::lock(&bot.status) =
+                        Status::Failed("Falta el token del bot en YC Studio de la Mac.".into());
+                }
+            }
+        }
+        "stop" if guest.playing => {
+            guest.playing = false;
+            bot.stop();
+        }
+        "join" if guest.playing => {
+            let Status::Choose(rooms) = bot.status() else {
+                return;
+            };
+            let named = |room: &Room| said["room"].as_str() == Some(&room.channel.to_string());
+            if let Some(room) = rooms.into_iter().find(named) {
+                bot.join(room);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn describe(status: &Status) -> Value {
+    match status {
+        Status::Off => json!({ "status": "off" }),
+        Status::Connecting => json!({ "status": "connecting" }),
+        Status::NoServer(_) => json!({ "status": "noserver" }),
+        Status::Live(room) => json!({ "status": "live", "text": room }),
+        Status::Failed(message) => json!({ "status": "failed", "text": message }),
+        Status::Choose(rooms) => {
+            let rooms: Vec<_> = (rooms.iter())
+                .map(|r| json!({ "id": r.channel.to_string(), "name": r.name, "people": r.people }))
+                .collect();
+            json!({ "status": "choose", "rooms": rooms })
+        }
+    }
+}
+
+/// The browser's block (`app/live_sound.rs`): its rate and its interleaved stereo.
+fn decode(data: &[u8]) -> Option<(u32, Vec<f32>)> {
+    let (rate, sound) = data.split_first_chunk()?;
+    let rate = u32::from_le_bytes(*rate);
+    let sound = (sound.as_chunks().0.iter()).map(|s| f32::from(i16::from_le_bytes(*s)) / 32_768.0);
+    (8_000..=192_000)
+        .contains(&rate)
+        .then(|| (rate, sound.collect()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_block_of_the_browser_reads_back() {
+        let mut data = 44_100u32.to_le_bytes().to_vec();
+        data.extend(
+            [0i16, 16_384, -32_768, 0]
+                .iter()
+                .flat_map(|s| s.to_le_bytes()),
+        );
+        assert_eq!(decode(&data), Some((44_100, vec![0.0, 0.5, -1.0, 0.0])));
+        assert_eq!(decode(&[1, 2]), None);
+        assert_eq!(decode(&[0; 8]), None, "no such rate");
+    }
+
+    /// Against the relay on this computer, with cloud/discord-relay/test.mjs as the browser.
+    #[test]
+    #[ignore = "needs the relay running: cloud/discord-relay/test.mjs starts both"]
+    fn the_browser_reaches_the_bot() {
+        BROWSER.set_on(true);
+        let bot = Arc::new(Bot::default());
+        let url = std::env::var("YC_RELAY_ROOM").unwrap();
+        let bridge = Bridge::open(&egui::Context::default(), &bot, url);
+        let mut reader = honeydew_audio::tap::Reader::new(&BROWSER);
+        let start = std::time::Instant::now();
+        let mut heard = Vec::new();
+        while heard.len() < 22_050 && start.elapsed() < Duration::from_secs(30) {
+            std::thread::sleep(Duration::from_millis(20));
+            heard.extend(reader.take());
+        }
+        drop(bridge);
+        assert_eq!(BROWSER.rate(), 44_100);
+        assert!(heard.len() >= 22_050, "{} frames", heard.len());
+        assert!(
+            heard
+                .iter()
+                .all(|f| (f[0] - 0.5).abs() < 1e-3 && (f[1] + 0.25).abs() < 1e-3)
+        );
+    }
+}

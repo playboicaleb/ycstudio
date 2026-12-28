@@ -8,7 +8,7 @@
 //! never in a song and never in the cloud.
 use super::HoneydewApp;
 use eframe::egui;
-use honeydew_audio::tap;
+use honeydew_audio::tap::{self, Ring};
 use serenity::all::{
     ChannelId, ChannelType, Client, Context, EventHandler, GatewayIntents, GuildId,
 };
@@ -17,10 +17,12 @@ use songbird::input::{Input, RawAdapter};
 use songbird::{CoreEvent, Event, EventContext, Songbird};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
+
+mod bridge;
 
 const DEVELOPERS: &str = "https://discord.com/developers/applications";
 /// View Channel, Connect and Speak.
@@ -62,33 +64,50 @@ struct Worker {
     thread: std::thread::JoinHandle<()>,
 }
 
+/// The bot, which the window and the bridge from the browser both start and stop.
+#[derive(Default)]
+struct Bot {
+    status: Mutex<Status>,
+    worker: Mutex<Option<Worker>>,
+    /// Counts the starts and stops: a worker on its way out no longer speaks for the bot.
+    turn: AtomicU64,
+}
+
 #[derive(Default)]
 pub(super) struct Discord {
-    status: Arc<Mutex<Status>>,
-    worker: Option<Worker>,
+    bot: Arc<Bot>,
+    bridge: Option<bridge::Bridge>,
     open: bool,
     /// The token field, cleared once stored.
     typed: String,
 }
 
-fn lock(status: &Mutex<Status>) -> MutexGuard<'_, Status> {
-    status.lock().unwrap_or_else(|e| e.into_inner())
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 fn token_path() -> Option<PathBuf> {
-    Some(crate::settings::mcp_token_path()?.with_file_name("discord-bot"))
+    secret_path("discord-bot")
+}
+
+fn secret_path(name: &str) -> Option<PathBuf> {
+    Some(crate::settings::mcp_token_path()?.with_file_name(name))
 }
 
 fn load_token() -> Option<String> {
-    let token = std::fs::read_to_string(token_path()?).ok()?;
+    load_secret("discord-bot")
+}
+
+fn load_secret(name: &str) -> Option<String> {
+    let token = std::fs::read_to_string(secret_path(name)?).ok()?;
     Some(token.trim().to_owned()).filter(|t| !t.is_empty())
 }
 
 /// Written to a file that is this user's only from the start.
-fn store_token(token: &str) -> std::io::Result<()> {
+fn store_secret(name: &str, token: &str) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
-    let path = token_path().ok_or(std::io::ErrorKind::NotFound)?;
+    let path = secret_path(name).ok_or(std::io::ErrorKind::NotFound)?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -99,13 +118,85 @@ fn store_token(token: &str) -> std::io::Result<()> {
         .write_all(token.as_bytes())
 }
 
-impl Discord {
+impl Bot {
     fn status(&self) -> Status {
         lock(&self.status).clone()
     }
 
-    pub(super) fn live(&self) -> bool {
+    fn live(&self) -> bool {
         matches!(*lock(&self.status), Status::Live(_))
+    }
+
+    /// Whether its worker is at it, from the login to the goodbye.
+    fn busy(&self) -> bool {
+        (lock(&self.worker).as_ref()).is_some_and(|w| !w.thread.is_finished())
+    }
+
+    /// Plays what comes into `source`, after stopping what it was at.
+    fn start(self: &Arc<Self>, ctx: &egui::Context, token: String, source: &'static Ring) {
+        self.stop();
+        let (commands, inbox) = mpsc::unbounded_channel();
+        let turn = self.turn.load(Ordering::Acquire);
+        *lock(&self.status) = Status::Connecting;
+        let (bot, ctx) = (self.clone(), ctx.clone());
+        let thread = std::thread::spawn(move || {
+            let show = |next: Status| {
+                let mut now = lock(&bot.status);
+                if bot.turn.load(Ordering::Acquire) == turn && *now != next {
+                    *now = next;
+                    ctx.request_repaint();
+                }
+            };
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build();
+            let result = match runtime {
+                Ok(runtime) => {
+                    let result = runtime.block_on(run(&token, source, inbox, &show));
+                    runtime.shutdown_timeout(Duration::from_millis(500));
+                    result
+                }
+                Err(e) => Err(e.to_string()),
+            };
+            show(match result {
+                Ok(()) => Status::Off,
+                Err(message) => Status::Failed(message),
+            });
+        });
+        *lock(&self.worker) = Some(Worker { commands, thread });
+    }
+
+    fn join(&self, room: Room) {
+        if let Some(worker) = &*lock(&self.worker) {
+            let _ = worker.commands.send(Command::Join(room));
+        }
+    }
+
+    /// Takes the bot out of the channel, waiting a moment for its goodbye.
+    fn stop(&self) {
+        let Some(worker) = lock(&self.worker).take() else {
+            return;
+        };
+        self.turn.fetch_add(1, Ordering::AcqRel);
+        let _ = worker.commands.send(Command::Stop);
+        let start = Instant::now();
+        while !worker.thread.is_finished() && start.elapsed() < GOODBYE {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        *lock(&self.status) = Status::Off;
+    }
+}
+
+impl Discord {
+    pub(super) fn live(&self) -> bool {
+        self.bot.live()
+    }
+
+    /// At quit.
+    pub(super) fn stop(&mut self) {
+        self.bridge = None;
+        self.bot.stop();
     }
 
     /// The button of the menu and the library.
@@ -117,73 +208,19 @@ impl Discord {
         };
         if ui.button(text).clicked() {
             self.open = true;
-            if self.worker.is_none()
+            if !self.bot.busy()
                 && let Some(token) = load_token()
             {
-                self.start(ui.ctx(), token);
+                self.bot.start(ui.ctx(), token, &tap::OUTPUT);
             }
         }
-    }
-
-    fn start(&mut self, ctx: &egui::Context, token: String) {
-        self.stop();
-        let (commands, inbox) = mpsc::unbounded_channel();
-        // A status of its own: a worker still on its way out never speaks for this one.
-        self.status = Arc::new(Mutex::new(Status::Connecting));
-        let (status, ctx) = (self.status.clone(), ctx.clone());
-        let thread = std::thread::spawn(move || {
-            let show = |next: Status| {
-                let mut now = lock(&status);
-                if *now != next {
-                    *now = next;
-                    ctx.request_repaint();
-                }
-            };
-            let runtime = tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(2)
-                .enable_all()
-                .build();
-            let result = match runtime {
-                Ok(runtime) => {
-                    let result = runtime.block_on(run(&token, inbox, &show));
-                    runtime.shutdown_timeout(Duration::from_millis(500));
-                    result
-                }
-                Err(e) => Err(e.to_string()),
-            };
-            tap::set_on(false);
-            show(match result {
-                Ok(()) => Status::Off,
-                Err(message) => Status::Failed(message),
-            });
-        });
-        self.worker = Some(Worker { commands, thread });
-    }
-
-    fn send(&self, command: Command) {
-        if let Some(worker) = &self.worker {
-            let _ = worker.commands.send(command);
-        }
-    }
-
-    /// Takes the bot out of the channel, waiting a moment for its goodbye.
-    pub(super) fn stop(&mut self) {
-        let Some(worker) = self.worker.take() else {
-            return;
-        };
-        let _ = worker.commands.send(Command::Stop);
-        let start = Instant::now();
-        while !worker.thread.is_finished() && start.elapsed() < GOODBYE {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        tap::set_on(false);
-        *lock(&self.status) = Status::Off;
     }
 }
 
 /// The bot from login to goodbye. An error is the message to show.
 async fn run(
     token: &str,
+    source: &'static Ring,
     mut inbox: mpsc::UnboundedReceiver<Command>,
     show: &impl Fn(Status),
 ) -> Result<(), String> {
@@ -203,9 +240,9 @@ async fn run(
             Ok(Err(e)) => Err(explain(&e)),
             _ => Err("Discord cerró la conexión. Intenta otra vez.".into()),
         },
-        result = broadcast(&voice, &mut context, &mut inbox, show) => result,
+        result = broadcast(&voice, source, &mut context, &mut inbox, show) => result,
     };
-    tap::set_on(false);
+    source.set_on(false);
     for (guild, _) in voice.iter() {
         let _ = tokio::time::timeout(Duration::from_secs(1), voice.remove(guild)).await;
     }
@@ -220,6 +257,7 @@ async fn stopped(inbox: &mut mpsc::UnboundedReceiver<Command>) {
 /// Finds the channel, joins it and plays until told to stop.
 async fn broadcast(
     voice: &Songbird,
+    source: &'static Ring,
     context: &mut mpsc::UnboundedReceiver<Context>,
     inbox: &mut mpsc::UnboundedReceiver<Command>,
     show: &impl Fn(Status),
@@ -271,13 +309,14 @@ async fn broadcast(
             }
         };
         show(Status::Connecting);
-        return play(voice, &room, inbox, show).await;
+        return play(voice, source, &room, inbox, show).await;
     }
 }
 
 /// Plays in `room` until told to stop, or until the connection ends for good.
 async fn play(
     voice: &Songbird,
+    source: &'static Ring,
     room: &Room,
     inbox: &mut mpsc::UnboundedReceiver<Command>,
     show: &impl Fn(Status),
@@ -300,7 +339,7 @@ async fn play(
         // It listens to nobody.
         let _ = call.deafen(true).await;
     }
-    tap::set_on(true);
+    source.set_on(true);
     show(Status::Live(room.name.clone()));
     let mut playing = 0;
     let mut tick = tokio::time::interval(Duration::from_millis(100));
@@ -316,10 +355,10 @@ async fn play(
             return Err("El bot salió del canal de voz.".into());
         }
         // The output's rate is known with its first block, and changes with the device.
-        let rate = tap::rate();
+        let rate = source.rate();
         if rate != 0 && rate != playing {
             playing = rate;
-            call.play_only_input(live_input(rate));
+            call.play_only_input(live_input(source, rate));
         }
     }
 }
@@ -404,9 +443,9 @@ struct Live {
     left: Vec<u8>,
 }
 
-fn live_input(rate: u32) -> Input {
+fn live_input(source: &'static Ring, rate: u32) -> Input {
     let live = Live {
-        reader: tap::Reader::new(),
+        reader: tap::Reader::new(source),
         left: Vec::new(),
     };
     RawAdapter::new(live, rate, 2).into()
@@ -452,14 +491,12 @@ impl HoneydewApp {
     /// Each frame: the Discord sheet while it is open.
     pub(super) fn discord_ui(&mut self, ctx: &egui::Context) {
         let discord = &mut self.discord;
-        if discord
-            .worker
-            .as_ref()
-            .is_some_and(|w| w.thread.is_finished())
-        {
-            discord.worker = None;
+        if discord.bridge.is_none() {
+            discord.bridge = bridge::Bridge::resume(ctx, &discord.bot);
+        }
+        if (lock(&discord.bot.worker).take_if(|w| w.thread.is_finished())).is_some() {
             // It ended by itself: say why.
-            discord.open |= matches!(discord.status(), Status::Failed(_));
+            discord.open |= matches!(discord.bot.status(), Status::Failed(_));
         }
         if !discord.open {
             return;
@@ -485,14 +522,21 @@ impl HoneydewApp {
 
 impl Discord {
     fn sheet(&mut self, ui: &mut egui::Ui) {
-        match self.status() {
+        self.bot_ui(ui);
+        if load_token().is_some() {
+            self.browser_ui(ui);
+        }
+    }
+
+    fn bot_ui(&mut self, ui: &mut egui::Ui) {
+        match self.bot.status() {
             Status::Connecting => {
                 ui.horizontal(|ui| {
                     ui.spinner();
                     ui.label("Conectando…");
                 });
                 if ui.button("Cancelar").clicked() {
-                    self.stop();
+                    self.bot.stop();
                 }
             }
             Status::NoServer(invite) => {
@@ -513,12 +557,12 @@ impl Discord {
                                 n => format!("{} ({n} personas)", room.name),
                             };
                             if ui.button(name).clicked() {
-                                self.send(Command::Join(room));
+                                self.bot.join(room);
                             }
                         }
                     });
                 if ui.button("Cancelar").clicked() {
-                    self.stop();
+                    self.bot.stop();
                 }
             }
             Status::Live(room) => {
@@ -527,7 +571,7 @@ impl Discord {
                 ));
                 ui.label("Para que también vean, comparte la ventana de YC Studio desde Discord, sin el sonido.");
                 if ui.button("Desconectar").clicked() {
-                    self.stop();
+                    self.bot.stop();
                 }
             }
             status @ (Status::Off | Status::Failed(_)) => {
@@ -539,19 +583,38 @@ impl Discord {
                     Some(token) => {
                         ui.horizontal(|ui| {
                             if ui.button("Conectar").clicked() {
-                                self.start(ui.ctx(), token);
+                                self.bot.start(ui.ctx(), token, &tap::OUTPUT);
                             }
                             if ui.button("Usar otro token").clicked()
                                 && let Some(path) = token_path()
                             {
                                 let _ = std::fs::remove_file(path);
-                                *lock(&self.status) = Status::Off;
+                                *lock(&self.bot.status) = Status::Off;
                             }
                         });
                     }
                     None => self.token_ui(ui),
                 }
             }
+        }
+    }
+
+    /// `Usar desde el navegador`: a code that joins the studio in a browser to this Mac.
+    fn browser_ui(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(12.);
+        ui.separator();
+        match self.bridge.as_ref().and_then(bridge::Bridge::code) {
+            Some(Ok(code)) => {
+                ui.label("En YC Studio en el navegador toca Discord y escribe este código. Sirve una vez, por 10 minutos.");
+                ui.label(egui::RichText::new(code).monospace().size(26.));
+            }
+            Some(Err(message)) => {
+                ui.label(message);
+            }
+            None => {}
+        }
+        if ui.button("Usar desde el navegador").clicked() {
+            bridge::Bridge::pair(&mut self.bridge, ui.ctx(), &self.bot);
         }
     }
 
@@ -572,10 +635,10 @@ impl Discord {
         let connect = ui.add_enabled(!token.is_empty(), egui::Button::new("Conectar"));
         if !token.is_empty() && (connect.clicked() || entered) {
             self.typed.clear();
-            match store_token(&token) {
-                Ok(()) => self.start(ui.ctx(), token),
+            match store_secret("discord-bot", &token) {
+                Ok(()) => self.bot.start(ui.ctx(), token, &tap::OUTPUT),
                 Err(_) => {
-                    *lock(&self.status) =
+                    *lock(&self.bot.status) =
                         Status::Failed("No se pudo guardar el token en esta Mac.".into());
                 }
             }
@@ -612,7 +675,7 @@ mod tests {
             .unwrap();
         let codecs = songbird::input::codecs::get_codec_registry();
         let probe = songbird::input::codecs::get_probe();
-        let mut input = live_input(44_100)
+        let mut input = live_input(&tap::OUTPUT, 44_100)
             .make_playable(codecs, probe, runtime.handle())
             .unwrap();
         let parsed = input.parsed_mut().unwrap();
@@ -628,13 +691,17 @@ mod tests {
     #[test]
     #[ignore = "needs the network"]
     fn a_bad_token_says_so() {
-        let mut discord = Discord::default();
-        discord.start(&egui::Context::default(), "MTIz.abc.def".into());
+        let discord = Discord::default();
+        discord.bot.start(
+            &egui::Context::default(),
+            "MTIz.abc.def".into(),
+            &tap::OUTPUT,
+        );
         let start = Instant::now();
-        while !discord.worker.as_ref().unwrap().thread.is_finished() {
+        while discord.bot.busy() {
             assert!(start.elapsed() < Duration::from_secs(30));
             std::thread::sleep(Duration::from_millis(50));
         }
-        assert_eq!(discord.status(), Status::Failed(BAD_TOKEN.into()));
+        assert_eq!(discord.bot.status(), Status::Failed(BAD_TOKEN.into()));
     }
 }

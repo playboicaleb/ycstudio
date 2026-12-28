@@ -226,14 +226,11 @@ Likeness percents say what they were measured on (2026-12-28): `plugins.measured
    Buttons beside `‹ Biblioteca` and in the library's header. The token is in `discord-bot` beside `cloud-session`,
    mode 0600: never log it, never commit it. The sound of the Beats and Plugins pages (the web pane) is not in the copy.
    Not tried against Discord itself: the cloud container can't reach it (`a_bad_token_says_so` is ignored for that).
-   The web can't do it (no UDP in a browser or a Worker): the iPhone would need a server that is always on.
-
-Songs in the user's Drive too (2026-12-28): `cloud/functions/_songs.js`, `api/away/` and `drive-songs` in the API, `store`,
-   `saveAway`, `comeBack` and `openMeta` in `studio-cloud.js`, `goAway` in `index.html`. Needs the table `drive_songs`
-   (`cloud/schema.sql`), created on the live D1 after its reset of 2026-12-29 00:00 UTC; without it songs are not copied.
-   The Mac app saves through the API, so its songs are copied too, but it does not open them from the Drive with D1 away:
-   use the web there. Sound kits, Beats and Plugins need D1. The library looks at how the Drive is laid out every 6 hours
-   and not every 10 minutes: that read the rows of the whole library. Never tried on the real Google yet.
+   In a browser (no UDP there) the button sends the studio's sound to the Mac app, whose bot plays it:
+   `cloud/site/discord.js` and `src/app/live_sound.rs` (16-bit stereo, about 0.6 GB an hour), the relay Worker
+   `yc-discord` (`cloud/discord-relay`, a Durable Object a pair; deploy.sh, not deployed by CI) and
+   `src/app/discord/bridge.rs`. Paired once by an 8-character code; the key is in `discord-room` on the Mac and in the
+   browser's localStorage. No D1. `node cloud/discord-relay/test.mjs` runs all of it but Discord.
 
 ## Task details
 
