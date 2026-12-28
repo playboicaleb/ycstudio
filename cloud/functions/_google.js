@@ -141,10 +141,11 @@ export async function passAccess(env, pass) {
 
 // Signs in with the Drive alone: whose it is, its folder's mark says, which only this site can write. Returns { pass }, or
 // { why } not: "none" is a Drive that YC Studio never used.
+// It is no session: with the database back, signing in still takes the password.
 export async function connectAway(env, request, session) {
   const { token, why } = await answered(env, request, session);
   if (why) return { why };
-  const q = "trashed = false and mimeType = 'application/vnd.google-apps.folder'";
+  const q = "trashed = false and 'me' in owners and mimeType = 'application/vnd.google-apps.folder'";
   const res = await fetch(`${FILES}?${new URLSearchParams({ q, fields: "files(id,appProperties)", pageSize: "1000" })}`, { headers: { authorization: `Bearer ${token.access_token}` } });
   if (!res.ok) return { why: "error" };
   const root = (await res.json()).files.find((f) => f.appProperties?.ycstudio);

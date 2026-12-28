@@ -5,8 +5,9 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashSet},
-    io::Read,
-    time::Duration,
+    io::{BufRead, BufReader, Read, Write},
+    net::TcpListener,
+    time::{Duration, Instant},
 };
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -22,10 +23,29 @@ pub(super) fn site() -> &'static str {
 const PART: usize = 1_000_000;
 const LIMIT: usize = 64 << 20;
 
-/// A signed-in client: every request carries the session cookie, which [`Api::token`] gives back so that the next
-/// launch can [`Api::resume`] without asking for the password again.
+/// A signed-in client: every request carries the session cookie, and the user's own Google Drive for when the cloud's
+/// database is away (`cloud/functions/_songs.js`). [`Api::kept`] gives both back so that the next launch can
+/// [`Api::resume`] without asking for the password again.
 #[derive(Clone)]
-pub(super) struct Api(Client, String);
+pub(super) struct Api {
+    client: Client,
+    /// Empty for someone who came in with their Drive alone.
+    token: String,
+    pass: Option<String>,
+}
+
+/// An answer that is an error.
+#[derive(Debug)]
+struct Refused(u16, String);
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.1.is_empty() {
+            true => write!(f, "Error {}", self.0),
+            false => f.write_str(&self.1),
+        }
+    }
+}
+impl std::error::Error for Refused {}
 #[derive(Clone, Deserialize)]
 pub(super) struct Item {
     pub id: String,
@@ -39,6 +59,7 @@ pub(super) struct Item {
 }
 #[derive(Deserialize)]
 pub(super) struct Library {
+    #[serde(default)]
     pub folders: Vec<Item>,
     #[serde(default)]
     pub songs: Vec<Item>,
@@ -46,6 +67,9 @@ pub(super) struct Library {
     pub sounds: Vec<Item>,
     #[serde(default)]
     pub path: Vec<Item>,
+    /// The songs of the user's Drive: the cloud is away.
+    #[serde(skip)]
+    pub drive: bool,
 }
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 struct Sound {
@@ -61,6 +85,39 @@ pub(super) struct SongInfo {
     pub updated: i64,
     pub access: String,
     sounds: Vec<Sound>,
+    /// It was opened from the Drive or saved there, and the cloud does not have that yet.
+    #[serde(default)]
+    pub drive: Option<Visit>,
+}
+/// What the saves in the Drive go on from: `base` is the version the cloud had and the last one saved there.
+#[derive(Clone, Deserialize, Serialize)]
+pub(super) struct Visit {
+    by: String,
+    base: String,
+    fresh: bool,
+    /// Sounds of the song that could not be brought: it keeps them.
+    lost: Vec<Sound>,
+}
+/// A song as its Drive has it.
+#[derive(Deserialize)]
+struct DriveSong {
+    id: String,
+    name: String,
+    ext: String,
+    size: usize,
+    updated: i64,
+    file: String,
+    sounds: Vec<DriveSound>,
+    by: Option<String>,
+    base: String,
+    fresh: bool,
+}
+#[derive(Clone, Deserialize, Serialize)]
+struct DriveSound {
+    path: String,
+    hash: String,
+    size: usize,
+    files: Vec<String>,
 }
 #[derive(Deserialize)]
 struct Meta {
@@ -96,7 +153,8 @@ fn send(req: RequestBuilder) -> Result<Response> {
     if !response.status().is_success() {
         let status = response.status();
         let error = response.json::<serde_json::Value>().unwrap_or_default();
-        return Err(format!("{status} {}", error["error"].as_str().unwrap_or("")).into());
+        let error = error["error"].as_str().unwrap_or("").to_owned();
+        return Err(Refused(status.as_u16(), error).into());
     }
     Ok(response)
 }
@@ -117,75 +175,259 @@ fn digest(data: &[u8]) -> String {
     format!("{:x}", Sha256::digest(data))
 }
 
+/// `N` random bytes, in hex.
+fn random<const N: usize>() -> Result<String> {
+    let mut bytes = [0; N];
+    getrandom::fill(&mut bytes).map_err(|e| e.to_string())?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
 impl Api {
-    fn client(token: Option<&str>) -> Result<Client> {
+    fn new(token: String, pass: Option<String>) -> Result<Self> {
         let mut headers = reqwest::header::HeaderMap::new();
-        if let Some(token) = token {
-            let mut cookie =
-                reqwest::header::HeaderValue::from_str(&format!("yc_session={token}"))?;
+        let mut cookies = Vec::new();
+        if !token.is_empty() {
+            cookies.push(format!("yc_session={token}"));
+        }
+        cookies.extend(pass.as_ref().map(|pass| format!("yc_drive={pass}")));
+        if !cookies.is_empty() {
+            let mut cookie = reqwest::header::HeaderValue::from_str(&cookies.join("; "))?;
             cookie.set_sensitive(true);
             headers.insert(reqwest::header::COOKIE, cookie);
         }
-        Ok(Client::builder()
+        let client = Client::builder()
             .default_headers(headers)
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(120))
-            .build()?)
+            .build()?;
+        Ok(Self {
+            client,
+            token,
+            pass,
+        })
     }
 
     fn valid_token(token: &str) -> bool {
         token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit())
     }
 
+    /// The value of the cookie `name` that `response` sets.
+    fn cookie(response: &Response, name: &str) -> Option<String> {
+        (response
+            .headers()
+            .get_all(reqwest::header::SET_COOKIE)
+            .iter())
+        .filter_map(|v| v.to_str().ok())
+        .find_map(|v| v.strip_prefix(name)?.strip_prefix('='))
+        .and_then(|v| v.split(';').next())
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned)
+    }
+
     pub fn login(name: String, password: String) -> Result<Self> {
         let response = send(
-            Self::client(None)?
+            Self::new(String::new(), None)?
+                .client
                 .post(format!("{BASE}/login"))
                 .json(&json!({"username":name,"password":password})),
         )?;
-        let token = response
-            .headers()
-            .get_all(reqwest::header::SET_COOKIE)
-            .iter()
-            .filter_map(|v| v.to_str().ok())
-            .find_map(|v| v.strip_prefix("yc_session="))
-            .and_then(|v| v.split(';').next())
+        let token = Self::cookie(&response, "yc_session")
             .filter(|t| Self::valid_token(t))
-            .ok_or("El servidor no devolvió una sesión")?
-            .to_owned();
-        Ok(Self(Self::client(Some(&token))?, token))
+            .ok_or("El servidor no devolvió una sesión")?;
+        let api = Self::new(token, None)?;
+        // With the way to their Drive, for when the cloud is away.
+        Ok(match api.me() {
+            Ok(Some((api, _))) => api,
+            _ => api,
+        })
     }
 
-    /// The account a saved session still opens, or `None` once it expired or was closed.
-    pub fn resume(token: String) -> Result<Option<(Self, String)>> {
-        if !Self::valid_token(&token) {
+    /// Whose the session is, with a new pass to their Drive when the server gives one; `None` once it expired or was
+    /// closed.
+    fn me(&self) -> Result<Option<(Self, String)>> {
+        let response = send(self.client.get(format!("{BASE}/me")))?;
+        let pass = Self::cookie(&response, "yc_drive");
+        let me: serde_json::Value = response.json()?;
+        let Some(name) = me["user"]["username"].as_str() else {
+            return Ok(None);
+        };
+        let api = match pass {
+            Some(pass) => Self::new(self.token.clone(), Some(pass))?,
+            None => self.clone(),
+        };
+        Ok(Some((api, name.to_owned())))
+    }
+
+    /// The same by the Drive alone.
+    fn drive_me(&self) -> Result<String> {
+        let me: serde_json::Value = send(self.client.get(format!("{BASE}/away/me")))?.json()?;
+        Ok((me["user"]["username"].as_str())
+            .filter(|name| !name.is_empty())
+            .unwrap_or("Mi Drive")
+            .to_owned())
+    }
+
+    /// The account of what [`Api::kept`] gave, or `None` once its session expired or was closed. With the cloud away
+    /// it is its Drive's.
+    pub fn resume(kept: String) -> Result<Option<(Self, String)>> {
+        let mut parts = kept.split('\n').map(str::trim);
+        let token = parts.next().unwrap_or_default().to_owned();
+        let pass = parts.next().filter(|p| !p.is_empty()).map(str::to_owned);
+        if !(Self::valid_token(&token) || token.is_empty() && pass.is_some()) {
             return Ok(None);
         }
-        let api = Self(Self::client(Some(&token))?, token);
-        let me: serde_json::Value = send(api.0.get(format!("{BASE}/me")))?.json()?;
-        Ok(me["user"]["username"]
-            .as_str()
-            .map(|name| (api.clone(), name.to_owned())))
+        let api = Self::new(token, pass)?;
+        let found = match api.token.is_empty() {
+            true => Ok(None),
+            false => api.me(),
+        };
+        match found {
+            Ok(Some(found)) => Ok(Some(found)),
+            Err(error) if !api.is_away(error.as_ref()) => Err(error),
+            Err(error) => match api.drive_me() {
+                Ok(name) => Ok(Some((api, name))),
+                Err(_) => Err(error),
+            },
+            Ok(None) => Ok((api.drive_me().ok()).map(|name| (api, name))),
+        }
+    }
+
+    /// Signs in with the user's Google Drive in their browser, which `open` shows the page of; the answer comes back to
+    /// this computer. The session of `kept` stays, for when the cloud is back.
+    pub fn by_drive(kept: Option<String>, open: impl FnOnce(String)) -> Result<(Self, String)> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        listener.set_nonblocking(true)?;
+        let secret = random::<16>()?;
+        let port = listener.local_addr()?.port();
+        open(format!("{BASE}/google/connect?app={port}.{secret}"));
+        let until = Instant::now() + Duration::from_secs(300);
+        while Instant::now() < until {
+            let Ok((mut stream, _)) = listener.accept() else {
+                std::thread::sleep(Duration::from_millis(100));
+                continue;
+            };
+            stream.set_nonblocking(false)?;
+            stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+            let mut line = String::new();
+            // A browser may open a connection that it says nothing on, or ask for an icon.
+            let asked = BufReader::new((&stream).take(8192)).read_line(&mut line);
+            let path = line.split(' ').nth(1).unwrap_or_default();
+            let url = reqwest::Url::parse(&format!("http://127.0.0.1{path}"));
+            let ours = url.ok().filter(|u| u.path() == format!("/{secret}"));
+            let (Ok(_), Some(url)) = (asked, ours) else {
+                let _ = stream.write_all(
+                    b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+                );
+                continue;
+            };
+            let said = |name: &str| {
+                (url.query_pairs().find(|(k, _)| k == name)).map(|(_, v)| v.into_owned())
+            };
+            let pass =
+                said("pass").filter(|p| p.bytes().all(|b| b.is_ascii_graphic() && b != b';'));
+            let text = match pass {
+                Some(_) => "Listo. Vuelve a YC Studio.",
+                None => "No se conectó tu Drive. Vuelve a YC Studio.",
+            };
+            let page = format!(
+                "<!doctype html><meta charset=utf-8><title>YC Studio</title><body style=\"font:20px system-ui;text-align:center;margin-top:30vh\">{text}"
+            );
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\ncontent-type: text/html; charset=utf-8\r\ncache-control: no-store\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{page}",
+                page.len()
+            );
+            let _ = stream.flush();
+            let Some(pass) = pass else {
+                return Err(match said("why").as_deref() {
+                    Some("none") => "Ese Google Drive no tiene nada de YC Studio. Entra con el que conectaste antes.",
+                    Some("scope") => "Faltó marcar el permiso de Drive. Inténtalo otra vez y marca la casilla.",
+                    _ => "No se conectó tu Drive. Inténtalo otra vez.",
+                }
+                .into());
+            };
+            let token = (kept.as_deref().and_then(|k| k.split('\n').next()))
+                .map(str::trim)
+                .filter(|t| Self::valid_token(t))
+                .unwrap_or_default();
+            let api = Self::new(token.to_owned(), Some(pass))?;
+            let name = api.drive_me()?;
+            return Ok((api, name));
+        }
+        Err("Se acabó el tiempo para entrar con Google. Inténtalo otra vez.".into())
+    }
+
+    /// Whether `error` says that the cloud is away and the user's Drive may do instead.
+    fn is_away(&self, error: &(dyn std::error::Error + Send + Sync + 'static)) -> bool {
+        self.pass.is_some()
+            && match error.downcast_ref::<Refused>() {
+                Some(Refused(status, _)) => {
+                    *status >= 500 || (*status == 401 && self.token.is_empty())
+                }
+                None => error.is::<reqwest::Error>(),
+            }
+    }
+
+    /// What `cloud` answers, or `drive` while the cloud is away.
+    fn either<T>(
+        &self,
+        cloud: impl FnOnce() -> Result<T>,
+        drive: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
+        match cloud() {
+            Err(error) if self.is_away(error.as_ref()) => {
+                drive().map_err(|why| format!("{error}. En tu Drive: {why}").into())
+            }
+            answer => answer,
+        }
+    }
+
+    /// Takes into the cloud what was saved in the Drive, and copies there the songs it lacks. For a thread of its own.
+    pub fn catch_up(&self) {
+        #[derive(Deserialize)]
+        struct Left {
+            left: usize,
+        }
+        let (mut last, mut misses) = (usize::MAX, 0);
+        while last > 0 && misses < 2 {
+            let asked = send(self.client.post(format!("{BASE}/drive-songs")))
+                .and_then(|r| Ok(r.json::<Left>()?));
+            let Ok(Left { left }) = asked else { return };
+            misses = if left < last { 0 } else { misses + 1 };
+            last = left;
+        }
     }
 
     pub fn create_folder(&self, name: &str, parent: &str) -> Result<()> {
         let parent = (!parent.is_empty() && parent != "shared").then_some(parent);
         send(
-            self.0
+            self.client
                 .post(format!("{BASE}/folders"))
                 .json(&json!({"name":name,"parent":parent})),
         )?;
         Ok(())
     }
 
+    /// The session, for the page inside the app (`pane.rs`).
+    #[cfg(target_os = "macos")]
     pub fn token(&self) -> &str {
-        &self.1
+        &self.token
+    }
+
+    /// What the next launch goes on with ([`Api::resume`]).
+    pub fn kept(&self) -> String {
+        format!("{}\n{}", self.token, self.pass.as_deref().unwrap_or(""))
+    }
+
+    /// Whether they came in with their Drive alone: with the cloud back, the password is still to be typed.
+    pub fn drive_only(&self) -> bool {
+        self.token.is_empty()
     }
 
     /// The Sonidos tab: `folder` empty for the top, `shared` for what others share.
     pub fn sounds(&self, folder: &str) -> Result<Library> {
         Ok(send(
-            self.0
+            self.client
                 .get(format!("{BASE}/sounds"))
                 .query(&[("folder", folder)]),
         )?
@@ -198,7 +440,7 @@ impl Api {
         struct All {
             sounds: Vec<Sound>,
         }
-        let all: All = send(self.0.get(format!("{BASE}/sounds/all")))?.json()?;
+        let all: All = send(self.client.get(format!("{BASE}/sounds/all")))?.json()?;
         Ok(all.sounds.into_iter().map(|s| (s.path, s.hash)).collect())
     }
 
@@ -208,13 +450,26 @@ impl Api {
     }
 
     pub fn logout(&self) -> Result<()> {
-        send(self.0.post(format!("{BASE}/logout")))?;
+        if self.token.is_empty() {
+            return Ok(());
+        }
+        send(self.client.post(format!("{BASE}/logout")))?;
         Ok(())
     }
 
     pub fn library(&self, folder: &str) -> Result<Library> {
+        self.either(|| self.cloud_library(folder), || self.drive_library())
+    }
+
+    fn drive_library(&self) -> Result<Library> {
+        let mut list: Library = send(self.client.get(format!("{BASE}/away/songs")))?.json()?;
+        list.drive = true;
+        Ok(list)
+    }
+
+    fn cloud_library(&self, folder: &str) -> Result<Library> {
         Ok(send(
-            self.0
+            self.client
                 .get(format!("{BASE}/library"))
                 .query(&[("folder", folder)]),
         )?
@@ -227,7 +482,7 @@ impl Api {
         struct Waiting {
             requests: Vec<serde::de::IgnoredAny>,
         }
-        let waiting: Waiting = send(self.0.get(format!("{BASE}/requests")))?.json()?;
+        let waiting: Waiting = send(self.client.get(format!("{BASE}/requests")))?.json()?;
         Ok(waiting.requests.len())
     }
 
@@ -235,7 +490,7 @@ impl Api {
         if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
             return Err("Identificador de canción no válido".into());
         }
-        Ok(send(self.0.get(format!("{BASE}/songs/{id}")))?
+        Ok(send(self.client.get(format!("{BASE}/songs/{id}")))?
             .json::<Meta>()?
             .song)
     }
@@ -250,7 +505,7 @@ impl Api {
             parts: usize,
         }
         let url = format!("{BASE}/blobs/{hash}");
-        let Info { size, parts } = send(self.0.get(format!("{url}/info")))?.json()?;
+        let Info { size, parts } = send(self.client.get(format!("{url}/info")))?.json()?;
         if size > LIMIT || parts != size.div_ceil(PART).max(1) {
             return Err("Tamaño de sonido no válido".into());
         }
@@ -262,7 +517,7 @@ impl Api {
                 format!("{url}/{idx}")
             };
             bytes.extend(read_exact_size(
-                send(self.0.get(part))?,
+                send(self.client.get(part))?,
                 (size - bytes.len()).min(PART),
             )?);
         }
@@ -273,9 +528,76 @@ impl Api {
     }
 
     pub fn open(&self, id: &str) -> Result<(SongInfo, String, Vec<u8>)> {
+        self.either(|| self.cloud_open(id), || self.drive_open(id))
+    }
+
+    fn drive_song(&self, id: &str) -> Result<DriveSong> {
+        #[derive(Deserialize)]
+        struct Found {
+            song: DriveSong,
+        }
+        Ok(send(self.client.get(format!("{BASE}/away/songs/{id}")))?
+            .json::<Found>()?
+            .song)
+    }
+
+    fn drive_file(&self, id: &str) -> Result<Vec<u8>> {
+        let mut data = Vec::new();
+        send(self.client.get(format!("{BASE}/away/files/{id}")))?
+            .take(LIMIT as u64 + 1)
+            .read_to_end(&mut data)?;
+        Ok(data)
+    }
+
+    fn drive_open(&self, id: &str) -> Result<(SongInfo, String, Vec<u8>)> {
+        if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+            return Err("Identificador de canción no válido".into());
+        }
+        let found = self.drive_song(id)?;
+        let data = self.drive_file(&found.file)?;
+        if data.len() != found.size {
+            return Err("Descarga incompleta".into());
+        }
+        let (mut sounds, mut lost) = (Vec::new(), Vec::new());
+        for sound in found.sounds {
+            let (path, hash) = (sound.path, sound.hash);
+            // As the cloud's: a sound that came from a Drive link in parts is not named by its content.
+            let bytes = (sound.files.iter())
+                .map(|file| self.drive_file(file))
+                .collect::<Result<Vec<_>>>()
+                .map(|parts| parts.concat());
+            match bytes {
+                Ok(bytes) if !sound.files.is_empty() && bytes.len() == sound.size => {
+                    sounds.push((Sound { path, hash }, bytes));
+                }
+                _ => lost.push(Sound { path, hash }),
+            }
+        }
+        let song = SongInfo {
+            id: found.id,
+            name: found.name,
+            ext: found.ext,
+            size: found.size,
+            updated: found.updated,
+            access: "own".into(),
+            sounds: sounds.iter().map(|(sound, _)| sound.clone()).collect(),
+            drive: Some(Visit {
+                by: found.by.map_or_else(random::<16>, Ok)?,
+                base: found.base,
+                fresh: found.fresh,
+                lost,
+            }),
+        };
+        let mut sounds = sounds.into_iter();
+        Self::packed(song, data, |_| {
+            Ok(sounds.next().map(|(_, bytes)| bytes).unwrap_or_default())
+        })
+    }
+
+    fn cloud_open(&self, id: &str) -> Result<(SongInfo, String, Vec<u8>)> {
         let mut song = self.song(id)?;
         // What a browser saved in the user's Drive with the cloud away comes in first; without it the song opens as it is.
-        let back = (self.0.post(format!("{BASE}/drive-songs")))
+        let back = (self.client.post(format!("{BASE}/drive-songs")))
             .query(&[("song", id)])
             .timeout(Duration::from_secs(10));
         if send(back).is_ok() {
@@ -284,14 +606,23 @@ impl Api {
         if song.size == 0 || !matches!(song.ext.as_str(), "flm" | "zip" | "flp" | "mid") {
             return Err("Esta canción no contiene un proyecto compatible".into());
         }
+        let data = read_exact_size(
+            send(self.client.get(format!("{BASE}/songs/{id}/file")))?,
+            song.size,
+        )?;
+        Self::packed(song, data, |hash| self.download_blob(hash))
+    }
+
+    /// A song's project `data` with its sounds, as the editor opens them.
+    fn packed(
+        song: SongInfo,
+        data: Vec<u8>,
+        mut sound_of: impl FnMut(&str) -> Result<Vec<u8>>,
+    ) -> Result<(SongInfo, String, Vec<u8>)> {
         let name = format!("{}.{}", song.name, song.ext);
         if name.contains(['/', '\\']) || crate::zip::clean(&name)?.as_deref() != Some(&name) {
             return Err("Nombre de proyecto no válido".into());
         }
-        let data = read_exact_size(
-            send(self.0.get(format!("{BASE}/songs/{id}/file")))?,
-            song.size,
-        )?;
         if song.ext == "zip" || song.sounds.is_empty() {
             return Ok((song, name, data));
         }
@@ -306,7 +637,7 @@ impl Api {
             {
                 return Err("Ruta de sonido no válida o repetida".into());
             }
-            let data = self.download_blob(&sound.hash)?;
+            let data = sound_of(&sound.hash)?;
             total += data.len() as u64;
             if total > crate::project_files::MAX_FILE_BYTES {
                 return Err("Proyecto demasiado grande".into());
@@ -317,16 +648,16 @@ impl Api {
         Ok((song, name, crate::zip::write(&entries)?))
     }
 
-    fn upload_sounds(&self, sounds: Sounds) -> Result<Vec<Sound>> {
+    fn upload_sounds(&self, sounds: &Sounds) -> Result<Vec<Sound>> {
         let mut manifest = Vec::new();
         let mut blobs = BTreeMap::new();
         for (path, data) in sounds {
             if data.len() > LIMIT {
                 return Err(format!("Sonido demasiado grande: {path}").into());
             }
-            let hash = digest(&data);
+            let hash = digest(data);
             manifest.push(Sound {
-                path,
+                path: path.clone(),
                 hash: hash.clone(),
             });
             blobs.insert(hash, data);
@@ -339,7 +670,7 @@ impl Api {
             missing: Vec<String>,
         }
         let missing: Missing = send(
-            self.0
+            self.client
                 .post(format!("{BASE}/blobs/missing"))
                 .json(&json!({"hashes":blobs.keys().collect::<Vec<_>>()})),
         )?
@@ -348,18 +679,18 @@ impl Api {
             let data = blobs.remove(&hash).ok_or("Hash inesperado")?;
             let url = format!("{BASE}/blobs/{hash}");
             if data.len() <= PART {
-                send(self.0.put(url).body(data))?;
+                send(self.client.put(url).body(data.clone()))?;
             } else {
                 for (idx, part) in data.chunks(PART).enumerate() {
                     send(
-                        self.0
+                        self.client
                             .put(format!("{url}/{idx}"))
                             .header("x-part-sha256", digest(part))
                             .body(part.to_vec()),
                     )?;
                 }
                 send(
-                    self.0
+                    self.client
                         .post(format!("{url}/done"))
                         .json(&json!({"size":data.len(),"parts":data.len().div_ceil(PART)})),
                 )?;
@@ -375,17 +706,17 @@ impl Api {
             .map(|(name, vendor)| json!({"name":name,"vendor":vendor}))
             .collect();
         send(
-            self.0
+            self.client
                 .put(format!("{BASE}/plugins/pc"))
                 .json(&json!({"plugins":list})),
         )?;
-        Ok(send(self.0.get(format!("{BASE}/plugins")))?.json()?)
+        Ok(send(self.client.get(format!("{BASE}/plugins")))?.json()?)
     }
 
     /// Keeps a recorded instrument, private until it is shared; one made for a request is its friend's too.
     pub fn save_plugin(&self, plugin: super::Captured) -> Result<()> {
-        let files = self.upload_sounds(plugin.files.into_iter().collect())?;
-        send(self.0.post(format!("{BASE}/plugins")).json(&json!({
+        let files = self.upload_sounds(&plugin.files.into_iter().collect())?;
+        send(self.client.post(format!("{BASE}/plugins")).json(&json!({
             "name":plugin.name, "source":plugin.source, "files":files,
             "percent":plugin.alike.map(|a| a.percent), "measured":plugin.alike.map(|a| a.measured),
             "request":plugin.request, "category":plugin.category,
@@ -397,7 +728,7 @@ impl Api {
     pub fn wanted_presets(&self, source: &str) -> Result<Vec<(String, String)>> {
         let url = format!("{BASE}/plugins/skipped");
         let answer: serde_json::Value =
-            send(self.0.get(url).query(&[("source", source)]))?.json()?;
+            send(self.client.get(url).query(&[("source", source)]))?.json()?;
         let text = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_owned();
         Ok((answer["skipped"].as_array().into_iter().flatten())
             .filter(|p| p["wanted"].as_i64() == Some(1) || p["wanted"] == true)
@@ -414,7 +745,7 @@ impl Api {
                 })
                 .collect();
             send(
-                (self.0.post(format!("{BASE}/plugins/skipped")))
+                (self.client.post(format!("{BASE}/plugins/skipped")))
                     .json(&json!({"source":source,"skipped":list})),
             )?;
         }
@@ -424,13 +755,17 @@ impl Api {
     /// Deletes the user's own preset `name` of `plugin`; one that is not there is no error.
     pub fn delete_plugin(&self, plugin: &str, name: &str) -> Result<()> {
         send(
-            (self.0.delete(format!("{BASE}/plugins"))).json(&json!({"source":plugin,"name":name})),
+            (self.client.delete(format!("{BASE}/plugins")))
+                .json(&json!({"source":plugin,"name":name})),
         )?;
         Ok(())
     }
 
     pub fn decline(&self, request: &str) -> Result<()> {
-        send(self.0.delete(format!("{BASE}/plugins/requests/{request}")))?;
+        send(
+            self.client
+                .delete(format!("{BASE}/plugins/requests/{request}")),
+        )?;
         Ok(())
     }
 
@@ -445,12 +780,173 @@ impl Api {
         if data.is_empty() || data.len() > LIMIT {
             return Err("Tamaño de proyecto no válido".into());
         }
-        let manifest = self.upload_sounds(sounds)?;
+        self.either(
+            || self.cloud_save(target.clone(), &folder, &name, &data, &sounds),
+            || self.drive_save(target.clone(), &folder, &name, &data, &sounds),
+        )
+    }
+
+    /// Has the cloud take in `song` as the Drive has it. It is another song when the cloud's changed since.
+    fn brought_in(&self, song: &SongInfo, visit: &Visit) -> Result<SongInfo> {
+        #[derive(Deserialize)]
+        struct Brought {
+            copy: Option<String>,
+        }
+        #[derive(Deserialize)]
+        struct Answer {
+            brought: Vec<Brought>,
+        }
+        let answer: Answer =
+            send((self.client.post(format!("{BASE}/drive-songs"))).query(&[("song", &song.id)]))?
+                .json()?;
+        let copy = answer.brought.iter().find_map(|b| b.copy.as_deref());
+        let latest = self.song(copy.unwrap_or(&song.id))?;
+        let last = visit.base.rsplit(',').next().and_then(|t| t.parse().ok());
+        // Google may take a moment to find a file just made.
+        if answer.brought.is_empty() && last.is_some_and(|last: i64| latest.updated < last) {
+            return Err("La nube todavía no tiene lo que guardaste en tu Drive".into());
+        }
+        Ok(latest)
+    }
+
+    fn drive_save(
+        &self,
+        target: Option<SongInfo>,
+        folder: &str,
+        name: &str,
+        data: &[u8],
+        sounds: &Sounds,
+    ) -> Result<SongInfo> {
+        let mut known = BTreeMap::new();
+        let mut song = match target {
+            Some(song) => {
+                match self.drive_song(&song.id) {
+                    Ok(there) => {
+                        known.extend(there.sounds.into_iter().map(|s| (s.hash.clone(), s)))
+                    }
+                    Err(e) if matches!(e.downcast_ref(), Some(Refused(404, _))) => {}
+                    Err(e) => return Err(e),
+                }
+                song
+            }
+            None => {
+                let id = random::<16>()?;
+                SongInfo {
+                    id: [&id[..8], &id[8..12], &id[12..16], &id[16..20], &id[20..]].join("-"),
+                    name: name.replace(['/', '\\'], "-"),
+                    ext: "flm".into(),
+                    size: 0,
+                    updated: 0,
+                    access: "own".into(),
+                    sounds: Vec::new(),
+                    drive: Some(Visit {
+                        by: random::<16>()?,
+                        base: String::new(),
+                        fresh: true,
+                        lost: Vec::new(),
+                    }),
+                }
+            }
+        };
+        let mut visit = match song.drive.take() {
+            Some(visit) => visit,
+            None => Visit {
+                by: random::<16>()?,
+                base: song.updated.to_string(),
+                fresh: false,
+                lost: Vec::new(),
+            },
+        };
+        let mut list = Vec::new();
+        for (path, bytes) in sounds {
+            let hash = digest(bytes);
+            let files = match known.get(&hash).filter(|k| !k.files.is_empty()) {
+                Some(known) => known.files.clone(),
+                None => {
+                    #[derive(Deserialize)]
+                    struct Made {
+                        file: String,
+                    }
+                    let empty: &[u8] = &[];
+                    let parts = bytes.chunks(PART).chain(bytes.is_empty().then_some(empty));
+                    let made = parts.enumerate().map(|(idx, part)| {
+                        let put = (self.client.put(format!("{BASE}/away/parts/{hash}/{idx}")))
+                            .body(part.to_vec());
+                        Ok(send(put)?.json::<Made>()?.file)
+                    });
+                    made.collect::<Result<Vec<_>>>()?
+                }
+            };
+            let sound = DriveSound {
+                path: path.clone(),
+                hash,
+                size: bytes.len(),
+                files,
+            };
+            known.insert(sound.hash.clone(), sound.clone());
+            list.push(sound);
+        }
+        song.sounds = (list.iter())
+            .map(|s| Sound {
+                path: s.path.clone(),
+                hash: s.hash.clone(),
+            })
+            .collect();
+        let missing = (visit.lost.iter()).filter(|l| !sounds.contains_key(&l.path));
+        list.extend(missing.map(|l| DriveSound {
+            path: l.path.clone(),
+            hash: l.hash.clone(),
+            size: known.get(&l.hash).map_or(0, |k| k.size),
+            files: known.get(&l.hash).map_or(Vec::new(), |k| k.files.clone()),
+        }));
+        // The project, after the list of its sounds and that one's length.
+        let mut body = serde_json::to_vec(&list)?;
+        let head = body.len().to_string();
+        body.extend(data);
+        let query = [
+            ("list", head.as_str()),
+            ("by", &visit.by),
+            ("base", &visit.base),
+            ("fresh", if visit.fresh { "1" } else { "" }),
+            ("name", &song.name),
+            ("dir", if folder == "shared" { "" } else { folder }),
+        ];
+        #[derive(Deserialize)]
+        struct Saved {
+            updated: i64,
+        }
+        let put = (self.client.put(format!("{BASE}/away/songs/{}", song.id)))
+            .query(&query)
+            .body(body);
+        let Saved { updated } = send(put)?.json()?;
+        let first = visit.base.split(',').next().unwrap_or_default();
+        visit.base = format!("{first},{updated}");
+        (song.size, song.updated) = (data.len(), updated);
+        song.drive = Some(visit);
+        Ok(song)
+    }
+
+    fn cloud_save(
+        &self,
+        target: Option<SongInfo>,
+        folder: &str,
+        name: &str,
+        data: &[u8],
+        sounds: &Sounds,
+    ) -> Result<SongInfo> {
+        let mut manifest = self.upload_sounds(sounds)?;
         let song = if let Some(previous) = target {
-            let latest = self.song(&previous.id)?;
+            if let Some(visit) = &previous.drive {
+                let lost = visit.lost.iter();
+                manifest.extend(lost.filter(|l| !sounds.contains_key(&l.path)).cloned());
+            }
+            let latest = match &previous.drive {
+                Some(visit) => self.brought_in(&previous, visit)?,
+                None => self.song(&previous.id)?,
+            };
             if latest.access == "read"
-                || latest.updated != previous.updated
-                || latest.sounds != previous.sounds
+                || previous.drive.is_none() && latest.updated != previous.updated
+                || previous.drive.is_none() && latest.sounds != previous.sounds
             {
                 return Err(
                     "La canción cambió en la nube. Guarda una copia o vuelve a abrirla.".into(),
@@ -460,7 +956,7 @@ impl Api {
         } else {
             let folder = (!folder.is_empty() && folder != "shared").then_some(folder);
             send(
-                self.0
+                self.client
                     .post(format!("{BASE}/songs"))
                     .json(&json!({"name":format!("{name}.flm"), "ext":"flm", "folder":folder})),
             )?
@@ -468,12 +964,107 @@ impl Api {
             .song
         };
         let url = format!("{BASE}/songs/{}", song.id);
-        send(self.0.put(format!("{url}/file")).body(data))?;
+        send(self.client.put(format!("{url}/file")).body(data.to_vec()))?;
         send(
-            self.0
+            self.client
                 .put(format!("{url}/sounds"))
                 .json(&json!({"sounds":manifest})),
         )?;
         self.song(&song.id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Against a server of its own: `YC_API=http://127.0.0.1:8799/api`, with `/ctl?away=1` to take its database away.
+    #[test]
+    #[ignore = "needs the API with a stand-in for Google, not in the repository"]
+    fn a_song_goes_on_in_the_drive_and_comes_back() {
+        assert!(BASE.starts_with("http://127.0.0.1"));
+        let away = |on: &str| {
+            let url = format!("{}/ctl?away={on}", site());
+            reqwest::blocking::get(url).unwrap();
+        };
+        let browser = || {
+            Client::builder()
+                .cookie_store(true)
+                .no_proxy()
+                .build()
+                .unwrap()
+        };
+        let person = browser();
+        let account = json!({"username":"mac","password":"12345678"});
+        (person.post(format!("{BASE}/signup")).json(&account).send()).unwrap();
+        (person.get(format!("{BASE}/google/connect")).send()).unwrap();
+        let api = Api::login("mac".into(), "12345678".into()).unwrap();
+        assert!(api.pass.is_some());
+        let sounds = |names: &[&str]| -> Sounds {
+            let bytes = |n: &str| n.bytes().cycle().take(1_200_000).collect::<Vec<_>>();
+            names
+                .iter()
+                .map(|n| (format!("{n}.wav"), bytes(n)))
+                .collect()
+        };
+        let flm = |text: &str| format!("10LFHEAD {text}").into_bytes();
+        let song = (api.save(
+            None,
+            String::new(),
+            "Old Nav".into(),
+            flm("uno"),
+            sounds(&["a"]),
+        ))
+        .unwrap();
+        assert!(song.drive.is_none());
+
+        away("1");
+        let (again, name) = Api::resume(api.kept()).unwrap().unwrap();
+        assert_eq!(name, "mac");
+        let list = again.library("").unwrap();
+        assert!(list.drive && list.songs[0].name == "Old Nav");
+        let (opened, name, _) = again.open(&song.id).unwrap();
+        let lost = opened.drive.unwrap().lost.len();
+        assert_eq!(
+            (name.as_str(), opened.sounds.len(), lost),
+            ("Old Nav.zip", 1, 0)
+        );
+        let two = sounds(&["a", "b"]);
+        let saved = (again.save(
+            Some(song),
+            String::new(),
+            "x".into(),
+            flm("dos"),
+            two.clone(),
+        ))
+        .unwrap();
+        let saved = (again.save(Some(saved), String::new(), "x".into(), flm("tres"), two)).unwrap();
+        let fresh = again.save(None, String::new(), "Nueva".into(), flm("n"), Sounds::new());
+        let fresh = fresh.unwrap();
+        // Signed out: in by the browser.
+        let page = |url: String| {
+            let person = browser();
+            std::thread::spawn(move || person.get(url).send().unwrap());
+        };
+        let (alone, _) = Api::by_drive(None, page).unwrap();
+        assert!(alone.drive_only());
+        assert_eq!(alone.library("").unwrap().songs.len(), 2);
+
+        away("0");
+        assert!(alone.library("").unwrap().drive, "its Drive is no session");
+        let saved = (again.save(
+            Some(saved),
+            String::new(),
+            "x".into(),
+            flm("cuatro"),
+            sounds(&["b"]),
+        ))
+        .unwrap();
+        assert!(saved.drive.is_none() && saved.sounds.len() == 1);
+        again.catch_up();
+        let list = again.library("").unwrap();
+        assert_eq!((list.drive, list.songs.len()), (false, 2));
+        let (_, name, data) = again.open(&fresh.id).unwrap();
+        assert_eq!((name, data), ("Nueva.flm".into(), flm("n")));
     }
 }

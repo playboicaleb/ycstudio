@@ -232,6 +232,15 @@ Likeness percents say what they were measured on (2026-12-28): `plugins.measured
    `src/app/discord/bridge.rs`. Paired once by an 8-character code; the key is in `discord-room` on the Mac and in the
    browser's localStorage. No D1. `node cloud/discord-relay/test.mjs` runs all of it but Discord.
 
+Songs in the user's Drive too (2026-12-28): `cloud/functions/_songs.js`, `api/away/` and `drive-songs` in the API, `store`,
+   `saveAway`, `comeBack` and `openMeta` in `studio-cloud.js`, `goAway` in `index.html`. Needs the table `drive_songs`
+   (`cloud/schema.sql`), created on the live D1 after its reset of 2026-12-29 00:00 UTC; without it songs are not copied.
+   The Mac app does the same (`Api::either`, `drive_open`, `drive_save`, `by_drive` in `src/app/cloud/api.rs`): each request
+   tries the cloud and then the Drive. "Entrar con mi Google Drive" (web and Mac) gets in signed out; the Mac's comes back
+   from the browser to a port of the same computer (`?app=<port>.<secret>`). That way in is no session: it opens the Drive
+   only. Its test is ignored: it needs the API with a stand-in for Google. Sound kits, Beats and Plugins need D1. The library looks at how the Drive is laid out every 6 hours
+   and not every 10 minutes: that read the rows of the whole library. Never tried on the real Google yet.
+
 ## Task details
 
 ### 5. "Canción desde un beat"

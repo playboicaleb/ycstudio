@@ -115,6 +115,8 @@ pub(super) struct Cloud {
     home: bool,
     /// The saved session was checked (once, at the start).
     started: bool,
+    /// Asked, in this run, for the songs that the cloud and the user's Drive lack of each other.
+    caught_up: bool,
     username: String,
     password: String,
     account: String,
@@ -183,7 +185,8 @@ fn session_path() -> Option<std::path::PathBuf> {
 
 fn load_session() -> Option<String> {
     let token = std::fs::read_to_string(session_path()?).ok()?;
-    Some(token.trim().to_owned()).filter(|t| !t.is_empty())
+    // A user who came in with their Drive alone has no token in the first line ([`Api::kept`]).
+    Some(token).filter(|t| !t.trim().is_empty())
 }
 
 fn store_session(token: Option<&str>) {
@@ -389,7 +392,7 @@ impl Cloud {
     }
 
     fn signed_in(&mut self, ctx: &egui::Context, api: Api, account: String) {
-        store_session(Some(api.token()));
+        store_session(Some(&api.kept()));
         // Those an earlier run closed on, or could not send.
         self.uploads = waiting().into();
         self.api = Some(api);
@@ -413,6 +416,12 @@ impl Cloud {
                 Ok(Reply::Resumed(None)) => store_session(None),
                 Ok(Reply::Library(folder, list)) => {
                     self.folder = folder;
+                    if !list.drive
+                        && !std::mem::replace(&mut self.caught_up, true)
+                        && let Some(api) = self.api.clone()
+                    {
+                        std::thread::spawn(move || api.catch_up());
+                    }
                     self.library = Some(list);
                 }
                 Ok(Reply::Plugins(plugins)) => self.plugins = Some(plugins),
@@ -493,7 +502,7 @@ impl Cloud {
             self.saving = None;
             match result {
                 Ok(Reply::Saved(song, explicit)) => {
-                    let name = song.name.clone();
+                    let (name, in_drive) = (song.name.clone(), song.drive.is_some());
                     self.failed = false;
                     if self.generation == self.save_generation {
                         self.bound = Some(song);
@@ -501,7 +510,8 @@ impl Cloud {
                     }
                     polled.saved = explicit;
                     if explicit || self.status.starts_with("No se pudo guardar") {
-                        self.status = format!("Guardado en la nube: {name}");
+                        let at = if in_drive { "tu Drive" } else { "la nube" };
+                        self.status = format!("Guardado en {at}: {name}");
                     }
                 }
                 Ok(_) => {}
@@ -736,6 +746,19 @@ impl HoneydewApp {
                 });
             }
             ui.add_space(8.);
+            if ui.button("Entrar con mi Google Drive").clicked() {
+                let page = ctx.clone();
+                self.cloud.start(ctx, move || {
+                    Api::by_drive(load_session(), |url| {
+                        page.open_url(egui::OpenUrl::new_tab(url));
+                        page.request_repaint();
+                    })
+                    .map(|(api, name)| Reply::Login(api, name))
+                });
+                self.cloud.status = "Sigue en tu navegador y vuelve aquí…".into();
+            }
+            ui.label("Si la nube falla, entra con el Drive que conectaste: abres las canciones que estén ahí y haces nuevas.");
+            ui.add_space(8.);
             ui.label("¿No tienes cuenta? Créala en ycstudio.pages.dev");
         });
     }
@@ -794,6 +817,10 @@ impl HoneydewApp {
         let Some(api) = self.cloud.api.clone() else {
             if busy {
                 ui.spinner();
+                if ui.button("Cancelar").clicked() {
+                    self.cloud.pending = None;
+                    self.cloud.status.clear();
+                }
             } else {
                 self.login_ui(ui, ctx);
             }
@@ -881,6 +908,13 @@ impl HoneydewApp {
         if busy && self.cloud.library.is_none() {
             ui.spinner();
             return action;
+        }
+        if self.cloud.library.as_ref().is_some_and(|l| l.drive) {
+            ui.label("La nube no responde: estás en tu Google Drive. Lo que hagas se guarda ahí y pasa a tu cuenta cuando vuelva. Los sonidos, beats y plugins de tu cuenta vuelven con ella.");
+            if api.drive_only() && ui.button("Entrar con mi usuario").clicked() {
+                self.cloud.start(ctx, || Ok::<_, String>(Reply::Logout));
+                return action;
+            }
         }
         let picked = self.rows_ui(ui);
         if busy {
@@ -1522,6 +1556,9 @@ impl HoneydewApp {
             true if cloud.saves() && cloud.failed => "No se pudo guardar",
             true if cloud.saves() => "Por guardar…",
             true => "Cambios sin guardar",
+            false if cloud.bound.as_ref().is_some_and(|s| s.drive.is_some()) => {
+                "Guardado en tu Drive"
+            }
             false if cloud.bound.is_some() => "Guardado en la nube",
             false => "",
         }

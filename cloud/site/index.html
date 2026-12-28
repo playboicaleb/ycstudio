@@ -182,7 +182,8 @@
     <div class="err" id="login-err"></div>
     <button class="btn" id="login-go">Entrar</button>
   </form>
-  <a class="btn hidden" id="login-drive" href="api/google/connect">Entrar con mi Google Drive</a>
+  <a class="btn" id="login-drive" href="api/google/connect">Entrar con mi Google Drive</a>
+  <p class="note" id="login-drive-note">Si la nube falla, entra con el Drive que conectaste: abres las canciones que estén ahí y haces nuevas.</p>
   <button class="switch" id="login-switch">¿No tienes cuenta? Crear una</button>
   <p class="legal"><a href="privacidad.html">Privacidad</a> · <a href="terminos.html">Términos</a></p>
 </section>
@@ -346,25 +347,25 @@
       const { user } = await api(state.signup ? "signup" : "login", { json: { username: $("user").value, password: $("pass").value } });
       state.user = user;
       $("pass").value = "";
+      // The page may be showing what the Drive alone had.
+      if (state.away) return location.reload();
       start();
     } catch (err) {
+      if (err.away) return goAway(err.message);
       $("login-err").textContent = err.message;
     }
   });
 
   // ---- The cloud away (functions/_songs.js): the songs in the user's own Drive, to open and to make ----
-  async function goAway(why) {
+  async function goAway(why, signedOut = false) {
     try {
       const { user, songs } = await (await ycLib.away("songs")).json();
       Object.assign(state, { user, away: songs, tab: "mine", kind: "songs", folder: null });
     } catch (err) {
       showLogin();
       const connect = err.status === 428;
-      $("login-form").classList.toggle("hidden", connect);
-      $("login-switch").classList.toggle("hidden", connect);
-      $("login-drive").classList.toggle("hidden", !connect);
       $("login-note").textContent = connect
-        ? `${why}. Tus canciones no se borraron. Entra con tu Google Drive para seguir: lo que hagas se guarda ahí y pasa solo a tu cuenta cuando la nube vuelva.`
+        ? `${why}. Tus canciones no se borraron. Tu contraseña no va a entrar hasta que vuelva. Toca «Entrar con mi Google Drive» para seguir: lo que hagas se guarda ahí y pasa solo a tu cuenta cuando la nube vuelva.`
         : `${why}. ${err.message}`;
       return;
     }
@@ -375,10 +376,10 @@
     $("bell").classList.add("hidden");
     const note = $("away");
     note.classList.remove("hidden");
-    note.textContent = `${why}. Estás en tu Google Drive: lo que hagas se guarda ahí y pasa solo a tu cuenta cuando vuelva. `;
+    note.textContent = `${why}. Estás en tu Google Drive: lo que hagas se guarda ahí y pasa a tu cuenta cuando ${signedOut ? "entres con tu usuario" : "vuelva"}. `;
     const again = document.createElement("button");
-    again.textContent = "Probar otra vez";
-    again.addEventListener("click", () => location.reload());
+    again.textContent = signedOut ? "Iniciar sesión" : "Probar otra vez";
+    again.addEventListener("click", () => (signedOut ? showLogin() : location.reload()));
     note.append(again);
     load();
   }
@@ -1997,8 +1998,13 @@
   }
 
   api("me")
-    .then(({ user }) => {
-      if (!user) return showLogin();
+    .then(async ({ user }) => {
+      if (!user) {
+        // Signed out, but in with the Drive alone.
+        if (await ycLib.away("me").then(() => true, () => false)) await goAway("No has iniciado sesión", true);
+        else showLogin();
+        return driveAnswered();
+      }
       state.user = user;
       start();
       driveAnswered();
