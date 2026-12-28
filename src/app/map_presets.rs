@@ -171,6 +171,7 @@ impl HoneydewApp {
             percent,
             files: vec![(file, bytes)],
             request: None,
+            category: None,
         }));
         #[cfg(target_arch = "wasm32")]
         return Some(crate::project_files::cloud_keep_plugin(

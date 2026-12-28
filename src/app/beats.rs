@@ -557,8 +557,10 @@ fn through_effect(presets: &[Vec<u8>], wav: &[u8]) -> Option<Vec<u8>> {
     let preset = mapped_preset(presets)?;
     let voice = honeydew_audio::sample::decode(wav).ok()?;
     let beats = voice.left.len() as f64 / f64::from(voice.sample_rate) * BPM / 60.0;
-    let mut song = Song::default();
-    song.tempo_bpm = BPM;
+    let mut song = Song {
+        tempo_bpm: BPM,
+        ..Song::default()
+    };
     let index = song.insert_channel(1, ChannelKind::AudioClip)?;
     let mut slot = SamplerSlot::default();
     slot.file.path = Some(ContentPath::Shorthand {

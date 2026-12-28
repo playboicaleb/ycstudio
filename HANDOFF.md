@@ -180,6 +180,18 @@ Update this file after each task (DONE + commit hash). The full task description
     YCMAP_KEEP set to a folder, `ycmap` leaves its takes there. On the real plugins (2026-12-27): Pro-DS 84%
     (accepted), Pro-C 3 38% (refused: its dry gain beside the pressed sound, and its styles; the owner decides whether to
     go on). R-Vox and CLA-76 are not on the owner's Mac.
+6x. A bank's presets recorded one after another (`Todos sus presets` / `30 de prueba` beside each instrument in `Mapear o
+    grabar plugin`; 2026-12-27). `crates/mapper/src/bank.rs` puts the plugin, in a process of its own, in each preset
+    (`Request::Load`: a `.vstpreset` file, or MIDI bank and program), plays 13 keys and cuts them into one SFZ and ONE
+    Ogg (`multisample::instrument_in_one`), about 1.5 MB. `src/app/cloud/bank.rs` runs it and uploads each as it is done
+    (it waits while 20 are to go up), without a copy in `Grabados`. The owner's rules: everything is recorded but what the
+    plugin's own category calls phrases or drums (`left_out`), arpeggios stay, and what was left out is told
+    (`POST /api/plugins/skipped`) and recorded once asked for (`wanted`). What became of each is a line in
+    `plugin-presets/<uid>.jsonl` beside the session, so a stopped bank goes on. Sources known: VST3 with `.vstpreset`
+    files, and SonicCat Purity (MIDI; names from its `.pth` files, its categories' numbers found by asking). Others say so;
+    Xpand!2's `.tfx` are not in. Tried on Linux with amsynth (`ycbank <plugin> <folder> --programs 20`, and the ignored
+    test in `cloud/bank.rs`). NOT tried on the real Purity, which made no sound on the owner's Mac.
+    "Keep only the knobs when they sound alike" is off on purpose (owner, 2026-12-27) until instruments map better.
   Beats, 2026-12-27: the sound picker (`soundSheet`) lists sounds by kind, told from their names and folders (`sortOf`),
   not by folder; a new beat starts with no rows; `duplicate` copies a beat or melody on its page, or into the user's
   copies when they may not add there (a guest's keeps the sounds they were not shown: `from` in `putBeat`).

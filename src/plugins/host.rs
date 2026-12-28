@@ -1132,6 +1132,23 @@ pub fn elsewhere(plugin: &PluginRef) -> Result<super::mapping::Open, String> {
     })
 }
 
+/// What another process needs to open the installed plugin `uid` as it opens by itself, and its name and maker.
+#[cfg(plugin_host)]
+pub fn opening(uid: &str) -> Result<(super::mapping::Open, String, String), String> {
+    with(|host| {
+        let Entry { desc, file, .. } = (host.entries.iter())
+            .find(|e| e.desc.uid() == uid)
+            .ok_or("Ese plugin ya no está instalado")?;
+        let open = super::mapping::Open {
+            format: desc.format.as_str().into(),
+            path: file.path.clone(),
+            id: desc.id.clone(),
+            ..Default::default()
+        };
+        Ok((open, desc.name.clone(), desc.vendor.clone()))
+    })
+}
+
 /// The plugin's text for param `param` (module index, ≥ 1) at `value`. A busy callback keeps
 /// its last text only if the normalized parameter value is unchanged.
 pub fn param_text(channel_id: i32, instance_id: i32, param: usize, value: f32) -> Option<String> {

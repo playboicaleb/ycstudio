@@ -4,7 +4,7 @@
 
 use std::io::{Error, ErrorKind, Read, Result, Write};
 
-use honeydew_audio::automap_make::{Audio, Listed};
+use honeydew_audio::automap_make::{Ask, Audio, Listed};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -18,6 +18,23 @@ pub struct Open {
     pub state: Vec<u8>,
     /// More states of it, that knobs may be turned from ([`Ask::state`](honeydew_audio::automap_make::Ask::state)).
     pub presets: Vec<Vec<u8>>,
+}
+
+/// How a plugin is put in one of its presets.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Load {
+    /// A file it takes as its state.
+    File(std::path::PathBuf),
+    /// The bank's high and low byte (control changes 0 and 32) and the program.
+    Midi([u8; 3]),
+}
+
+/// What the child is asked once it is open. [`Self::Load`] is answered with the state it is in then; `None` when it could
+/// not.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum Request {
+    Take(Ask),
+    Load(Load),
 }
 
 /// The child's answer to [`Open`].

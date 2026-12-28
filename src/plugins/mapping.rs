@@ -7,10 +7,11 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 
 pub use honeydew_mapper::ARG;
+pub use honeydew_mapper::bank;
 pub use honeydew_mapper::child::main as child_main;
+use honeydew_mapper::map;
 pub use honeydew_mapper::map::{Lesson, Mapped, teachable};
-pub use honeydew_mapper::remote::Open;
-use honeydew_mapper::{map, remote::Remote};
+pub use honeydew_mapper::remote::{Open, Remote};
 
 /// A plugin being mapped. Dropped, it is given up.
 pub struct Mapping {

@@ -497,6 +497,7 @@ impl HoneydewApp {
             percent: Some(percent),
             files: vec![(file(&name), bytes)],
             request: None,
+            category: None,
         });
         self.files.message = Some(vec![
             format!("«{name}» quedó imitado"),

@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 
 use honeydew_audio::automap_make::{Ask, Audio, Clean, Fail, Listed};
 
-pub use crate::wire::Open;
-use crate::wire::{Opened, receive, receive_take, send};
+pub use crate::wire::{Load, Open};
+use crate::wire::{Opened, Request, receive, receive_take, send};
 
 /// A plugin may read its sounds from a slow disk while it opens.
 const TO_OPEN: Duration = Duration::from_secs(90);
@@ -156,8 +156,54 @@ impl Remote {
             self.start()?.map_err(Error::other)?;
         }
         let process = self.process.as_mut().ok_or(ErrorKind::NotConnected)?;
-        send(&mut process.link, ask)?;
+        send(&mut process.link, &Request::Take(ask.clone()))?;
         receive_take(&mut process.link)
+    }
+
+    /// Whether the app no longer wants it.
+    pub fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
+    }
+
+    /// Puts the plugin in one of its presets, in another process if it lost its own; its state then.
+    pub fn load(&mut self, load: &Load) -> Result<Vec<u8>> {
+        if self.stopped() {
+            return Err(ErrorKind::Interrupted.into());
+        }
+        if self.process.is_none() {
+            self.start()?.map_err(Error::other)?;
+        }
+        let process = self.process.as_mut().ok_or(ErrorKind::NotConnected)?;
+        let mut ask = || {
+            send(&mut process.link, &Request::Load(load.clone()))?;
+            // It may read its sounds from a slow disk.
+            process.link.set_read_timeout(Some(TO_OPEN))?;
+            let state = receive::<Option<Vec<u8>>>(&mut process.link)?;
+            process.link.set_read_timeout(Some(TO_PLAY))?;
+            Ok(state)
+        };
+        match ask() {
+            Ok(state) => state.ok_or_else(|| ErrorKind::InvalidData.into()),
+            Err(e) => {
+                self.process = None;
+                Err(e)
+            }
+        }
+    }
+
+    /// The take of the preset the plugin was put in ([`Self::load`]), which a new process would not be in.
+    pub fn heard(&mut self, ask: &Ask) -> Result<Audio> {
+        if self.stopped() {
+            return Err(ErrorKind::Interrupted.into());
+        }
+        if self.process.is_none() {
+            return Err(ErrorKind::NotConnected.into());
+        }
+        let take = self.try_take(ask);
+        if take.is_err() {
+            self.process = None;
+        }
+        take
     }
 
     /// The take `ask` asks for. A knob that ends the plugin is not turned again.

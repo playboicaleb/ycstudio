@@ -379,8 +379,36 @@ impl Api {
         let files = self.upload_sounds(plugin.files.into_iter().collect())?;
         send(self.0.post(format!("{BASE}/plugins")).json(&json!({
             "name":plugin.name, "source":plugin.source, "percent":plugin.percent, "files":files,
-            "request":plugin.request,
+            "request":plugin.request, "category":plugin.category,
         })))?;
+        Ok(())
+    }
+
+    /// The presets of the plugin `source` that were left out and the user asked for since: their categories and names.
+    pub fn wanted_presets(&self, source: &str) -> Result<Vec<(String, String)>> {
+        let url = format!("{BASE}/plugins/skipped");
+        let answer: serde_json::Value =
+            send(self.0.get(url).query(&[("source", source)]))?.json()?;
+        let text = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_owned();
+        Ok((answer["skipped"].as_array().into_iter().flatten())
+            .filter(|p| p["wanted"].as_i64() == Some(1) || p["wanted"] == true)
+            .map(|p| (text(&p["category"]), text(&p["name"])))
+            .collect())
+    }
+
+    /// Tells the account which presets of `source` were left out, each its category, name and why.
+    pub fn left_out(&self, source: &str, presets: &[[String; 3]]) -> Result<()> {
+        for part in presets.chunks(1000) {
+            let list: Vec<_> = (part.iter())
+                .map(|[category, name, reason]| {
+                    json!({"category":category,"name":name,"reason":reason})
+                })
+                .collect();
+            send(
+                (self.0.post(format!("{BASE}/plugins/skipped")))
+                    .json(&json!({"source":source,"skipped":list})),
+            )?;
+        }
         Ok(())
     }
 
