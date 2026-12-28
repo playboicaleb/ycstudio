@@ -41,6 +41,7 @@
   .empty { color: var(--dim); text-align: center; padding: 48px 24px; }
   .fab { position: fixed; right: 16px; bottom: calc(18px + env(safe-area-inset-bottom)); background: var(--accent); color: #fff; border: 0;
     border-radius: 999px; padding: 14px 22px; font-weight: 700; font-size: 16px; box-shadow: 0 6px 24px rgba(255,79,109,.35); }
+  .mac-list { max-height: 45vh; overflow-y: auto; }
   .sheet-bg { position: fixed; inset: 0; background: rgba(0,0,0,.55); z-index: 20; display: flex; align-items: flex-end; justify-content: center; }
   .sheet { width: 100%; max-width: 520px; background: var(--card); border-radius: 18px 18px 0 0; padding: 10px 0 calc(14px + env(safe-area-inset-bottom)); }
   .sheet h3 { margin: 6px 18px 8px; font-size: 15px; color: var(--dim); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -588,6 +589,76 @@ const ycLib = (() => {
   }
 
   return { likeness, instruments, noteInstrument, AUDIO, PROJECTS, ext, base, stem, sha256, readZip, writeZip, uploadBlobs, getBlob, each, away, awaySound, awayUpload };
+})();
+
+// The user's Mac, through a relay (cloud/discord-relay): its bot plays the studio's sound in Discord (discord.js), and it
+// records its plugins (index.html). The Mac must be on with YC Studio open. This browser is paired with it once, by a
+// code the Mac shows; the key it gives stays here. One page at a time: a newer one takes the place.
+const ycMac = (() => {
+  const RELAY = "yc-discord.demenciaemail.workers.dev";
+  const KEY = "yc-discord-room";
+  let socket = null;
+  let hooks = null; // while a page wants the Mac: { here(on), said(message), replaced() }
+  let here = false;
+  let retry = 0;
+  let pings = 0;
+  const send = (what) => socket?.readyState === 1 && socket.send(typeof what === "string" || what instanceof Uint8Array ? what : JSON.stringify(what));
+  function join() {
+    const ws = new WebSocket(`wss://${RELAY}/room/${localStorage.getItem(KEY)}?as=phone`);
+    socket = ws;
+    ws.addEventListener("message", (e) => {
+      if (ws !== socket || typeof e.data !== "string" || e.data === "pong") return;
+      const message = JSON.parse(e.data);
+      if (!("mac" in message)) return hooks.said(message);
+      here = message.mac;
+      hooks.here(here);
+    });
+    ws.addEventListener("close", (e) => {
+      if (ws !== socket) return;
+      socket = null;
+      here = false;
+      const { replaced, here: tell } = hooks;
+      if (e.code === 4000) hooks = null;
+      else retry = setTimeout(join, 2000);
+      tell(false);
+      if (e.code === 4000) replaced();
+    });
+  }
+  return {
+    send,
+    get here() { return here; },
+    get paired() { return !!localStorage.getItem(KEY); },
+    get waiting() { return socket?.bufferedAmount ?? 0; }, // bytes yet to leave
+    async pair(code) {
+      code = code.toUpperCase().replace(/[^A-Z0-9]/g, "");
+      if (code.length !== 8) throw Error("El código tiene 8 letras y números.");
+      const res = await fetch(`https://${RELAY}/code/${code}`).catch(() => {
+        throw Error("No hay conexión. Intenta otra vez.");
+      });
+      const key = await res.text();
+      if (!res.ok || !/^[0-9a-f]{32}$/.test(key)) throw Error("Ese código no sirve o ya venció. Saca otro en la Mac.");
+      localStorage.setItem(KEY, key);
+    },
+    forget() {
+      this.close();
+      localStorage.removeItem(KEY);
+    },
+    open(to) {
+      this.close();
+      hooks = to;
+      // The relay closes a quiet connection.
+      pings = setInterval(() => send("ping"), 30_000);
+      join();
+    },
+    close() {
+      clearTimeout(retry);
+      clearInterval(pings);
+      const ws = socket;
+      socket = hooks = null;
+      here = false;
+      ws?.close();
+    },
+  };
 })();
 </script>
 <script type="importmap">{"imports":{"./snippets/honeydew-472e52edcdb6a1f5/src/content/web.js":"./snippets/honeydew-472e52edcdb6a1f5/src/content/web.js?v=88f9dc9cc889","./snippets/honeydew-472e52edcdb6a1f5/src/recording/web_input.js":"./snippets/honeydew-472e52edcdb6a1f5/src/recording/web_input.js?v=fa04eb9c77e7"}}</script>
@@ -5146,16 +5217,108 @@ globalThis.ycPlugins = (() => {
     });
   }
 
+  // The instruments of the user's Mac (`ycMac`): the Mac records the presets of the one picked, and puts them in the
+  // account, where they stay with the Mac off.
+  function macSheet() {
+    let list = null, recording = null, says = "", query = "", asked = null;
+    const plain = (s) => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+    sheet("Plugins de mi Mac", (box, close) => {
+      const body = document.createElement("div");
+      const end = () => { ycMac.close(); close(); };
+      box.append(body);
+      item(box, "Cerrar", end);
+      const note = (text, el = body) => el.append(Object.assign(document.createElement("p"), { className: "note pad", textContent: text }));
+      const connect = () => {
+        ycMac.open({
+          here(on) { if (on) ycMac.send({ do: "plugins" }); else list = null; draw(); },
+          said(m) {
+            if (m.plugins) list = m.plugins;
+            if ("recording" in m) {
+              if (recording && !m.recording) says = `Listo: ${recording.recorded} presets de «${recording.name}». Salen en Plugins cuando la Mac termine de subirlos.`;
+              recording = m.recording;
+              asked = null;
+            }
+            if (m.refused != null) { says = m.refused || "La Mac no pudo grabar ese plugin."; asked = null; }
+            draw();
+          },
+          replaced() { end(); toast("Se conectó desde otra pestaña u otro teléfono."); },
+        });
+        draw();
+      };
+      const record = (p, trial) => { says = ""; asked = p; ycMac.send({ do: "record", uid: p.uid, trial }); draw(); };
+      function draw() {
+        if (!document.contains(box)) return ycMac.close();
+        body.replaceChildren();
+        if (!ycMac.paired) return pairing();
+        if (says) note(says);
+        if (!ycMac.here) return note("Buscando tu Mac… Tiene que estar prendida, con YC Studio abierto.");
+        if (recording) {
+          note(`Grabando «${recording.name}»: ${recording.recorded} de ${recording.count}${recording.at ? ` · ${recording.at}` : ""}`);
+          note("Puedes cerrar esto: la Mac sigue sola.");
+          return item(body, recording.stopping ? "Deteniendo…" : "Detener", () => ycMac.send({ do: "stop-recording" }));
+        }
+        if (asked) return note(`Abriendo «${asked.name}» en la Mac…`);
+        if (!list) return note("Pidiendo la lista…");
+        if (!list.length) return note("Tu Mac no tiene instrumentos, o todavía los está buscando.");
+        const input = Object.assign(document.createElement("input"), { className: "field", type: "search", placeholder: "Busca un plugin", value: query });
+        const rows = document.createElement("div");
+        const show = () => {
+          rows.replaceChildren();
+          const hits = list.filter((p) => plain(`${p.name} ${p.vendor}`).includes(plain(query)));
+          for (const p of hits) item(rows, `${p.name} · ${p.vendor ? `${p.vendor} · ` : ""}${p.format}`, () => pick(p));
+          if (!hits.length) note("Ninguno se llama así.", rows);
+        };
+        input.addEventListener("input", () => { query = input.value; show(); });
+        rows.className = "mac-list";
+        const find = Object.assign(document.createElement("div"), { className: "body" });
+        find.append(input);
+        body.append(find, rows);
+        show();
+      }
+      function pick(p) {
+        body.replaceChildren();
+        note(`¿Qué presets de «${p.name}» graba la Mac? Los que ya grabó no se repiten.`);
+        item(body, "30 de prueba", () => record(p, true));
+        item(body, "Todos sus presets", () => record(p, false));
+        item(body, "‹ Volver", draw);
+      }
+      function pairing() {
+        note("Solo la primera vez: en la Mac abre YC Studio, toca Conectar a Discord y luego Usar desde el navegador. Escribe aquí el código que sale.");
+        const form = document.createElement("form");
+        form.className = "body";
+        const input = Object.assign(document.createElement("input"), { className: "field", placeholder: "Código", maxLength: 9, autocomplete: "off" });
+        const err = Object.assign(document.createElement("div"), { className: "err" });
+        const go = Object.assign(document.createElement("button"), { className: "btn", textContent: "Unir con mi Mac" });
+        form.append(input, err, go);
+        form.addEventListener("submit", async (e) => {
+          e.preventDefault();
+          go.disabled = true;
+          try {
+            await ycMac.pair(input.value);
+            connect();
+          } catch (why) {
+            err.textContent = why.message;
+          }
+          go.disabled = false;
+        });
+        body.append(form);
+      }
+      // Once the sheet is on the page.
+      setTimeout(() => (ycMac.paired ? connect() : draw()));
+    });
+  }
+
   function imitateSheet() {
     const { pcs, viewers } = state.data;
     sheet("Agregar", (box, close) => {
+      if (!pluginTools.pane) item(box, "🖥️  De mi Mac", () => { close(); macSheet(); });
       for (const pc of pcs) item(box, `💻  De la PC de @${pc.username}`, () => { close(); pcSheet(pc); });
       item(box, "⬇️  Instalar un instrumento", () => { close(); installSheet(); });
       item(box, "🎤  Desde un audio", () => { close(); $("note-file").click(); });
       const note = document.createElement("p");
       note.className = "note pad";
       note.textContent =
-        "«Desde un audio» toma una sola nota y la vuelve un instrumento. Para grabar un plugin tuyo con sus presets, abre YC Studio en la Mac y entra a Plugins.";
+        "«Desde un audio» toma una sola nota y la vuelve un instrumento. Para grabar un plugin tuyo con sus presets, toca «De mi Mac», o ábrelo allá en Plugins.";
       box.append(note);
       item(box, "👥  Quién ve los plugins de mi PC", () => { close(); viewersSheet(viewers); });
       item(box, "Cancelar", close);
