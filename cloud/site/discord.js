@@ -98,7 +98,7 @@
     const cancel = button("Cancelar", stop);
     if (wanted && !ycMac.here) return [line("Buscando tu Mac… Tiene que estar prendida, con YC Studio abierto."), cancel];
     if (wanted && state.status === "live") {
-      return [line(`En vivo en ${state.text}. Tus amigos escuchan lo que suena en el studio.`), button("Desconectar", stop)];
+      return [line(state.says ?? `En vivo en ${state.text}. Tus amigos escuchan lo que suena en el studio.`), button("Desconectar", stop)];
     }
     // A Mac app from before this link says nothing of it.
     const invite = (text) => (state.invite ? [button(text, () => open(state.invite, "_blank", "noopener"))] : []);

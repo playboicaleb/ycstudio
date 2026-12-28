@@ -28,6 +28,8 @@ use bridge::Ask;
 const DEVELOPERS: &str = "https://discord.com/developers/applications";
 /// View Channel, Connect and Speak.
 const PERMISSIONS: u64 = 1 << 10 | 1 << 20 | 1 << 21;
+/// Quieter than this (-60 dB) counts as silence.
+const AUDIBLE: f32 = 0.001;
 /// Music at Opus's transparent end; Discord's own default for a voice channel is 64 kb/s.
 const BITRATE: i32 = 128_000;
 /// At quit, how long the bot may take to leave.
@@ -70,6 +72,46 @@ impl Rooms {
     }
 }
 
+/// The bot in a channel.
+#[derive(Clone, Debug, PartialEq)]
+struct OnAir {
+    room: String,
+    /// Why nobody can hear it, when Discord does not let it speak.
+    blocked: Option<Blocked>,
+    /// Whether the studio plays something now.
+    sounding: bool,
+    /// The link that adds the bot again, with its permissions.
+    invite: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Blocked {
+    /// Somebody of the server muted it.
+    Muted,
+    /// It has no permission to speak there.
+    NoPermission,
+}
+
+impl OnAir {
+    fn text(&self) -> String {
+        let room = &self.room;
+        match (self.blocked, self.sounding) {
+            (Some(Blocked::Muted), _) => format!(
+                "El bot está en {room}, pero silenciado en el servidor, y nadie lo escucha. En Discord, clic derecho \
+                 en el bot y quita Silenciar en el servidor."
+            ),
+            (Some(Blocked::NoPermission), _) => format!(
+                "El bot está en {room}, pero sin permiso de Hablar, y nadie lo escucha. En Discord: Editar canal, \
+                 Permisos, agrega el bot y activa Hablar. Luego desconecta y conecta otra vez aquí."
+            ),
+            (None, true) => format!("En vivo en {room}. Está saliendo sonido."),
+            (None, false) => {
+                format!("En vivo en {room}. Ahora no suena nada en el studio: dale play.")
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 enum Status {
     #[default]
@@ -78,7 +120,7 @@ enum Status {
     /// The bot is in no server yet: the link that adds it to one.
     NoServer(String),
     Choose(Rooms),
-    Live(String),
+    Live(OnAir),
     Failed(String),
 }
 
@@ -346,7 +388,7 @@ async fn broadcast(
             }
         };
         show(Status::Connecting);
-        return play(voice, source, &room, inbox, show).await;
+        return play(voice, source, &context, &room, &invite, inbox, show).await;
     }
 }
 
@@ -354,7 +396,9 @@ async fn broadcast(
 async fn play(
     voice: &Songbird,
     source: &'static Ring,
+    context: &Context,
     room: &Room,
+    invite: &str,
     inbox: &mut mpsc::UnboundedReceiver<Command>,
     show: &impl Fn(Status),
 ) -> Result<(), String> {
@@ -373,11 +417,11 @@ async fn play(
         let mut call = call.lock().await;
         call.add_global_event(CoreEvent::DriverDisconnect.into(), Lost(lost.clone()));
         call.set_bitrate(songbird::driver::Bitrate::Bits(BITRATE));
-        // It listens to nobody.
-        let _ = call.deafen(true).await;
     }
     source.set_on(true);
-    show(Status::Live(room.name.clone()));
+    let own = context.cache.current_user().id;
+    let mut meter = tap::Reader::new(source);
+    let mut sounded: Option<Instant> = None;
     let mut playing = 0;
     let mut tick = tokio::time::interval(Duration::from_millis(100));
     loop {
@@ -391,6 +435,18 @@ async fn play(
         if lost.load(Ordering::Acquire) || call.current_channel().is_none() {
             return Err("El bot salió del canal de voz.".into());
         }
+        if meter.take().iter().flatten().any(|s| s.abs() > AUDIBLE) {
+            sounded = Some(Instant::now());
+        }
+        show(Status::Live(OnAir {
+            room: room.name.clone(),
+            blocked: context.cache.guild(room.guild).and_then(|guild| {
+                let state = guild.voice_states.get(&own)?;
+                blocked(state.mute, state.suppress)
+            }),
+            sounding: sounded.is_some_and(|at| at.elapsed() < Duration::from_secs(2)),
+            invite: invite.to_owned(),
+        }));
         // The output's rate is known with its first block, and changes with the device.
         let rate = source.rate();
         if rate != 0 && rate != playing {
@@ -421,6 +477,15 @@ fn instruments() -> Vec<serde_json::Value> {
         .take(400)
         .map(|p| serde_json::json!({ "uid": p.uid, "name": p.name, "vendor": p.vendor, "format": p.format }))
         .collect()
+}
+
+/// What Discord says of the bot in its channel: `mute` by the server, `suppress` for lack of the permission.
+fn blocked(mute: bool, suppress: bool) -> Option<Blocked> {
+    match (mute, suppress) {
+        (true, _) => Some(Blocked::Muted),
+        (_, true) => Some(Blocked::NoPermission),
+        _ => None,
+    }
 }
 
 /// The voice channels of each server the bot is in, asked of Discord. Not taken from the servers as serenity keeps
@@ -713,10 +778,13 @@ impl Discord {
                     self.bot.stop();
                 }
             }
-            Status::Live(room) => {
-                ui.label(format!(
-                    "En vivo en {room}. Tus amigos escuchan lo que suena en el studio."
-                ));
+            Status::Live(air) => {
+                ui.label(air.text());
+                if air.blocked == Some(Blocked::NoPermission)
+                    && ui.button("Darle permiso en el servidor").clicked()
+                {
+                    let _ = webbrowser::open(&air.invite);
+                }
                 ui.label("Para que también vean, comparte la ventana de YC Studio desde Discord, sin el sonido.");
                 if ui.button("Desconectar").clicked() {
                     self.bot.stop();
@@ -805,6 +873,23 @@ mod tests {
             name: String::new(),
             people,
         }
+    }
+
+    #[test]
+    fn it_says_why_nobody_hears_it() {
+        let mut air = OnAir {
+            room: "General".into(),
+            blocked: blocked(false, false),
+            sounding: true,
+            invite: String::new(),
+        };
+        assert!(air.text().contains("Está saliendo sonido"));
+        air.sounding = false;
+        assert!(air.text().contains("dale play"));
+        air.blocked = blocked(true, true);
+        assert!(air.text().contains("silenciado en el servidor"));
+        air.blocked = blocked(false, true);
+        assert!(air.text().contains("sin permiso de Hablar"));
     }
 
     /// Discord's answer, with fields and kinds that this app does not know.

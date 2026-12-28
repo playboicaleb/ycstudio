@@ -281,7 +281,12 @@ fn obey(order: &str, said: &Value, ctx: &egui::Context, bot: &Arc<Bot>, guest: &
             // A test has no bot: it is live at once.
             #[cfg(test)]
             {
-                *super::lock(&bot.status) = Status::Live("General".into());
+                *super::lock(&bot.status) = Status::Live(super::OnAir {
+                    room: "General".into(),
+                    blocked: None,
+                    sounding: true,
+                    invite: String::new(),
+                });
                 let _ = ctx;
             }
             #[cfg(not(test))]
@@ -316,7 +321,7 @@ fn describe(status: &Status) -> Value {
         Status::Off => json!({ "status": "off" }),
         Status::Connecting => json!({ "status": "connecting" }),
         Status::NoServer(invite) => json!({ "status": "noserver", "invite": invite }),
-        Status::Live(room) => json!({ "status": "live", "text": room }),
+        Status::Live(air) => json!({ "status": "live", "text": air.room, "says": air.text() }),
         Status::Failed(message) => json!({ "status": "failed", "text": message }),
         Status::Choose(rooms) => {
             let list: Vec<_> = (rooms.list.iter())
