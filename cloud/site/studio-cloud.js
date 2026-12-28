@@ -266,7 +266,7 @@
       ycBeats.studio({ state, files: [...files].map((f) => ({ path: f.path, bytes: f.bytes.slice() })), drop: dropFile });
     },
     // A mapped plugin's preset saved on its card, and one deleted there.
-    async keepPlugin({ source, name, percent, file, bytes }) {
+    async keepPlugin({ source, name, percent, measured, file, bytes }) {
       try {
         const data = bytes.slice();
         const hash = await ycLib.sha256(data);
@@ -274,7 +274,7 @@
         await api("plugins", {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ source, name, percent, files: [{ path: file, hash }] }),
+          body: JSON.stringify({ source, name, percent, measured, files: [{ path: file, hash }] }),
         });
         setStatus(`Preset «${name}» guardado en tu cuenta ✓`);
       } catch (err) {

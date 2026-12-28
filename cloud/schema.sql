@@ -169,7 +169,10 @@ CREATE TABLE IF NOT EXISTS drive_folders (
 CREATE TABLE IF NOT EXISTS plugins (
   folder_id TEXT PRIMARY KEY REFERENCES sound_folders(id) ON DELETE CASCADE,
   source TEXT NOT NULL, -- the plugin it was recorded from, or "Desde un audio"
-  percent INTEGER, -- how alike it measured to the original; null when there is none to compare to
+  percent INTEGER, -- how alike it measured to the original; null when that was not measured
+  -- What `percent` was measured on: 'setting' (this very preset), 'knobs' (the average with an effect's knobs moved about) or
+  -- 'recording' (a recorded instrument). They are not to be compared with one another.
+  measured TEXT, -- added 2026-12-28: ALTER TABLE plugins ADD COLUMN measured TEXT
   category TEXT, -- the plugin's own category of the preset (added 2026-12-28: ALTER TABLE plugins ADD COLUMN category TEXT)
   created INTEGER NOT NULL
 );

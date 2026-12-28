@@ -141,7 +141,7 @@
   .yp-bar { display: flex; align-items: center; gap: 12px; padding: 10px 16px; } .yp-bar h1 { font-size: 22px; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .yp .yp-ic { width: 44px; height: 44px; border-radius: 50%; background: #232733; display: grid; place-items: center; flex: none; }
   .yp-now { background: var(--c); color: #101114; display: grid; grid-template-columns: 56px minmax(0, 1fr) 56px; align-items: center; padding: 12px 8px; text-align: center; } .yp .yp-now button { height: 64px; display: grid; place-items: center; border-radius: 14px; color: inherit; } .yp-now button:active { background: rgba(0,0,0,.12); }
-  .yp .yp-now h2 { margin: 0; font-size: clamp(23px, 6.4vw, 34px); line-height: 1.1; letter-spacing: -.02em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .yp-now p { margin: 4px 0 0; font-size: 14px; font-weight: 500; }
+  .yp .yp-now h2 { margin: 0; font-size: clamp(23px, 6.4vw, 34px); line-height: 1.1; letter-spacing: -.02em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .yp-now p { margin: 4px 0 0; font-size: 14px; font-weight: 500; } .yp .yp-now small { display: block; min-height: 30px; margin-top: 2px; color: inherit; font-size: 12px; line-height: 1.25; text-wrap: balance; }
   .yp-opts { padding-top: 10px; } .yp-chips { display: flex; gap: 8px; overflow-x: auto; padding: 0 16px 10px; scrollbar-width: none; } .yp-chips::-webkit-scrollbar { display: none; }
   .yp-auto { display: flex; align-items: center; gap: 6px; padding: 0 16px 10px; font-size: 14px; color: var(--dim); } .yp-auto > span { flex: 1; } .yp-seg { display: flex; background: var(--card); border-radius: 99px; padding: 3px; } .yp .yp-seg button { height: 38px; padding: 0 13px; border-radius: 99px; font-weight: 600; font-size: 14px; color: var(--dim); } .yp .yp-seg .on { background: #fff; color: #111; }
   .yp-list { overflow-y: auto; overscroll-behavior: contain; padding: 0 16px 12px; } .yp-list li.on .yp-t span { color: var(--c); font-weight: 700; } .yp-list li.on .yp-sw { height: 44px; }
@@ -722,7 +722,7 @@
     sheet(p.name, (box, close) => {
       const note = document.createElement("p");
       note.className = "note pad";
-      note.textContent = `${p.source}${p.percent == null ? "" : ` · Se parece ${p.percent}% al original`}`;
+      note.textContent = [p.source, ycLib.likeness(p)].filter(Boolean).join(" · ");
       box.append(note);
       if (mine) {
         const folder = { id: p.id, name: p.name };

@@ -338,7 +338,7 @@ fn captured(source: &str, recorded: Recorded) -> Captured {
         ],
         name: preset.name,
         source: source.to_owned(),
-        percent: None,
+        alike: None,
         request: None,
         category: Some(preset.category),
     }

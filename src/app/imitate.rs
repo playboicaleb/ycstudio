@@ -13,7 +13,7 @@ use honeydew_audio::autotune_fit::{Fit, fit};
 use honeydew_audio::sample::decode_with_limit;
 
 use super::HoneydewApp;
-use super::capture::{BUSY, Captured, Recording};
+use super::capture::{Alike, BUSY, Captured, Recording};
 use crate::plugins::cloud::{self, GENERAL};
 use crate::plugins::mapping::{Lesson, Mapped, Mapping, teachable};
 use crate::project_files::export::{Done, Export, Exporting, Job, NO_AUDIO_RATE, Split};
@@ -285,6 +285,11 @@ impl HoneydewApp {
     /// song uses it, each a preset of the one plugin.
     fn mapped(&mut self, of: MappingOf, mapped: Mapped) {
         let percent = (100.0 * mapped.likeness).round() as u8;
+        let instrument = of.module.type_id == PLUGIN_INSTRUMENT;
+        // An effect's is told as the share of what the plugin does, so that one kind compares with another: an equalizer's
+        // counts what the untouched voice already has of it.
+        let share = 1.0 - (1.0 - mapped.likeness) / (1.0 - mapped.untouched).max(1e-3);
+        let share = share.clamp(0.0, 1.0);
         // A map this far off is a fault, not a copy: what is there stays.
         if percent < 25 {
             let title = format!("{FAILED_MAP} «{}»", of.name);
@@ -309,16 +314,24 @@ impl HoneydewApp {
         let presets_alike: Vec<_> = (of.presets.iter().map(|p| p.0.clone()))
             .zip(mapped.presets.iter().copied())
             .collect();
-        let presets = std::iter::once((GENERAL.to_owned(), of.module)).chain(of.presets);
+        // Each preset is kept with its own number, or none. An instrument's general one has none: moving 1 to 4 knobs, as
+        // the map is checked, says nothing of its presets, which move a hundred (2026-12-27: Twin 2, 82% and 31%).
+        let general = (!instrument).then(|| Alike::knobs(share));
+        let learned = (mapped.presets.iter().copied())
+            .map(|p| p.map(|(_, now)| Alike::setting(now)))
+            .chain(std::iter::repeat(None));
+        let presets = std::iter::once((GENERAL.to_owned(), of.module, general)).chain(
+            (of.presets.into_iter().zip(learned)).map(|((name, m), alike)| (name, m, alike)),
+        );
         let mut names = Vec::new();
         let mut uploads = false;
-        for (name, mut module) in presets {
+        for (name, mut module, alike) in presets {
             if keep_best && name == GENERAL {
                 continue;
             }
             module.file.custom_data = Some(mapped.data.clone());
             module.file.preset_name.clone_from(&name);
-            match self.keep_preset(&of.name, &name, Some(percent), &module) {
+            match self.keep_preset(&of.name, &name, alike, &module) {
                 Some(sent) => uploads = sent,
                 None => {
                     self.files.message = Some(vec![FAILED_MAP.into()]);
@@ -333,7 +346,8 @@ impl HoneydewApp {
                 let mut ours = ModuleInstance::new(AUTOTUNE, 0);
                 let values = module.params.get(1..).unwrap_or_default();
                 ours.params = map.params(values).to_vec();
-                self.keep_preset("Skatotune", copy, Some(percent), &ours);
+                // How it stands was not measured by itself.
+                self.keep_preset("Skatotune", copy, None, &ours);
                 names.push(copy.clone());
             }
             names.push(name);
@@ -341,7 +355,7 @@ impl HoneydewApp {
         self.maps_looked = f64::NEG_INFINITY;
         if keep_best {
             self.files.message = Some(vec![format!(
-                "«{}» conservó el mapa anterior. La nueva prueba dio {percent}%.",
+                "«{}» conservó el mapa anterior: salió mejor en la prueba que este.",
                 of.name
             )]);
             return;
@@ -352,13 +366,23 @@ impl HoneydewApp {
         };
         let mut lines = vec![
             format!("«{}» {done}", of.name),
-            format!(
-                "{} perillas. Se parece {percent}% en ajustes que no había medido",
-                mapped.knobs
-            ),
+            match instrument {
+                true => format!(
+                    "{} perillas. {percent}% igual al real moviendo de 1 a 4 a la vez",
+                    mapped.knobs
+                ),
+                false => format!(
+                    "{} perillas. Hace el {:.0}% de lo que hace el real, en ajustes que no había medido",
+                    mapped.knobs,
+                    100.0 * share
+                ),
+            },
         ];
+        if instrument {
+            lines.push("Un preset mueve muchas más, así que puede parecerse bastante menos".into());
+        }
         // What keeps it from 100 is then not all the map's.
-        if mapped.itself < 0.97 {
+        if instrument && mapped.itself < 0.97 {
             lines.push(format!(
                 "Su máximo es {:.0}%: el plugin nunca suena igual dos veces",
                 100.0 * mapped.itself
@@ -366,7 +390,7 @@ impl HoneydewApp {
         }
         for (name, alike) in presets_alike {
             lines.push(match alike {
-                Some((_, now)) => format!("{name}: {:.0}%", 100.0 * now),
+                Some((_, now)) => format!("{name}: {:.0}% igual al real", 100.0 * now),
                 None => format!("{name}: no sonó, así que toca con las perillas"),
             });
         }
@@ -489,19 +513,20 @@ impl HoneydewApp {
             self.files.message = Some(vec![FAILED.into(), err.to_string()]);
             return;
         }
-        let percent = (100.0 * found.share).round() as u8;
+        let alike = Alike::setting(found.share);
+        let percent = alike.percent;
         let uploads = self.cloud.upload_captured(Captured {
             name: name.clone(),
             // Listed as a preset of our autotune, by its engine's name.
             source: "Skatotune".into(),
-            percent: Some(percent),
+            alike: Some(alike),
             files: vec![(file(&name), bytes)],
             request: None,
             category: None,
         });
         self.files.message = Some(vec![
             format!("«{name}» quedó imitado"),
-            format!("Con esta voz hace el {percent}% de lo que hace el original"),
+            format!("Hace el {percent}% de lo que hace el real, con esta voz y estos ajustes"),
             match uploads {
                 true => "Se está subiendo a tu cuenta, en Plugins".into(),
                 false => "Inicia sesión en la Biblioteca para tenerlo en el celular".into(),

@@ -277,17 +277,19 @@ fn cloud_call(method: &str, fields: &[(&str, JsValue)]) -> bool {
 pub(crate) fn cloud_keep_plugin(
     plugin: &str,
     name: &str,
-    percent: Option<u8>,
+    alike: Option<crate::app::capture::Alike>,
     file: &str,
     bytes: &[u8],
 ) -> bool {
-    let percent = percent.map_or(JsValue::NULL, |p| f64::from(p).into());
+    let percent = alike.map_or(JsValue::NULL, |a| f64::from(a.percent).into());
+    let measured = alike.map_or(JsValue::NULL, |a| a.measured.into());
     cloud_call(
         "keepPlugin",
         &[
             ("source", plugin.into()),
             ("name", name.into()),
             ("percent", percent),
+            ("measured", measured),
             ("file", file.into()),
             ("bytes", Uint8Array::from(bytes).into()),
         ],

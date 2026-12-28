@@ -67,7 +67,7 @@ pub(crate) mod live;
 mod file_drop;
 // YC Studio: the track menu's freeze and instrument recording.
 mod beats;
-mod capture;
+pub(crate) mod capture;
 mod freeze;
 #[cfg(desktop)]
 mod imitate;

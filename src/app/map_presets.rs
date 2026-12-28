@@ -5,7 +5,7 @@ use honeydew_audio::mapped::MAPPED;
 
 use super::HoneydewApp;
 #[cfg(desktop)]
-use super::capture::Captured;
+use super::capture::{Alike, Captured};
 use crate::plugins::cloud::{self, Kind};
 use crate::plugins::maps;
 use crate::project_files::CLOUD_PLUGINS;
@@ -135,7 +135,7 @@ impl HoneydewApp {
         &mut self,
         plugin: &str,
         name: &str,
-        percent: Option<u8>,
+        alike: Option<Alike>,
         module: &ModuleInstance,
     ) -> Option<bool> {
         let [folder, name] = [plugin, name].map(file_name);
@@ -168,18 +168,18 @@ impl HoneydewApp {
         return Some(self.cloud.upload_captured(Captured {
             name,
             source: folder,
-            percent,
+            alike,
             files: vec![(file, bytes)],
             request: None,
             category: None,
         }));
         #[cfg(target_arch = "wasm32")]
         return Some(crate::project_files::cloud_keep_plugin(
-            &folder, &name, percent, &file, &bytes,
+            &folder, &name, alike, &file, &bytes,
         ));
         #[cfg(not(any(desktop, target_arch = "wasm32")))]
         {
-            let _ = percent;
+            let _ = alike;
             Some(false)
         }
     }

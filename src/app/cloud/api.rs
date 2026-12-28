@@ -77,6 +77,7 @@ pub(super) struct Plugin {
     pub name: String,
     pub source: String,
     pub percent: Option<u8>,
+    pub measured: Option<String>,
     pub owner: String,
 }
 #[derive(Clone, Deserialize)]
@@ -378,7 +379,8 @@ impl Api {
     pub fn save_plugin(&self, plugin: super::Captured) -> Result<()> {
         let files = self.upload_sounds(plugin.files.into_iter().collect())?;
         send(self.0.post(format!("{BASE}/plugins")).json(&json!({
-            "name":plugin.name, "source":plugin.source, "percent":plugin.percent, "files":files,
+            "name":plugin.name, "source":plugin.source, "files":files,
+            "percent":plugin.alike.map(|a| a.percent), "measured":plugin.alike.map(|a| a.measured),
             "request":plugin.request, "category":plugin.category,
         })))?;
         Ok(())

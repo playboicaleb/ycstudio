@@ -436,7 +436,7 @@ globalThis.ycPlugins = (() => {
     const { g, preset } = view;
     return `<div class="yp-bar"><button class="yp-ic" data-yp="leave" aria-label="Volver">${icon.close}</button><h1>${esc(g.name)}</h1>${preset.presetHash && !tools.pane ? '<button class="yp-pill" data-yp="knobs">Perillas</button>' : ""}<button class="yp-ic" data-yp="menu" aria-label="Más">${icon.more}</button></div>`;
   }
-  const nowBox = () => `<div class="yp-now"><button data-yp="prev" aria-label="Preset anterior">${icon.prev}</button><div aria-live="polite"><h2></h2><p></p></div><button data-yp="next" aria-label="Preset siguiente">${icon.next}</button></div>`;
+  const nowBox = () => `<div class="yp-now"><button data-yp="prev" aria-label="Preset anterior">${icon.prev}</button><div aria-live="polite"><h2></h2><p></p><small></small></div><button data-yp="next" aria-label="Preset siguiente">${icon.next}</button></div>`;
   function instrument() {
     const { g, root } = view;
     const kinds = ["Todos", "Favoritos", ...(g.kinds.length > 1 ? g.kinds : [])];
@@ -471,7 +471,8 @@ globalThis.ycPlugins = (() => {
     const list = inKind(view.kind);
     const at = list.indexOf(preset);
     root.querySelector(".yp-now h2").textContent = preset.name;
-    root.querySelector(".yp-now p").textContent = [preset.kind, at < 0 ? presetsSay(g) : `${num(at + 1)} de ${num(list.length)}`, preset.percent == null ? "" : `${preset.percent}% de parecido`].filter(Boolean).join(" · ");
+    root.querySelector(".yp-now small").textContent = ycLib.likeness(preset);
+    root.querySelector(".yp-now p").textContent = [preset.kind, at < 0 ? presetsSay(g) : `${num(at + 1)} de ${num(list.length)}`].filter(Boolean).join(" · ");
     for (const li of root.querySelectorAll(".yp-list li")) li.classList.toggle("on", li.dataset.id === preset.id);
   }
   function choose(p, sound = true) {
@@ -722,7 +723,8 @@ globalThis.ycPlugins = (() => {
       <div class="yp-foot"><div class="yp-tools tall"><button class="yp-pb ${round || view.working ? "on" : ""}" data-yp="sing" aria-label="Oír la voz">${round || view.working ? icon.stop : icon.play}</button><small>${view.working ? "Preparando…" : round ? "Suena en bucle" : "Oír la voz"}</small><button class="yp-pill red" data-yp="use">Usar en una canción</button></div></div></div>`;
     const list = g.presets;
     root.querySelector(".yp-now h2").textContent = preset.name;
-    root.querySelector(".yp-now p").textContent = [`${num(preset.i + 1)} de ${num(list.length)}`, preset.percent == null ? "" : `${preset.percent}% de parecido`].filter(Boolean).join(" · ");
+    root.querySelector(".yp-now small").textContent = ycLib.likeness(preset);
+    root.querySelector(".yp-now p").textContent = `${num(preset.i + 1)} de ${num(list.length)}`;
     if (sound) voicePlay();
   }
 

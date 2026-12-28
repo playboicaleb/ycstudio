@@ -453,6 +453,25 @@ test("a preset saved again takes its own place, and is deleted by its name", asy
   assert.deepEqual((await names()).map((n) => n[0]), ["General"]);
 });
 
+test("a percent is kept only with what it was measured on", async () => {
+  const ana = await signUp("ana");
+  const save = async (name, path, more, seed) => {
+    const bytes = noise(50, seed);
+    await ok(await ana("PUT", `blobs/${sha(bytes)}`, bytes));
+    await ok(await ana("POST", "plugins", { name, source: "Pro-Q 4", percent: 84, files: [{ path, hash: sha(bytes) }], ...more }));
+  };
+  await save("General", "General.flmpst", { percent: 77, measured: "knobs" }, 1);
+  await save("Milan", "Milan.flmpst", { percent: 95, measured: "setting" }, 2);
+  await save("Viejo", "Viejo.flmpst", {}, 3); // an app that gave every preset the whole map's
+  await save("Raro", "Raro.flmpst", { measured: "x" }, 4);
+  await save("Pad", "Pad.sfz", {}, 5);
+  const seen = async () => Object.fromEntries((await ok(await ana("GET", "plugins"))).plugins.map((p) => [p.name, [p.percent, p.measured]]));
+  assert.deepEqual(await seen(), { General: [77, "knobs"], Milan: [95, "setting"], Viejo: [null, null], Raro: [null, null], Pad: [84, "recording"] });
+  // Saved again with other settings, it was not measured.
+  await save("Milan", "Milan.flmpst", { percent: null }, 6);
+  assert.deepEqual((await seen()).Milan, [null, null]);
+});
+
 test("one plugin under two names stays one", async () => {
   const ana = await signUp("ana");
   const text = (s) => { const b = Buffer.alloc(2 + s.length); b.writeUInt16LE(s.length); b.write(s, 2); return b; };

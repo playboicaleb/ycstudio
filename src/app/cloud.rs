@@ -4,7 +4,7 @@
 mod api;
 mod bank;
 mod pane;
-use super::capture::{Captured, Whose};
+use super::capture::{Alike, Captured, Whose};
 use super::*;
 use crate::plugins::{self, PluginKind};
 use api::{Api, Item, Library, Plugins, Request, SongInfo};
@@ -242,12 +242,13 @@ impl Captured {
         let Self {
             name,
             source,
-            percent,
+            alike,
             request,
             category,
             ..
         } = self;
-        let about = (name, source, percent, request, names, category);
+        let (percent, measured) = (alike.map(|a| a.percent), alike.map(|a| a.measured));
+        let about = (name, source, percent, request, names, category, measured);
         std::fs::write(folder.join(ABOUT), serde_json::to_vec(&about)?)?;
         Ok(folder)
     }
@@ -263,8 +264,8 @@ impl Captured {
     fn kept(folder: &Path) -> std::io::Result<Self> {
         let about = std::fs::read(folder.join(ABOUT))?;
         let mut about: Vec<serde_json::Value> = serde_json::from_slice(&about)?;
-        // An app from before banks wrote no category.
-        about.resize(6, serde_json::Value::Null);
+        // An app from before banks wrote no category, and one from before 2026-12-28 not what the percent is of.
+        about.resize(7, serde_json::Value::Null);
         type About = (
             String,
             String,
@@ -272,16 +273,19 @@ impl Captured {
             Option<String>,
             Vec<String>,
             Option<String>,
+            Option<String>,
         );
-        let (name, source, percent, request, names, category): About =
+        let (name, source, percent, request, names, category, measured): About =
             serde_json::from_value(about.into())?;
+        let recording = names.iter().any(|n| n.ends_with(".sfz"));
+        let alike = Alike::read(percent, measured.as_deref(), recording);
         let files = (names.into_iter().enumerate())
             .map(|(i, name)| Ok((name, std::fs::read(folder.join(i.to_string()))?)))
             .collect::<std::io::Result<_>>()?;
         Ok(Self {
             name,
             source,
-            percent,
+            alike,
             files,
             request,
             category,
@@ -774,7 +778,7 @@ impl HoneydewApp {
                     .or_else(|| plugins::maps::leveler(&module).map(|m| m.likeness));
                 if let Some(score) = score {
                     ui.label(format!(
-                        "{} · Mapeado · {:.0}% de parecido",
+                        "{} · Mapeado · {:.0}% en la prueba del mapa",
                         module.title(),
                         100. * score
                     ));
@@ -1217,7 +1221,9 @@ impl HoneydewApp {
                 true => String::new(),
                 false => format!("  ·  @{}", p.owner),
             };
-            let percent = p.percent.map_or(String::new(), |p| format!("  ·  {p}%"));
+            let percent = (p.percent)
+                .and_then(|percent| Alike::says(percent, p.measured.as_deref()))
+                .map_or(String::new(), |says| format!("  ·  {says}"));
             ui.label(format!(
                 "        {}{percent}{owner}  ·  Listo en el celular",
                 p.name
@@ -1610,14 +1616,17 @@ mod tests {
         let plugin = Captured {
             name: "Pad".into(),
             source: "Synth".into(),
-            percent: Some(94),
+            alike: Some(Alike::knobs(0.94)),
             files: files.clone(),
             request: None,
             category: Some("Pads".into()),
         };
         let folder = plugin.keep(&dir).unwrap();
         let kept = Captured::kept(&folder).unwrap();
-        assert_eq!((kept.name.as_str(), kept.percent), ("Pad", Some(94)));
+        assert_eq!(
+            (kept.name.as_str(), kept.alike),
+            ("Pad", Some(Alike::knobs(0.94)))
+        );
         assert_eq!((kept.source.as_str(), kept.request), ("Synth", None));
         assert_eq!(kept.files, files);
         assert_eq!(kept.category.as_deref(), Some("Pads"));

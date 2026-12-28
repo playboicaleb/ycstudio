@@ -83,12 +83,71 @@ pub(super) struct Cut {
     checks: SampleData,
 }
 
+/// How like its original a copy is, and what that was measured on: the numbers of two kinds do not compare. The account
+/// keeps both (`cloud/schema.sql`, `plugins`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Alike {
+    pub percent: u8,
+    pub measured: &'static str,
+}
+
+impl Alike {
+    /// This very preset against the plugin.
+    pub(super) fn setting(alike: f32) -> Self {
+        Self::of(alike, "setting")
+    }
+
+    /// The average with the plugin's knobs moved about.
+    pub(super) fn knobs(alike: f32) -> Self {
+        Self::of(alike, "knobs")
+    }
+
+    /// A recorded instrument against what was recorded.
+    pub(super) fn recording(alike: f32) -> Self {
+        Self::of(alike, "recording")
+    }
+
+    /// As it was written down; an app from before `measured` was named only recordings can be told of.
+    #[cfg_attr(not(desktop), allow(dead_code))]
+    pub(super) fn read(
+        percent: Option<u8>,
+        measured: Option<&str>,
+        recording: bool,
+    ) -> Option<Self> {
+        let measured = match measured {
+            Some("setting") => "setting",
+            Some("knobs") => "knobs",
+            Some("recording") => "recording",
+            None if recording => "recording",
+            _ => return None,
+        };
+        percent.map(|percent| Self { percent, measured })
+    }
+
+    fn of(alike: f32, measured: &'static str) -> Self {
+        let percent = (100.0 * alike).round() as u8;
+        Self { percent, measured }
+    }
+
+    /// What was measured, by the account's name of it, for the user.
+    #[cfg_attr(not(desktop), allow(dead_code))]
+    pub(super) fn says(percent: u8, measured: Option<&str>) -> Option<String> {
+        let on = match measured? {
+            "setting" => "con estos ajustes",
+            "knobs" => "en promedio al mover sus perillas",
+            "recording" => "la grabación",
+            _ => return None,
+        };
+        Some(format!("{percent}% igual al real ({on})"))
+    }
+}
+
 /// A recorded instrument, as the cloud library takes it.
 #[cfg_attr(not(desktop), allow(dead_code))]
 pub(super) struct Captured {
     pub name: String,
     pub source: String,
-    pub percent: Option<u8>,
+    pub alike: Option<Alike>,
     /// Its SFZ, and its samples in a folder beside it.
     pub files: Vec<(String, Vec<u8>)>,
     /// The friend's request it answers.
@@ -246,12 +305,12 @@ impl HoneydewApp {
         });
         let Some(path) = kept else { return };
         let alike = self.captured_likeness(&path, &what, &cut);
-        let percent = alike.map(|alike| (100.0 * alike).round() as u8);
+        let alike = alike.map(Alike::recording);
         let name = path.file_stem().unwrap_or_default().to_string_lossy();
         let mut lines = vec![format!("«{name}» quedó grabado")];
-        if let Some(percent) = percent {
+        if let Some(Alike { percent, .. }) = alike {
             self.files.note_likeness(&path, percent);
-            lines.push(format!("Se parece {percent}% al original"));
+            lines.push(format!("La grabación se parece {percent}% al original"));
         }
         #[cfg(desktop)]
         {
@@ -262,7 +321,7 @@ impl HoneydewApp {
             let uploads = self.cloud.upload_captured(Captured {
                 name: name.clone().into_owned(),
                 source: what.source,
-                percent,
+                alike,
                 files: files.collect(),
                 request: match &what.asked {
                     Whose::Friend(request) => Some(request.clone()),

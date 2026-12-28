@@ -207,6 +207,14 @@ Plugins section redone (2026-12-28, branch `menu-plugins`). `cloud/site/plugins.
    Beats: a rack whose plugin is missing plays its recorded copy, else another preset of that plugin, else a built-in
    sound of its kind (`render_beat_with`, `instead` in `beats.js`), and says so; the saved beat keeps the original.
 
+Likeness percents say what they were measured on (2026-12-28): `plugins.measured` in `cloud/schema.sql`, `Alike` in
+   `src/app/capture.rs`, the words in `ycLib.likeness` (web) and `Alike::says` (Mac). `setting`: this very preset against
+   the plugin; `knobs`: an effect's average with its knobs moved about; `recording`: a recorded instrument. An effect's is
+   the share of what the plugin does (0 = a copy that does nothing), an equalizer's too: Pro-Q 4 is 77%, not the 84% its
+   map holds, which counted the 32% that the untouched voice has already. Never give a preset its map's percent. An
+   instrument's map gives none: its check moves 1 to 4 knobs and says nothing of real presets (Twin 2: 82% and 31%).
+   What was not measured says so. The server drops a preset's percent from apps that don't say what it is of.
+
 ## Task details
 
 ### 5. "Canción desde un beat"

@@ -307,6 +307,16 @@ const ycLib = (() => {
     };
   }
 
+  // How like the original a plugin of the library is, and what that was measured on: the numbers don't compare without it.
+  // An effect's is a share of what the real one does: a copy that does nothing is 0.
+  function likeness({ percent, measured, presetHash, source, name, fx }) {
+    if (percent != null && measured === "setting") return fx ? `Hace el ${percent}% de lo que hace el real con estos ajustes` : `${percent}% igual al real en este sonido`;
+    if (percent != null && measured === "knobs") return `Hace el ${percent}% de lo que hace el real, en promedio al mover sus perillas`;
+    if (percent != null && measured === "recording") return `Grabación ${percent}% igual al real`;
+    // Our own Autotune has no original.
+    return presetHash && (source !== "Skatotune" || /^Copia de /.test(name)) ? "Parecido con el real sin medir" : "";
+  }
+
   // The instruments a picked file holds: a .sf2 itself, or each .sfz and .sf2 of a .zip. `files(name)` gives an
   // instrument's files, under `name`, as `plugins` keeps them.
   async function instruments(file) {
@@ -384,5 +394,5 @@ const ycLib = (() => {
     return files;
   }
 
-  return { instruments, noteInstrument, AUDIO, PROJECTS, ext, base, stem, sha256, readZip, writeZip, uploadBlobs, getBlob, each };
+  return { likeness, instruments, noteInstrument, AUDIO, PROJECTS, ext, base, stem, sha256, readZip, writeZip, uploadBlobs, getBlob, each };
 })();
