@@ -3324,9 +3324,13 @@ globalThis.ycBeats = (() => {
     document.getElementById("yc-keep").hidden = true;
   }
 
+  let driveOnly = null; // signed out, but with the user's Drive (functions/_google.js, the pass)
   async function api(path, init = {}) {
     const res = await fetch(`api/${path}`, { credentials: "same-origin", ...init });
     if (res.status === 401) {
+      // In with the Drive alone: the same as with the cloud away.
+      driveOnly ??= await ycLib.away("me").then(() => true, () => false);
+      if (driveOnly) throw Object.assign(new Error("Entraste solo con tu Google Drive"), { status: 503 });
       location.href = "./";
       throw new Error("Inicia sesión");
     }

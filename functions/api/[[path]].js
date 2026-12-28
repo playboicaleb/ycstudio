@@ -619,6 +619,7 @@ async function away(request, env, [, kind, id, sub]) {
   const { method } = request;
   const query = Object.fromEntries(new URL(request.url).searchParams);
   try {
+    if (kind === "me" && method === "GET") return json({ user: { id: pass.user, username: pass.name } });
     if (kind === "songs" && !id && method === "GET") return json(await inDrive.awaySongs(env, pass));
     if (kind === "songs" && id && method === "GET") return json({ song: await inDrive.awaySong(env, pass, id) });
     if (kind === "files" && id && method === "GET") return new Response(await inDrive.awayFile(env, pass, id), { headers: { "content-type": "application/octet-stream", "cache-control": "no-store" } });
@@ -1093,14 +1094,29 @@ async function googleStatus(env, user) {
 
 async function googleConnect(request, env) {
   if (!google.configured(env)) fail(503, "Google Drive todavía no está configurado");
-  if (!sessionToken(request)) fail(401, "Inicia sesión");
-  return Response.redirect(await google.connectUrl(env, request, sessionToken(request)), 302);
+  const asker = askerOf(request) ?? bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
+  const headers = new Headers({ location: await google.connectUrl(env, request, asker) });
+  const keep = (name, value) => headers.append("set-cookie", `${name}=${value}; Path=/api/google; HttpOnly; Secure; SameSite=Lax; Max-Age=${value ? 900 : 0}`);
+  if (!askerOf(request)) keep("yc_asker", asker);
+  // The Mac app waits for the answer at `<port>.<its secret>` of the same computer.
+  const app = new URL(request.url).searchParams.get("app") ?? "";
+  keep("yc_app", APP.test(app) ? app : "");
+  return new Response(null, { status: 302, headers });
 }
+const APP = /^\d{4,5}\.[0-9a-f]{32}$/;
+// Who asked Google: the session, or for someone signed out a cookie made for that question.
+const askerOf = (request) => sessionToken(request) ?? /(?:^|;\s*)yc_asker=([0-9a-f]{64})/.exec(request.headers.get("cookie") || "")?.[1];
 
 async function googleCallback(request, env, user) {
-  // Nobody told by the session: only its database being away lets the Drive say whose it is.
-  if (!user && google.configured(env) && sessionToken(request) && (await currentUser(env, request).then(() => false, isAway))) {
-    const { pass, why } = await google.connectAway(env, request, sessionToken(request)).catch((err) => (console.error(err), { why: "error" }));
+  // For the Mac app, signed out, or with the database away: in with the Drive alone.
+  const app = /(?:^|;\s*)yc_app=([^;]+)/.exec(request.headers.get("cookie") || "")?.[1];
+  if ((app || !user) && google.configured(env) && askerOf(request)) {
+    const { pass, why } = await google.connectAway(env, request, askerOf(request)).catch((err) => (console.error(err), { why: "error" }));
+    if (APP.test(app)) {
+      const [port, secret] = app.split(".");
+      const location = `http://127.0.0.1:${port}/${secret}?${new URLSearchParams(pass ? { pass } : { why })}`;
+      return new Response(null, { status: 302, headers: { location, "set-cookie": "yc_app=; Path=/api/google; HttpOnly; Secure; SameSite=Lax; Max-Age=0" } });
+    }
     return new Response(null, { status: 302, headers: { location: `${new URL(request.url).origin}/?drive=${why ?? "away"}`, ...(pass && { "set-cookie": google.passCookie(pass) }) } });
   }
   const how = !user || !google.configured(env) ? "no" : await google.connect(env, request, sessionToken(request), user).catch((err) => (console.error(err), "error"));
