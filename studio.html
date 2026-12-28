@@ -198,6 +198,26 @@ const ycLib = (() => {
     return out;
   }
 
+  // ---- The database away (functions/_songs.js): the user's songs in their own Drive ----
+
+  const away = async (path, init) => {
+    const res = await fetch(`api/away/${path}`, { credentials: "same-origin", ...init });
+    if (res.ok) return res;
+    const { error } = await res.json().catch(() => ({}));
+    throw Object.assign(new Error(error || `Error ${res.status}`), { status: res.status });
+  };
+  // A sound by its parts' files.
+  async function awaySound(files) {
+    const parts = await each(files, 4, async (id) => (await retry(() => away(`files/${id}`))).blob());
+    return new Uint8Array(await new Blob(parts).arrayBuffer());
+  }
+  // Uploads a sound; returns its parts' files.
+  const awayUpload = ({ hash, bytes }) =>
+    each([...Array(Math.max(1, Math.ceil(bytes.length / PART))).keys()], 4, async (idx) => {
+      const body = bytes.subarray(idx * PART, (idx + 1) * PART);
+      return (await (await retry(() => away(`parts/${hash}/${idx}`, { method: "PUT", body }))).json()).file;
+    });
+
   // ---- "Desde un audio": one recorded note as an instrument ----
 
   // The pitch of `x` at `rate` in Hz, or null without one: the normalised difference of YIN, whose first deep dip is the
@@ -400,7 +420,7 @@ const ycLib = (() => {
     return files;
   }
 
-  return { likeness, instruments, noteInstrument, AUDIO, PROJECTS, ext, base, stem, sha256, readZip, writeZip, uploadBlobs, getBlob, each };
+  return { likeness, instruments, noteInstrument, AUDIO, PROJECTS, ext, base, stem, sha256, readZip, writeZip, uploadBlobs, getBlob, each, away, awaySound, awayUpload };
 })();
 // "Beats": pages of ready-made drums and melodies, by genre and tempo. The library shows them in its Beats tab
 // (`ycBeats.mount`) and the editor in a sheet over the song (`ycBeats.studio`), so both pages load this file inline
@@ -3220,9 +3240,10 @@ globalThis.ycBeats = (() => {
   // A plugin opened from the library to play it (`?plugin=<id>`, no song): nothing is saved until `Guardar canción`.
   let trying = !songId && params.has("plugin");
   let tried = null; // the newest autosave, held back meanwhile
-  let triedName = ""; // the plugin's preset, for the song made of it
+  let triedName = params.get("name") || ""; // the plugin's preset, for the song made of it, or the name given to a new song
   const known = new Map(); // file name in the editor, without its extension → cloud song id
   const key = (name) => (name ? ycLib.stem(name) : name);
+  let songName = null; // the name it has in the library
   let boundName = null; // the editor's file name for `songId`, once known
 
   // ---- No page zoom ----
@@ -3319,8 +3340,8 @@ globalThis.ycBeats = (() => {
     return res;
   }
 
-  // The cloud song a save of the editor's file `name` goes to.
-  async function target(name) {
+  // The cloud song a save of the editor's file `name` goes to, made with `create(name)` when there is none.
+  async function target(name, create = createSong) {
     if (!name) name = boundName;
     if (name && known.has(key(name))) return known.get(key(name));
     if (songId && !boundName) {
@@ -3330,19 +3351,25 @@ globalThis.ycBeats = (() => {
       }
       return songId;
     }
-    const res = await api("songs", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ name: name || triedName || "Nueva canción", folder: currentFolder, ext: (name || "").split(".").pop() || "flm" }),
-    });
-    const { song } = await res.json();
-    songId = song.id;
+    songId = await create(name);
     readOnly = false;
     boundName = name;
     if (name) known.set(key(name), songId);
     history.replaceState(null, "", `?song=${encodeURIComponent(songId)}`);
     return songId;
   }
+
+  async function createSong(name) {
+    const res = await api("songs", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: name || triedName || "Nueva canción", folder: currentFolder, ext: (name || "").split(".").pop() || "flm" }),
+    });
+    return (await res.json()).song.id;
+  }
+
+  // The editor's untitled names ("New Song (2).flm") keep the name the song has in the library.
+  const titled = (name) => name && !/^New Song( \(\d+\))?\.flm$/.test(name);
 
   // `sounds`: the list that goes with these bytes, where it is not what the editor last said.
   async function upload({ name, bytes, sounds }) {
@@ -3351,8 +3378,7 @@ globalThis.ycBeats = (() => {
     const manifest = await soundsManifest(sounds);
     const res = await api(`songs/${encodeURIComponent(id)}/file`, {
       method: "PUT",
-      // The editor's untitled names ("New Song (2).flm") keep the name the song has in the library.
-      headers: { "content-type": "application/octet-stream", ...(name && !/^New Song( \(\d+\))?\.flm$/.test(name) ? { "x-file-name": encodeURIComponent(name) } : {}) },
+      headers: { "content-type": "application/octet-stream", ...(titled(name) ? { "x-file-name": encodeURIComponent(name) } : {}) },
       body: bytes,
     });
     versions.set(id, (await res.json()).song?.updated);
@@ -3391,8 +3417,87 @@ globalThis.ycBeats = (() => {
   async function keepCopy({ name, bytes, sounds }) {
     const id = known.get(key(name || boundName)) || (boundName ? null : songId);
     if (!id || readOnly) return;
-    const copy = { id, name, bytes, sounds: sounds || listed(), files: [...unsent.values()], base: versions.get(id), at: Date.now() };
+    const copy = { id, name, bytes, sounds: sounds || listed(), files: [...unsent.values()], base: visits.has(id) ? Number(visits.get(id).base.split(",").at(-1)) : versions.get(id), at: Date.now() };
     await copies("readwrite", (s) => s.put(copy)).catch(() => {});
+  }
+
+  // ---- The cloud away: songs in the user's own Drive (functions/_songs.js) ----
+  // While its database does not answer, saves go to the Drive, and the database takes them in once it is back
+  // (`comeBack` here, or the library in any browser).
+  let away = false;
+  let backAt = 0; // when to ask again whether it is back
+  const BACK_MS = 5 * 60_000;
+  const visits = new Map(); // song id → { by, base, fresh, name }: what its saves away go on from
+  const driveFiles = new Map(); // SHA-256 → { size, files }, for the sounds whose Drive files are known
+  let openedSounds = null; // the list the song opened with
+  let lost = []; // those of them that could not be brought: the song keeps them
+  const isAway = (err) => !err.status || err.status >= 500;
+
+  async function awaySong(id) {
+    const { song } = await (await ycLib.away(`songs/${encodeURIComponent(id)}`)).json();
+    for (const s of song.sounds) if (s.files.length) driveFiles.set(s.hash, s);
+    return song;
+  }
+  async function saveAway({ name, bytes, sounds }) {
+    if (readOnly) throw new Error("Esta canción es solo para ver");
+    const id = await target(name, async () => {
+      const id = crypto.randomUUID();
+      // Not a song yet if there is no Drive to keep it in.
+      await awaySong(id).catch((err) => {
+        if (err.status !== 404) throw err;
+      });
+      visits.set(id, { by: crypto.randomUUID(), base: "", fresh: 1, name: titled(name) ? ycLib.stem(name) : triedName || "Nueva canción" });
+      return id;
+    });
+    let visit = visits.get(id);
+    if (!visit) {
+      const there = await awaySong(id).catch((err) => {
+        if (err.status !== 404) throw err;
+      });
+      visit = { by: crypto.randomUUID(), base: String(versions.get(id) ?? there?.base ?? ""), fresh: "", name: there?.name ?? songName ?? "Canción" };
+      visits.set(id, visit);
+    }
+    await soundsDone;
+    for (const f of [...unsent.values()]) if (!driveFiles.has(f.hash)) driveFiles.set(f.hash, { size: f.bytes.length, files: await ycLib.awayUpload(f) });
+    const list = (sounds || listed() || openedSounds || []).map(({ path, hash }) => ({ path, hash, size: driveFiles.get(hash)?.size ?? 0, files: driveFiles.get(hash)?.files ?? [] }));
+    if (titled(name)) visit.name = ycLib.stem(name);
+    const head = new TextEncoder().encode(JSON.stringify(list));
+    const query = new URLSearchParams({ list: head.length, by: visit.by, base: visit.base, fresh: visit.fresh, name: visit.name, dir: currentFolder ?? "" });
+    const { updated } = await (await ycLib.away(`songs/${encodeURIComponent(id)}?${query}`, { method: "PUT", body: new Blob([head, bytes]) })).json();
+    visit.base = `${visit.base.split(",")[0]},${updated}`;
+    if (!away) backAt = Date.now() + BACK_MS;
+    away = true;
+    await copies("readwrite", (s) => s.delete(id)).catch(() => {});
+  }
+  // Asks the database to take in what was saved away. Stays `away` while it does not answer.
+  async function comeBack() {
+    let said;
+    backAt = Date.now() + BACK_MS;
+    try {
+      for (const [id, visit] of visits) {
+        const { brought } = await (await api(`drive-songs?song=${encodeURIComponent(id)}`, { method: "POST" })).json();
+        const copy = brought.find((b) => b.copy)?.copy;
+        // It changed there meanwhile: what is open here goes on as a song of its own.
+        if (copy) {
+          for (const [name, song] of known) if (song === id) known.set(name, copy);
+          if (songId === id) songId = copy;
+          history.replaceState(null, "", `?song=${encodeURIComponent(songId)}`);
+          said = "La canción cambió en otro lado: esta es ahora una copia «(sin conexión)»";
+        }
+        const { song } = await (await api(`songs/${encodeURIComponent(copy || id)}`)).json();
+        // Google may take a moment to find a file just made.
+        if (!brought.length && song.updated < Number(visit.base.split(",").at(-1))) return;
+        versions.set(song.id, song.updated);
+        // Its sounds are in the database's list now.
+        for (const s of song.sounds) unsent.delete(s.hash);
+        visits.delete(id);
+      }
+    } catch (err) {
+      if (!isAway(err)) setStatus(`La nube volvió, pero no tomó la canción: ${err.message}. Sigue en tu Drive.`, true);
+      return;
+    }
+    away = false;
+    return said;
   }
 
   // ---- The sounds a song plays: hashed, uploaded once, and listed with the song ----
@@ -3418,7 +3523,7 @@ globalThis.ycBeats = (() => {
     await ycLib.uploadBlobs(files, (done, total) => setStatus(`Subiendo sonidos ${Math.floor((100 * done) / total)}%`));
     files.forEach((f) => unsent.delete(f.hash));
   }
-  const listed = () => soundPaths && soundPaths.filter((p) => pathHash.has(p)).map((path) => ({ path, hash: pathHash.get(path) }));
+  const listed = () => soundPaths && [...soundPaths.filter((p) => pathHash.has(p)).map((path) => ({ path, hash: pathHash.get(path) })), ...lost.filter((s) => !soundPaths.includes(s.path) || !pathHash.has(s.path))];
   async function soundsManifest(sounds) {
     if (!sounds && !soundPaths) return null;
     await soundsDone;
@@ -3477,21 +3582,39 @@ globalThis.ycBeats = (() => {
     while (waiting) {
       const job = waiting;
       waiting = null;
-      setStatus("Guardando…");
+      if (job.bytes) setStatus("Guardando…");
       try {
-        await upload(job);
-        saved();
+        await store(job);
       } catch (err) {
         await notSaved(job, err);
       }
     }
     running = null;
   }
-  function saved() {
+  // Saves in the cloud or, while it is away, in the Drive. A job without bytes only asks whether it is back.
+  async function store(job) {
+    const said = away && Date.now() >= backAt ? await comeBack() : undefined;
+    if (!away) {
+      try {
+        if (job.bytes) await upload(job);
+        return saved(said);
+      } catch (err) {
+        if (!isAway(err)) throw err;
+        await saveAway(job).catch((why) => {
+          const how = why.status === 428 ? "Abre la Biblioteca en otra pestaña y entra con tu Google Drive, sin cerrar esta" : why.message;
+          throw Object.assign(new Error(`${err.message}. ${how}`), { status: err.status });
+        });
+      }
+    } else if (job.bytes) await saveAway(job);
+    saved("Guardado en tu Drive ✓");
+    clearTimeout(retryTimer);
+    retryTimer = setTimeout(() => waiting || queue({}), BACK_MS);
+  }
+  function saved(text = "Guardado en la nube ✓") {
     unsaved = null;
     leaving = false;
     clearTimeout(retryTimer);
-    setStatus("Guardado en la nube ✓");
+    setStatus(text);
   }
   async function notSaved(job, err) {
     unsaved = job;
@@ -3518,13 +3641,13 @@ globalThis.ycBeats = (() => {
       }
       await flush();
       setStatus("Guardando…");
+      const job = { name, bytes: bytes.slice() };
       try {
-        await upload({ name, bytes });
+        await store(job);
       } catch (err) {
-        await notSaved({ name, bytes: bytes.slice() }, err);
+        await notSaved(job, err);
         throw err;
       }
-      saved();
       return { name };
     },
     // The channel rack has the transport bar at the bottom: the button goes up beside `Agregar sonido`.
@@ -3686,8 +3809,9 @@ globalThis.ycBeats = (() => {
   async function open() {
     if (!songId) return;
     try {
-      const meta = (await (await api(`songs/${encodeURIComponent(songId)}`)).json()).song;
-      versions.set(songId, meta.updated);
+      const { meta, file: projectFile } = await openMeta();
+      openedSounds = meta.sounds;
+      songName = meta.name;
       const copy = meta.access === "read" ? null : await unsavedCopy(meta);
       readOnly = meta.access === "read";
       currentFolder = meta.access === "own" ? meta.folder_id : currentFolder;
@@ -3719,7 +3843,7 @@ globalThis.ycBeats = (() => {
         if (started) setStatus(readOnly ? "Solo lectura" : "Nueva canción");
         return;
       }
-      const bytes = copy ? copy.bytes : new Uint8Array(await (await api(`songs/${encodeURIComponent(songId)}/file`)).arrayBuffer());
+      const bytes = copy ? copy.bytes : new Uint8Array(await (await projectFile()).arrayBuffer());
       if (copy) {
         meta.ext = "flm"; // what the editor saves
         meta.sounds = copy.sounds || meta.sounds;
@@ -3733,7 +3857,8 @@ globalThis.ycBeats = (() => {
         let done = 0;
         const own = `Unzipped songs/${meta.name}/`;
         const sounds = await ycLib.each(meta.sounds, 6, async (s) => {
-          const data = unsent.get(s.hash)?.bytes || (await ycLib.getBlob(s.hash));
+          const data = unsent.get(s.hash)?.bytes || (away ? await awayBytes(s) : await ycLib.getBlob(s.hash));
+          if (!data) return;
           setStatus(`Bajando sonidos ${++done}/${meta.sounds.length}…`);
           // Paths already inside this song's own folder go back to where the ZIP puts them.
           const path = s.path.startsWith(own) ? s.path.slice(own.length) : s.path;
@@ -3741,23 +3866,58 @@ globalThis.ycBeats = (() => {
         });
         const songPath = `${meta.name}.${meta.ext}`;
         name = `${meta.name}.zip`;
-        file = new File([ycLib.writeZip([{ path: songPath, bytes }, ...sounds])], name, { type: "application/zip" });
+        file = new File([ycLib.writeZip([{ path: songPath, bytes }, ...sounds.filter(Boolean)])], name, { type: "application/zip" });
       }
       boundName = name;
       known.set(key(name), songId);
       await editorReady();
       dropFile(file);
       if (copy) return queue({ name: copy.name, bytes, sounds: copy.sounds });
-      setStatus(readOnly ? "Solo lectura" : "Guardado en la nube ✓");
+      if (lost.length) return setStatus(`Faltan ${lost.length} sonidos: ${lost.length === 1 ? "no está" : "no están"} en tu Drive. Vuelven con la nube.`, true);
+      setStatus(readOnly ? "Solo lectura" : away ? "Abierta de tu Drive ✓" : "Guardado en la nube ✓");
     } catch (err) {
       setStatus(`No se abrió: ${err.message}`, true);
     }
   }
 
+  // What the song is and how to read its project: from the cloud, else from the user's Drive, else this browser's copy.
+  async function openMeta() {
+    const path = `songs/${encodeURIComponent(songId)}`;
+    const read = async () => (await (await api(path)).json()).song;
+    try {
+      // What was saved with the cloud away comes in first.
+      const back = api(`drive-songs?song=${encodeURIComponent(songId)}`, { method: "POST", signal: AbortSignal.timeout?.(6000) }).then((res) => res.json()).catch(() => ({ brought: [] }));
+      let meta = await read();
+      const { brought } = await back;
+      if (brought.length) meta = await read();
+      versions.set(songId, meta.updated);
+      return { meta, file: () => api(`${path}/file`) };
+    } catch (err) {
+      if (!isAway(err)) throw err;
+      away = true;
+      backAt = Date.now() + BACK_MS;
+      try {
+        const song = await awaySong(songId);
+        visits.set(songId, { by: song.by || crypto.randomUUID(), base: song.base, fresh: song.fresh ? 1 : "", name: song.name });
+        return { meta: { ...song, access: "own", seen: [song.updated, ...song.base.split(",").map(Number)] }, file: () => ycLib.away(`files/${song.file}`) };
+      } catch (why) {
+        const copy = await copies("readonly", (s) => s.get(songId)).catch(() => null);
+        if (!copy) throw why.status === 428 ? new Error(`${err.message}. Vuelve a la Biblioteca y entra con tu Google Drive`) : why;
+        return { meta: { id: songId, name: ycLib.stem(copy.name || "Canción"), ext: "flm", access: "own", size: copy.bytes.length, updated: copy.base, sounds: copy.sounds || [] } };
+      }
+    }
+  }
+  // A sound of the song from the Drive; one that is not there stays in the song's list (`lost`).
+  async function awayBytes(s) {
+    const data = s.files?.length ? await ycLib.awaySound(s.files).catch(() => null) : null;
+    if (!data) lost.push({ path: s.path, hash: s.hash });
+    return data;
+  }
+
   // The song's changes that an earlier visit could not save; where the cloud's song changed since, the user picks.
   async function unsavedCopy(meta) {
     const copy = await copies("readonly", (s) => s.get(meta.id)).catch(() => null);
-    if (!copy || copy.base === meta.updated) return copy;
+    if (!copy || (meta.seen ?? [meta.updated]).includes(copy.base)) return copy;
     const when = new Date(copy.at).toLocaleString("es");
     const mine = confirm(`Hay cambios tuyos del ${when} que no se guardaron, y la canción de la nube cambió después. ¿Abrir tus cambios? Con Cancelar se abre la de la nube y los tuyos se borran.`);
     if (mine) return copy;

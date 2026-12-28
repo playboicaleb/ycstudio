@@ -3,6 +3,7 @@
 // everything inside it) to one other user, to read or to edit.
 
 import * as google from "../_google.js";
+import * as inDrive from "../_songs.js";
 
 const SESSION_DAYS = 60;
 const CHUNK = 1_000_000; // bytes per song_chunks row, under D1's 2 MB per row
@@ -13,15 +14,34 @@ const SONG_EXTS = ["flm", "flp", "mid", "zip"];
 export async function onRequest(ctx) {
   const { request, env, params } = ctx;
   const path = params.path || [];
+  // What the answer does not wait for.
+  const later = (work) => ctx.waitUntil(work.catch((err) => console.error(err)));
   try {
-    const user = await currentUser(env, request);
-    const res = await route(request, env, path, user);
-    return res;
+    if (path[0] === "away") return await away(request, env, path);
+    const user = await currentUser(env, request).catch((err) => {
+      if (path[0] === "google" && ["connect", "callback"].includes(path[1]) && isAway(err)) return null;
+      throw err;
+    });
+    const res = await route(request, env, path, user, later);
+    return user ? await withPass(request, env, path, user, res) : res;
   } catch (err) {
     if (err instanceof HttpError) return json({ error: err.message }, err.status);
     console.error(err);
+    if (isAway(err)) return json({ error: AWAY, away: true }, 503);
     return json({ error: "Error del servidor" }, 500);
   }
+}
+
+// The database does not answer: past its free reads of the day, or down. A query of ours that is wrong is not that.
+const isAway = (err) => /\bD1_|D1 DB/.test(String(err?.message)) && !/no such|syntax error|constraint|SQLITE_(ERROR|CONSTRAINT|MISMATCH)/i.test(err.message);
+const AWAY = "La nube de YC Studio no responde o llegó a su límite de hoy";
+
+// Whoever keeps songs in their Drive carries the way to it, for when the database is away (`away`).
+async function withPass(request, env, path, user, res) {
+  if (request.method !== "GET" || !["me", "library"].includes(path[0]) || !google.configured(env) || google.passIsFresh(request)) return res;
+  const pass = await google.passOf(env, user).catch(() => "");
+  if (pass) res.headers.append("set-cookie", google.passCookie(pass));
+  return res;
 }
 
 class HttpError extends Error {
@@ -58,7 +78,7 @@ function cleanName(name, max = 100) {
   return s.slice(0, max);
 }
 
-async function route(request, env, path, user) {
+async function route(request, env, path, user, later) {
   const [head, id, sub] = path;
   const method = request.method;
   if (head === "signup" && method === "POST") return signup(request, env);
@@ -69,11 +89,11 @@ async function route(request, env, path, user) {
   if (head === "drive-imports" && id && sub === "step" && method === "POST") return driveStep(request, env, user, id);
   // Google sends the browser back here, which needs a page and not an error's JSON.
   if (head === "google" && id === "callback" && method === "GET") return googleCallback(request, env, user);
+  if (head === "google" && id === "connect" && method === "GET") return googleConnect(request, env);
   if (!user) fail(401, "Inicia sesión");
   if (head === "google") {
     if (!id && method === "GET") return googleStatus(env, user);
     if (!id && method === "PATCH") return switchGoogle(request, env, user);
-    if (id === "connect" && method === "GET") return googleConnect(request, env);
     if (id === "move" && method === "POST") return moveToDrive(env, user);
   }
   if (head === "drive-imports") {
@@ -82,6 +102,7 @@ async function route(request, env, path, user) {
     if (id && !sub && method === "PATCH") return resumeDriveImport(env, user, id);
     if (id && !sub && method === "DELETE") return deleteDriveImport(env, user, id);
   }
+  if (head === "drive-songs" && !id && method === "POST") return driveSongs(request, env, user);
   if (head === "library" && method === "GET") return library(request, env, user);
   if (head === "folders") {
     if (!id && method === "POST") return createFolder(request, env, user);
@@ -94,7 +115,7 @@ async function route(request, env, path, user) {
     if (id && !sub && method === "PATCH") return updateSong(request, env, user, id);
     if (id && !sub && method === "DELETE") return deleteSong(env, user, id);
     if (id && sub === "file" && method === "GET") return getSongFile(env, user, id);
-    if (id && sub === "file" && method === "PUT") return putSongFile(request, env, user, id);
+    if (id && sub === "file" && method === "PUT") return putSongFile(request, env, user, id, later);
     if (id && sub === "duplicate" && method === "POST") return duplicateSong(env, user, id);
     if (id && sub === "backups" && method === "GET") return songBackups(env, user, id);
     if (id && sub === "backups" && method === "POST") return restoreSongBackup(env, user, id, Number(new URL(request.url).searchParams.get("t")));
@@ -112,7 +133,7 @@ async function route(request, env, path, user) {
     if (id && /^\d+$/.test(sub ?? "") && method === "GET") return getBlobPart(env, id, Number(sub));
     if (id && /^\d+$/.test(sub ?? "") && method === "PUT") return putBlobPart(request, env, user, id, Number(sub));
   }
-  if (head === "songs" && id && sub === "sounds" && method === "PUT") return putSongSounds(request, env, user, id);
+  if (head === "songs" && id && sub === "sounds" && method === "PUT") return putSongSounds(request, env, user, id, later);
   if (head === "sounds") {
     if (id === "all" && method === "GET") return allSounds(env, user);
     if (!id && method === "GET") return soundLibrary(request, env, user);
@@ -226,7 +247,10 @@ async function startSession(env, request, user) {
   await env.DB.prepare("INSERT INTO sessions (token, user_id, expires) VALUES (?, ?, ?)").bind(token, user.id, expires).run();
   const secure = new URL(request.url).protocol === "https:" ? "; Secure" : "";
   const cookie = `yc_session=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_DAYS * 86400}${secure}`;
-  return json({ user: { id: user.id, username: user.username } }, 200, { "set-cookie": cookie });
+  const res = json({ user: { id: user.id, username: user.username } }, 200, { "set-cookie": cookie });
+  // Another user's, on a browser that two use.
+  res.headers.append("set-cookie", google.passCookie(""));
+  return res;
 }
 
 function sessionToken(request) {
@@ -247,7 +271,9 @@ async function currentUser(env, request) {
 async function logout(request, env) {
   const token = sessionToken(request);
   if (token) await env.DB.prepare("DELETE FROM sessions WHERE token = ?").bind(token).run();
-  return json({ ok: true }, 200, { "set-cookie": "yc_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0" });
+  const res = json({ ok: true }, 200, { "set-cookie": "yc_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0" });
+  res.headers.append("set-cookie", google.passCookie(""));
+  return res;
 }
 
 // ---- Access ----
@@ -528,7 +554,7 @@ function sniffExt(bytes, fallback) {
 const BACKUP_EVERY = 3 * 60 * 1000; // at most one saved copy of a song's previous file per 3 minutes
 const BACKUPS_KEPT = 30;
 
-async function putSongFile(request, env, user, id) {
+async function putSongFile(request, env, user, id, later) {
   const song = await editableSong(env, user, id);
   const bytes = new Uint8Array(await request.arrayBuffer());
   if (!bytes.length) fail(400, "Archivo vacío");
@@ -538,12 +564,20 @@ async function putSongFile(request, env, user, id) {
   const ext = sniffExt(bytes, songExt(fileName, song.ext));
   const name = header ? cleanName(stem(fileName)) : song.name;
   const t = now();
+  // The last copy kept, for one every BACKUP_EVERY.
+  const last = await env.DB.prepare("SELECT max(created) t FROM song_backups WHERE song_id = ?").bind(id).first();
+  await env.DB.batch(fileStatements(env, { ...song, name }, bytes, ext, t, !(last?.t > t - BACKUP_EVERY)));
+  later(inDrive.mirror(env, id));
+  return json({ song: await readableSong(env, user, id) });
+}
+
+// The statements that make `bytes` the song's file, as of `t`; `keep`: with a copy of the one it replaces.
+function fileStatements(env, { id, name, ext: was, size }, bytes, ext, t, keep) {
   const statements = [];
   // Keeps the file being replaced, so a bad save (a song that failed to open, then autosaved) can be undone.
-  const last = await env.DB.prepare("SELECT max(created) t FROM song_backups WHERE song_id = ?").bind(id).first();
-  if (song.size && !(last?.t > t - BACKUP_EVERY)) {
+  if (size && keep) {
     statements.push(
-      env.DB.prepare("INSERT INTO song_backups (song_id, created, idx, ext, size, data) SELECT song_id, ?, idx, ?, ?, data FROM song_chunks WHERE song_id = ?").bind(t, song.ext, song.size, id),
+      env.DB.prepare("INSERT INTO song_backups (song_id, created, idx, ext, size, data) SELECT song_id, ?, idx, ?, ?, data FROM song_chunks WHERE song_id = ?").bind(t, was, size, id),
       env.DB.prepare(
         "DELETE FROM song_backups WHERE song_id = ? AND created NOT IN (SELECT DISTINCT created FROM song_backups WHERE song_id = ? ORDER BY created DESC LIMIT ?)",
       ).bind(id, id, BACKUPS_KEPT),
@@ -558,8 +592,52 @@ async function putSongFile(request, env, user, id) {
   statements.push(
     env.DB.prepare("UPDATE songs SET name = ?, ext = ?, size = ?, updated = ? WHERE id = ?").bind(name, ext, bytes.length, t, id),
   );
-  await env.DB.batch(statements);
-  return json({ song: await readableSong(env, user, id) });
+  return statements;
+}
+
+// ---- Songs in the owner's Drive too (_songs.js) ----
+
+// Brings what was saved in the Drive with the database away, and copies there what it lacks: `?song=` only the first,
+// for that song. Asked for when the library or a song opens, again while there are any `left`.
+async function driveSongs(request, env, user) {
+  if (!google.configured(env)) return json({ brought: [], left: 0 });
+  const only = new URL(request.url).searchParams.get("song");
+  if (only && !/^[A-Za-z0-9-]{1,60}$/.test(only)) fail(400, "Datos no válidos");
+  const brought = await inDrive.bringIn(env, user, only, {
+    keep: (song, bytes, t) => fileStatements(env, song, bytes, sniffExt(bytes, song.ext), t, true),
+    can: async (song) => ["own", "edit"].includes(await songAccess(env, user, song)),
+  });
+  if (only) return json({ brought, left: 0 });
+  const left = await inDrive.catchUp(env, user);
+  return json({ brought, left, drive: (await google.account(env, user.id))?.state ?? null });
+}
+
+// The same with the database away: only the Drive, by the pass that the browser keeps. No session is looked at.
+async function away(request, env, [, kind, id, sub]) {
+  const pass = google.configured(env) && (await google.readPass(env, request));
+  if (!pass) fail(428, "Entra con tu Google Drive");
+  const { method } = request;
+  const query = Object.fromEntries(new URL(request.url).searchParams);
+  try {
+    if (kind === "songs" && !id && method === "GET") return json(await inDrive.awaySongs(env, pass));
+    if (kind === "songs" && id && method === "GET") return json({ song: await inDrive.awaySong(env, pass, id) });
+    if (kind === "files" && id && method === "GET") return new Response(await inDrive.awayFile(env, pass, id), { headers: { "content-type": "application/octet-stream", "cache-control": "no-store" } });
+    if (kind === "parts" && id && sub && method === "PUT") return json(await inDrive.awayPart(env, pass, id, Number(sub), new Uint8Array(await request.arrayBuffer())), 201);
+    if (kind === "songs" && id && method === "PUT") {
+      // The project, after the list of its sounds and that one's length.
+      const all = new Uint8Array(await request.arrayBuffer());
+      const at = Number(query.list);
+      if (!(at > 0 && at < all.length) || all.length > MAX_SONG) fail(400, "Datos no válidos");
+      const sounds = JSON.parse(new TextDecoder().decode(all.subarray(0, at)));
+      const bytes = all.subarray(at);
+      return json(await inDrive.awaySave(env, pass, id, { ...query, sounds, name: cleanName(stem(query.name)), ext: sniffExt(bytes, "flm") }, bytes));
+    }
+  } catch (err) {
+    if (err instanceof HttpError) throw err;
+    if (err.status) fail(err.status, err.message);
+    throw err;
+  }
+  fail(404, "No existe");
 }
 
 // The saved copies of a song's earlier files, newest first.
@@ -1015,19 +1093,28 @@ async function googleStatus(env, user) {
 
 async function googleConnect(request, env) {
   if (!google.configured(env)) fail(503, "Google Drive todavía no está configurado");
+  if (!sessionToken(request)) fail(401, "Inicia sesión");
   return Response.redirect(await google.connectUrl(env, request, sessionToken(request)), 302);
 }
 
 async function googleCallback(request, env, user) {
+  // Nobody told by the session: only its database being away lets the Drive say whose it is.
+  if (!user && google.configured(env) && sessionToken(request) && (await currentUser(env, request).then(() => false, isAway))) {
+    const { pass, why } = await google.connectAway(env, request, sessionToken(request)).catch((err) => (console.error(err), { why: "error" }));
+    return new Response(null, { status: 302, headers: { location: `${new URL(request.url).origin}/?drive=${why ?? "away"}`, ...(pass && { "set-cookie": google.passCookie(pass) }) } });
+  }
   const how = !user || !google.configured(env) ? "no" : await google.connect(env, request, sessionToken(request), user).catch((err) => (console.error(err), "error"));
-  return Response.redirect(`${new URL(request.url).origin}/?drive=${how}`, 302);
+  // The next page asked for brings the pass of this connection.
+  return new Response(null, { status: 302, headers: { location: `${new URL(request.url).origin}/?drive=${how}`, "set-cookie": google.passCookie("") } });
 }
 
 // Whether new sounds go to the Drive. The connection stays either way: the sounds already there are read through it.
 async function switchGoogle(request, env, user) {
   const { on } = await body(request);
   await env.DB.prepare("UPDATE google_accounts SET state = ? WHERE user_id = ? AND state != 'lost'").bind(on ? "on" : "off", user.id).run();
-  return googleStatus(env, user);
+  const res = await googleStatus(env, user);
+  if (!on) res.headers.append("set-cookie", google.passCookie(""));
+  return res;
 }
 
 // The parts in the database of finished sounds that the user ?1 owns, in their library or in a song.
@@ -1065,7 +1152,7 @@ async function moveToDrive(env, user) {
 // those, and one that none of the user's things uses (it may be a friend's) to Otros. A job like an import's, one item a
 // part. Asked for each time the library opens, it looks at most every TIDY_EVERY.
 const TIDY = "tidy-";
-const TIDY_EVERY = 10 * 60_000;
+const TIDY_EVERY = 6 * 60 * 60_000; // it reads the rows of the whole library
 const PLACES = `WITH RECURSIVE
   dirs (id, path) AS (
     SELECT f.id, CASE WHEN p.folder_id IS NULL THEN 'Sonidos/' ELSE 'Plugins/' || replace(p.source, '/', '-') || '/' END || replace(f.name, '/', '-')
@@ -1248,11 +1335,14 @@ async function getBlob(env, hash) {
   return new Response(stream, { headers: { ...IMMUTABLE, "content-length": String(size) } });
 }
 
-async function putSongSounds(request, env, user, id) {
-  await editableSong(env, user, id);
+async function putSongSounds(request, env, user, id, later) {
+  const song = await editableSong(env, user, id);
   const { sounds } = await body(request);
   if (!Array.isArray(sounds) || sounds.length > 2000) fail(400, "Datos no válidos");
   for (const s of sounds) if (typeof s.path !== "string" || !s.path || s.path.length > 500 || !HASH.test(s.hash)) fail(400, "Datos no válidos");
+  // Most saves change none of them.
+  const said = (list) => JSON.stringify([...new Map(list.map((s) => [s.path, s.hash]))].sort());
+  if (said(sounds) === said(song.sounds)) return json({ ok: true });
   const { missing } = await (await missingBlobs(new Request("http://x", { method: "POST", body: JSON.stringify({ hashes: sounds.map((s) => s.hash) }) }), env)).json();
   if (missing.length) fail(409, "Faltan sonidos por subir");
   const statements = [env.DB.prepare("DELETE FROM song_sounds WHERE song_id = ?").bind(id)];
@@ -1260,6 +1350,10 @@ async function putSongSounds(request, env, user, id) {
     statements.push(env.DB.prepare("INSERT OR REPLACE INTO song_sounds (song_id, path, hash) VALUES (?, ?, ?)").bind(id, s.path, s.hash));
   }
   await env.DB.batch(statements);
+  later(
+    env.DB.prepare("INSERT INTO drive_songs (song_id, user_id, turn) VALUES (?, ?, 1) ON CONFLICT (song_id) DO UPDATE SET version = 0, turn = turn + 1")
+      .bind(id, song.owner_id).run().then(() => inDrive.mirror(env, id)),
+  );
   return json({ ok: true });
 }
 
