@@ -87,7 +87,7 @@ enum Action {
 }
 
 /// How many presets a trial of a bank records.
-const TRIAL: usize = 30;
+pub(super) const TRIAL: usize = 30;
 /// The room of a bank's two buttons beside its instrument.
 const BANK_BUTTONS: f32 = 270.;
 

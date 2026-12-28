@@ -240,6 +240,10 @@ Songs in the user's Drive too (2026-12-28): `cloud/functions/_songs.js`, `api/aw
    from the browser to a port of the same computer (`?app=<port>.<secret>`). That way in is no session: it opens the Drive
    only. Its test is ignored: it needs the API with a stand-in for Google. Sound kits, Beats and Plugins need D1. The library looks at how the Drive is laid out every 6 hours
    and not every 10 minutes: that read the rows of the whole library. Never tried on the real Google yet.
+`De mi Mac` (2026-12-28): in the web's Plugins, `+ Agregar`, the instruments of the paired Mac; one picked there has its
+   presets recorded by the Mac (`record_bank`, 30 or all) and put in the account. `macSheet` in `cloud/site/index.html`,
+   `ycMac` in `yc-lib.js` (the connection, shared with Discord), `browser_asks` in `src/app/discord.rs`. The Mac must be
+   signed in; recordings wait on its disk while D1 is away.
 
 ## Task details
 

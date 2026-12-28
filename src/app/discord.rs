@@ -23,6 +23,8 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
 mod bridge;
+use super::cloud::TRIAL;
+use bridge::Ask;
 
 const DEVELOPERS: &str = "https://discord.com/developers/applications";
 /// View Channel, Connect and Speak.
@@ -77,6 +79,8 @@ struct Bot {
 pub(super) struct Discord {
     bot: Arc<Bot>,
     bridge: Option<bridge::Bridge>,
+    /// How far a recording was when the browser was last told.
+    told: Option<Option<serde_json::Value>>,
     open: bool,
     /// The token field, cleared once stored.
     typed: String,
@@ -377,6 +381,15 @@ fn explain(error: &serenity::Error) -> String {
 
 const BAD_TOKEN: &str = "Discord no reconoce ese token. Copia uno nuevo con Reset Token.";
 
+/// This Mac's instruments, as the browser lists them. What a message of the relay holds is far more than any Mac has.
+fn instruments() -> Vec<serde_json::Value> {
+    (crate::plugins::available().into_iter())
+        .filter(|p| p.kind == crate::plugins::PluginKind::Instrument)
+        .take(400)
+        .map(|p| serde_json::json!({ "uid": p.uid, "name": p.name, "vendor": p.vendor, "format": p.format }))
+        .collect()
+}
+
 /// Every voice channel of the bot's servers, those with people first.
 fn rooms(context: &Context) -> Vec<Room> {
     let mut rooms = Vec::new();
@@ -488,8 +501,53 @@ impl MediaSource for Live {
 }
 
 impl HoneydewApp {
+    /// Each frame: what the user's browser asks of this Mac's plugins, and how far a recording is.
+    fn browser_asks(&mut self, ctx: &egui::Context) {
+        let Some(bridge) = &self.discord.bridge else {
+            return;
+        };
+        let asked = bridge.asked();
+        let mut now = self.bank_told();
+        let mut answers = Vec::new();
+        for ask in asked {
+            match ask {
+                Ask::Plugins => {
+                    answers.push(serde_json::json!({ "plugins": instruments() }));
+                    self.discord.told = None;
+                }
+                Ask::Stop => self.stop_bank(),
+                Ask::Record { uid, trial } => {
+                    let why = if self.cloud_away() {
+                        Some("YC Studio en la Mac no ha entrado a tu cuenta.".to_owned())
+                    } else if now.is_some() {
+                        Some("La Mac ya está grabando un plugin.".to_owned())
+                    } else {
+                        self.record_bank(ctx, &uid, trial.then_some(TRIAL));
+                        now = self.bank_told();
+                        // Why it did not start goes to who asked, not to a window nobody is at.
+                        (now.is_none()).then(|| {
+                            let lines = self.files.message.take().unwrap_or_default();
+                            lines.join(". ")
+                        })
+                    };
+                    if let Some(why) = why {
+                        answers.push(serde_json::json!({ "refused": why }));
+                    }
+                }
+            }
+        }
+        if self.discord.told.as_ref() != Some(&now) {
+            answers.push(serde_json::json!({ "recording": now }));
+            self.discord.told = Some(now);
+        }
+        if let Some(bridge) = &self.discord.bridge {
+            answers.into_iter().for_each(|a| bridge.answer(a));
+        }
+    }
+
     /// Each frame: the Discord sheet while it is open.
     pub(super) fn discord_ui(&mut self, ctx: &egui::Context) {
+        self.browser_asks(ctx);
         let discord = &mut self.discord;
         if discord.bridge.is_none() {
             discord.bridge = bridge::Bridge::resume(ctx, &discord.bot);
@@ -523,9 +581,7 @@ impl HoneydewApp {
 impl Discord {
     fn sheet(&mut self, ui: &mut egui::Ui) {
         self.bot_ui(ui);
-        if load_token().is_some() {
-            self.browser_ui(ui);
-        }
+        self.browser_ui(ui);
     }
 
     fn bot_ui(&mut self, ui: &mut egui::Ui) {
@@ -605,7 +661,7 @@ impl Discord {
         ui.separator();
         match self.bridge.as_ref().and_then(bridge::Bridge::code) {
             Some(Ok(code)) => {
-                ui.label("En YC Studio en el navegador toca Discord y escribe este código. Sirve una vez, por 10 minutos.");
+                ui.label("En YC Studio en el navegador toca Discord, o Plugins y + Agregar, y escribe este código. Sirve una vez, por 10 minutos.");
                 ui.label(egui::RichText::new(code).monospace().size(26.));
             }
             Some(Err(message)) => {

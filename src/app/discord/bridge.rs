@@ -20,10 +20,27 @@ const LETTERS: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 /// A browser that is gone longer than this ends the broadcast; a phone that changes networks comes back sooner.
 const GONE: Duration = Duration::from_secs(20);
 
+/// What the browser asks of the window: the plugins of this Mac, for its presets to be recorded.
+#[derive(Clone, Debug, PartialEq)]
+pub(in crate::app) enum Ask {
+    Plugins,
+    Record { uid: String, trial: bool },
+    Stop,
+}
+
+/// Between the bridge's thread and the window.
+#[derive(Default)]
+pub(super) struct Desk {
+    pub asks: Vec<Ask>,
+    /// The answers on their way to the browser.
+    pub answers: Vec<Value>,
+}
+
 type Code = Arc<Mutex<Option<Result<String, String>>>>;
 
 pub(super) struct Bridge {
     code: Code,
+    desk: Arc<Mutex<Desk>>,
     /// Dropped with the bridge, which ends its thread.
     _alive: oneshot::Sender<()>,
 }
@@ -43,6 +60,8 @@ impl Bridge {
     fn open(ctx: &egui::Context, bot: &Arc<Bot>, url: String) -> Self {
         let (alive, mut ended) = oneshot::channel();
         let (ctx, bot) = (ctx.clone(), bot.clone());
+        let desk = Arc::new(Mutex::new(Desk::default()));
+        let window = desk.clone();
         std::thread::spawn(move || {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -50,15 +69,24 @@ impl Bridge {
             let Ok(runtime) = runtime else { return };
             runtime.block_on(async {
                 tokio::select! {
-                    () = keep(&url, &ctx, &bot) => {}
+                    () = keep(&url, &ctx, &bot, &window) => {}
                     _ = &mut ended => {}
                 }
             });
         });
         Self {
             code: Code::default(),
+            desk,
             _alive: alive,
         }
+    }
+
+    pub fn asked(&self) -> Vec<Ask> {
+        std::mem::take(&mut super::lock(&self.desk).asks)
+    }
+
+    pub fn answer(&self, answer: Value) {
+        super::lock(&self.desk).answers.push(answer);
     }
 
     /// The code to type in the browser, or why there is none.
@@ -111,13 +139,13 @@ fn offer(key: &str) -> Option<String> {
 }
 
 /// Stays in the room, coming back whenever the connection drops.
-async fn keep(url: &str, ctx: &egui::Context, bot: &Arc<Bot>) {
+async fn keep(url: &str, ctx: &egui::Context, bot: &Arc<Bot>, desk: &Mutex<Desk>) {
     let mut wait = 2;
     // Whether the bot is at the browser's sound, and since when the browser is away.
     let mut guest = Guest::default();
     loop {
         let start = Instant::now();
-        let replaced = matches!(serve(url, ctx, bot, &mut guest).await, Ok(true));
+        let replaced = matches!(serve(url, ctx, bot, desk, &mut guest).await, Ok(true));
         guest.away.get_or_insert_with(Instant::now);
         // Another copy of the app took the place: leave it a good while, or the two would take turns.
         wait = match () {
@@ -153,6 +181,7 @@ async fn serve(
     url: &str,
     ctx: &egui::Context,
     bot: &Arc<Bot>,
+    desk: &Mutex<Desk>,
     guest: &mut Guest,
 ) -> Result<bool, Error> {
     let (socket, _) = tokio_tungstenite::connect_async(url).await?;
@@ -179,8 +208,16 @@ async fn serve(
                         }
                         if let Some(order) = said["do"].as_str() {
                             guest.away = None;
-                            told = None;
-                            obey(order, &said, ctx, bot, guest);
+                            match ask(&said) {
+                                Some(ask) => {
+                                    super::lock(desk).asks.push(ask);
+                                    ctx.request_repaint();
+                                }
+                                None => {
+                                    told = None;
+                                    obey(order, &said, ctx, bot, guest);
+                                }
+                            }
                         }
                     }
                     Some(Ok(Message::Close(why))) => {
@@ -201,6 +238,13 @@ async fn serve(
                     pinged = Instant::now();
                     send.send("ping".into()).await?;
                 }
+                // With no browser there, what it would be told is stale by the time it comes back.
+                let answers = std::mem::take(&mut super::lock(desk).answers);
+                if guest.away.is_none() {
+                    for answer in answers {
+                        send.send(answer.to_string().into()).await?;
+                    }
+                }
                 if guest.away.is_none() && guest.playing {
                     let now = bot.status();
                     if told.as_ref() != Some(&now) {
@@ -214,7 +258,20 @@ async fn serve(
     }
 }
 
-/// What the browser asks.
+/// What of the browser's is for the window.
+fn ask(said: &Value) -> Option<Ask> {
+    match said["do"].as_str()? {
+        "plugins" => Some(Ask::Plugins),
+        "record" => Some(Ask::Record {
+            uid: said["uid"].as_str()?.to_owned(),
+            trial: said["trial"].as_bool().unwrap_or(true),
+        }),
+        "stop-recording" => Some(Ask::Stop),
+        _ => None,
+    }
+}
+
+/// What the browser asks of the bot.
 fn obey(order: &str, said: &Value, ctx: &egui::Context, bot: &Arc<Bot>, guest: &mut Guest) {
     match order {
         // Asked again by a browser that came back: it is told how things stand.
@@ -295,6 +352,18 @@ mod tests {
         assert_eq!(decode(&data), Some((44_100, vec![0.0, 0.5, -1.0, 0.0])));
         assert_eq!(decode(&[1, 2]), None);
         assert_eq!(decode(&[0; 8]), None, "no such rate");
+    }
+
+    #[test]
+    fn what_is_for_the_window_goes_to_the_window() {
+        let record = json!({ "do": "record", "uid": "vst3:1", "trial": false });
+        let all = Ask::Record {
+            uid: "vst3:1".into(),
+            trial: false,
+        };
+        assert_eq!(ask(&record), Some(all));
+        assert_eq!(ask(&json!({ "do": "record" })), None, "of nothing");
+        assert_eq!(ask(&json!({ "do": "start" })), None);
     }
 
     /// Against the relay on this computer, with cloud/discord-relay/test.mjs as the browser.

@@ -1,82 +1,61 @@
 // `Conectar a Discord` in the web studio. A browser can't join Discord's voice, so the sound goes live to the user's
-// Mac, through a relay (cloud/discord-relay), and the Mac app's bot plays it. The Mac must be on with YC Studio open.
-// The two are paired once, with a code the Mac shows; the key it gives stays in this browser.
+// Mac (`ycMac` in yc-lib.js), whose bot plays it.
 (() => {
-  const RELAY = "yc-discord.demenciaemail.workers.dev";
-  const KEY = "yc-discord-room";
   const EVERY_MS = 50;
   // More than this waiting to leave (about 3 s of sound): the network does not keep up, and what is late is dropped.
   const MOST = 512 * 1024;
-  let socket = null;
-  let mac = false; // whether the Mac is there
   let state = { status: "off" }; // what the Mac says of its bot
   let wanted = false; // connected, or trying to be, because the user asked
   let error = "";
   let timer = 0;
-  let retry = 0;
   let sheet = null;
 
   const engine = () => globalThis.wasmBindings;
-  const send = (what) => socket?.readyState === 1 && socket.send(typeof what === "string" || what instanceof Uint8Array ? what : JSON.stringify(what));
-  const live = () => wanted && mac && state.status === "live";
-
-  function open() {
-    const key = localStorage.getItem(KEY);
-    if (!key) return;
-    const ws = new WebSocket(`wss://${RELAY}/room/${key}?as=phone`);
-    socket = ws;
-    ws.addEventListener("message", (e) => {
-      if (ws !== socket || typeof e.data !== "string" || e.data === "pong") return;
-      const said = JSON.parse(e.data);
-      if ("mac" in said) {
-        mac = said.mac;
-        if (mac && wanted) {
-          state = { status: "connecting" };
-          send({ do: "start" });
-        }
-      } else if (said.status) state = said;
-      if (state.status === "failed" || (state.status === "off" && mac)) wanted = false;
-      show();
-    });
-    ws.addEventListener("close", (e) => {
-      if (ws !== socket) return;
-      socket = null;
-      mac = false;
-      if (e.code === 4000) {
-        wanted = false;
-        error = "Se conectó desde otra pestaña u otro teléfono.";
-      }
-      clearTimeout(retry);
-      if (wanted) retry = setTimeout(() => wanted && !socket && open(), 2000);
-      show();
-    });
-  }
+  const live = () => wanted && ycMac.here && state.status === "live";
 
   function start() {
     error = "";
     wanted = true;
     state = { status: "connecting" };
-    if (socket?.readyState === 1 && mac) send({ do: "start" });
-    else if (!socket) open();
+    ycMac.open({
+      here(on) {
+        if (on) {
+          state = { status: "connecting" };
+          ycMac.send({ do: "start" });
+        }
+        show();
+      },
+      said(message) {
+        if (!message.status) return;
+        state = message;
+        if (state.status === "failed" || state.status === "off") {
+          wanted = false;
+          ycMac.close();
+        }
+        show();
+      },
+      replaced() {
+        wanted = false;
+        error = "Se conectó desde otra pestaña u otro teléfono.";
+        show();
+      },
+    });
     show();
   }
 
   function stop() {
-    send({ do: "stop" });
+    ycMac.send({ do: "stop" });
+    ycMac.close();
     wanted = false;
     state = { status: "off" };
-    const ws = socket;
-    socket = null;
-    mac = false;
-    ws?.close();
     show();
   }
 
   // The studio's sound since the last time, as 16-bit stereo after its rate.
   function pump() {
     const sound = engine()?.live_sound?.();
-    if (!sound?.length || !live() || socket.bufferedAmount > MOST) return;
-    send(sound);
+    if (!sound?.length || !live() || ycMac.waiting > MOST) return;
+    ycMac.send(sound);
   }
 
   function pumping(on) {
@@ -94,16 +73,8 @@
   }
 
   async function pair(code) {
-    code = code.toUpperCase().replace(/[^A-Z0-9]/g, "");
-    error = "";
     try {
-      if (code.length !== 8) throw Error("El código tiene 8 letras y números.");
-      const res = await fetch(`https://${RELAY}/code/${code}`).catch(() => {
-        throw Error("No hay conexión. Intenta otra vez.");
-      });
-      const key = await res.text();
-      if (!res.ok || !/^[0-9a-f]{32}$/.test(key)) throw Error("Ese código no sirve o ya venció. Saca otro en la Mac.");
-      localStorage.setItem(KEY, key);
+      await ycMac.pair(code);
       start();
     } catch (err) {
       error = err.message;
@@ -112,7 +83,7 @@
   }
 
   function content() {
-    if (!localStorage.getItem(KEY)) {
+    if (!ycMac.paired) {
       const input = Object.assign(document.createElement("input"), { placeholder: "Código", maxLength: 9, autocapitalize: "characters", autocomplete: "off" });
       const go = () => pair(input.value);
       input.addEventListener("keydown", (e) => e.key === "Enter" && go());
@@ -125,19 +96,19 @@
       ];
     }
     const cancel = button("Cancelar", stop);
-    if (wanted && !mac) return [line("Buscando tu Mac… Tiene que estar prendida, con YC Studio abierto."), cancel];
+    if (wanted && !ycMac.here) return [line("Buscando tu Mac… Tiene que estar prendida, con YC Studio abierto."), cancel];
     if (wanted && state.status === "live") {
       return [line(`En vivo en ${state.text}. Tus amigos escuchan lo que suena en el studio.`), button("Desconectar", stop)];
     }
     if (wanted && state.status === "choose") {
-      const rooms = state.rooms.map((r) => button(r.people ? `${r.name} (${r.people})` : r.name, () => send({ do: "join", room: r.id })));
+      const rooms = state.rooms.map((r) => button(r.people ? `${r.name} (${r.people})` : r.name, () => ycMac.send({ do: "join", room: r.id })));
       return [line("¿En qué canal de voz se escucha?"), ...rooms, cancel];
     }
     if (wanted && state.status === "noserver") return [line("El bot no está en ningún servidor. Agrégalo desde YC Studio en la Mac."), cancel];
     if (wanted) return [line("Conectando…"), cancel];
     const forget = button("Unir con otra Mac", () => {
       stop();
-      localStorage.removeItem(KEY);
+      ycMac.forget();
       show();
     });
     return [...(state.status === "failed" ? [line(state.text)] : []), button("Conectar a Discord", start, true), forget];
@@ -200,6 +171,4 @@
     const open = Object.assign(button("Discord", openSheet), { id: "yc-discord" });
     document.getElementById("yc-status").before(open);
   });
-  // The relay closes a quiet connection; the Mac keeps its own.
-  setInterval(() => send("ping"), 30_000);
 })();

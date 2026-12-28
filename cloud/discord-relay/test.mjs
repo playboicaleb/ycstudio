@@ -22,7 +22,7 @@ try {
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
   page.on("console", (m) => console.log("page:", m.text()));
   page.on("pageerror", (e) => console.log("page:", e.message));
-  const script = readFileSync(`${here}../site/discord.js`, "utf8").replace(/const RELAY = .*/, `const RELAY = "${at}";`).replaceAll("wss://", "ws://").replaceAll("https://$", "http://$");
+  const script = ["yc-lib.js", "discord.js"].map((f) => readFileSync(`${here}../site/${f}`, "utf8")).join("\n").replace(/const RELAY = .*/, `const RELAY = "${at}";`).replaceAll("wss://", "ws://").replaceAll("https://$", "http://$");
   await page.route(`http://${at}/studio`, (r) => r.fulfill({ contentType: "text/html; charset=utf-8", body: `<body style="background:#111"><div id="yc-bar"><span id="yc-status"></span></div><script>
     let on = false;
     globalThis.wasmBindings = { live_sound_on: (o) => (on = o), live_sound() {

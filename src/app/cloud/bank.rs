@@ -57,7 +57,12 @@ impl Drop for Banking {
 
 impl HoneydewApp {
     /// Starts on the presets of the installed instrument `uid`: all of them that are not recorded yet, or at most `trial`.
-    pub(super) fn record_bank(&mut self, ctx: &egui::Context, uid: &str, trial: Option<usize>) {
+    pub(in crate::app) fn record_bank(
+        &mut self,
+        ctx: &egui::Context,
+        uid: &str,
+        trial: Option<usize>,
+    ) {
         let Some(api) = self
             .cloud
             .api
@@ -158,6 +163,27 @@ impl HoneydewApp {
         if sent && cloud.tab == Tab::Plugins && cloud.pending.is_none() {
             cloud.list(ctx, String::new());
         }
+    }
+
+    /// The same for the user's browser (`app/discord/bridge.rs`).
+    pub(in crate::app) fn bank_told(&self) -> Option<serde_json::Value> {
+        let banking = self.cloud.banking.as_ref()?;
+        let done = banking.progress.lock().ok()?.clone();
+        Some(serde_json::json!({
+            "name": banking.name, "count": done.count, "recorded": done.recorded,
+            "leftOut": done.left_out, "failed": done.failed, "at": done.at,
+            "stopping": banking.stop.load(Ordering::Relaxed),
+        }))
+    }
+
+    pub(in crate::app) fn stop_bank(&self) {
+        if let Some(banking) = &self.cloud.banking {
+            banking.stop.store(true, Ordering::Relaxed);
+        }
+    }
+
+    pub(in crate::app) fn cloud_away(&self) -> bool {
+        self.cloud.api.is_none()
     }
 
     /// How far the bank under way is, and `Detener`.

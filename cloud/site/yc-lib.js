@@ -416,3 +416,73 @@ const ycLib = (() => {
 
   return { likeness, instruments, noteInstrument, AUDIO, PROJECTS, ext, base, stem, sha256, readZip, writeZip, uploadBlobs, getBlob, each, away, awaySound, awayUpload };
 })();
+
+// The user's Mac, through a relay (cloud/discord-relay): its bot plays the studio's sound in Discord (discord.js), and it
+// records its plugins (index.html). The Mac must be on with YC Studio open. This browser is paired with it once, by a
+// code the Mac shows; the key it gives stays here. One page at a time: a newer one takes the place.
+const ycMac = (() => {
+  const RELAY = "yc-discord.demenciaemail.workers.dev";
+  const KEY = "yc-discord-room";
+  let socket = null;
+  let hooks = null; // while a page wants the Mac: { here(on), said(message), replaced() }
+  let here = false;
+  let retry = 0;
+  let pings = 0;
+  const send = (what) => socket?.readyState === 1 && socket.send(typeof what === "string" || what instanceof Uint8Array ? what : JSON.stringify(what));
+  function join() {
+    const ws = new WebSocket(`wss://${RELAY}/room/${localStorage.getItem(KEY)}?as=phone`);
+    socket = ws;
+    ws.addEventListener("message", (e) => {
+      if (ws !== socket || typeof e.data !== "string" || e.data === "pong") return;
+      const message = JSON.parse(e.data);
+      if (!("mac" in message)) return hooks.said(message);
+      here = message.mac;
+      hooks.here(here);
+    });
+    ws.addEventListener("close", (e) => {
+      if (ws !== socket) return;
+      socket = null;
+      here = false;
+      const { replaced, here: tell } = hooks;
+      if (e.code === 4000) hooks = null;
+      else retry = setTimeout(join, 2000);
+      tell(false);
+      if (e.code === 4000) replaced();
+    });
+  }
+  return {
+    send,
+    get here() { return here; },
+    get paired() { return !!localStorage.getItem(KEY); },
+    get waiting() { return socket?.bufferedAmount ?? 0; }, // bytes yet to leave
+    async pair(code) {
+      code = code.toUpperCase().replace(/[^A-Z0-9]/g, "");
+      if (code.length !== 8) throw Error("El código tiene 8 letras y números.");
+      const res = await fetch(`https://${RELAY}/code/${code}`).catch(() => {
+        throw Error("No hay conexión. Intenta otra vez.");
+      });
+      const key = await res.text();
+      if (!res.ok || !/^[0-9a-f]{32}$/.test(key)) throw Error("Ese código no sirve o ya venció. Saca otro en la Mac.");
+      localStorage.setItem(KEY, key);
+    },
+    forget() {
+      this.close();
+      localStorage.removeItem(KEY);
+    },
+    open(to) {
+      this.close();
+      hooks = to;
+      // The relay closes a quiet connection.
+      pings = setInterval(() => send("ping"), 30_000);
+      join();
+    },
+    close() {
+      clearTimeout(retry);
+      clearInterval(pings);
+      const ws = socket;
+      socket = hooks = null;
+      here = false;
+      ws?.close();
+    },
+  };
+})();
