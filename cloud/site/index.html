@@ -433,7 +433,7 @@
     card.innerHTML = '<div class="head"><b></b><button type="button"></button></div><div class="progress"><div class="bar"><i></i></div><div class="row"><span></span><b></b></div></div>';
     const button = card.querySelector("button");
     let now = job;
-    const moves = /^(move|tidy)-/.test(job.id);
+    const moves = /^(move|tidy|sweep)-/.test(job.id);
     const update = (next) => {
       // Answers may come out of order.
       if (next.state === now.state && next.done + next.skipped < now.done + now.skipped) return;
@@ -476,6 +476,7 @@
       if (stopped || now.state !== "done") return;
       finish();
       if (job.id.startsWith("tidy-")) return toast(now.skipped ? "Algunos archivos de tu Drive quedaron sin ordenar. Se intenta otra vez solo." : "Tu Drive está ordenado ✓", 5000);
+      if (job.id.startsWith("sweep-")) return toast(now.skipped ? "Algunos archivos que nada usa no se pudieron borrar de tu Drive." : "Tu Drive quedó limpio ✓", 5000);
       if (moves) return toast(now.skipped ? "Una parte de tus sonidos no se pudo mover y sigue en YC Studio. Toca Mover otra vez." : "Tus sonidos están en tu Drive ✓", 6000);
       toast(`${now.name}: ${now.done} sonidos guardados ✓${now.skipped ? ` (${now.skipped} no se pudieron bajar)` : ""}`, 6000);
       if (state.kind === "sounds") load();

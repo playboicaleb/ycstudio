@@ -192,6 +192,8 @@ Update this file after each task (DONE + commit hash). The full task description
     Xpand!2's `.tfx` are not in. Tried on Linux with amsynth (`ycbank <plugin> <folder> --programs 20`, and the ignored
     test in `cloud/bank.rs`). NOT tried on the real Purity, which made no sound on the owner's Mac.
     "Keep only the knobs when they sound alike" is off on purpose (owner, 2026-12-27) until instruments map better.
+  Drive clean-up, 2026-12-27: a `sweep-<user>` job in `drive_imports` deletes Drive files that nothing uses (`SWEEP`, `UNUSED`
+  in `functions/api`). Nothing starts one: it is put in the database by hand, with the owner's yes to the list.
   Beats, 2026-12-27: the sound picker (`soundSheet`) lists sounds by kind, told from their names and folders (`sortOf`),
   not by folder; a new beat starts with no rows; `duplicate` copies a beat or melody on its page, or into the user's
   copies when they may not add there (a guest's keeps the sounds they were not shown: `from` in `putBeat`).

@@ -88,6 +88,10 @@ globalThis.fetch = async (input, init = {}) => {
     return bytes ? new Response(bytes) : answer({}, 404);
   }
   if (url.pathname.endsWith("/generateIds")) return answer({ ids: [`made${google.ids++}`] });
+  if (init.method === "DELETE") {
+    if (google.down) return answer({}, 503);
+    return google.files.delete(url.pathname.split("/").pop()) ? new Response(null, { status: 204 }) : answer({}, 404);
+  }
   if (init.method === "PATCH" || url.searchParams.get("fields")?.startsWith("parents")) {
     const id = url.pathname.split("/").pop();
     if (!google.files.has(id)) return answer({}, 404);
@@ -302,6 +306,39 @@ test("the Drive is laid out as the library is, and follows it", async () => {
   assert.equal(await tidy(), 0, "a file deleted there is not tried forever");
   google.files.set(file, bytes);
   assert.equal(await download(call, kick), kick);
+});
+
+test("what nothing uses is deleted from the Drive, and what came into use stays", async () => {
+  const call = await signUp("ana");
+  await connect(call);
+  const kept = await upload(call, noise(100, 1), "Kick.wav");
+  const stray = async (bytes) => {
+    await ok(await call("PUT", `blobs/${sha(bytes)}`, bytes));
+    return sha(bytes);
+  };
+  const [gone, late, inBeat] = [await stray(noise(1_500_000, 2)), await stray(noise(90, 3)), await stray(noise(90, 4))];
+  const { db } = env.DB;
+  const owner = db.prepare("SELECT id FROM users").get().id;
+  const parts = db.prepare("SELECT hash, idx, file_id FROM drive_chunks ORDER BY hash, idx").all();
+  db.prepare("INSERT INTO drive_imports (id, owner_id, token, name, total, created) VALUES (?, ?, 't', 'Limpiar', ?, 0)").run(`sweep-${owner}`, owner, parts.length);
+  const add = db.prepare("INSERT INTO drive_import_items (import_id, idx, drive_id, folder_id, name, part) VALUES (?, ?, ?, '', ?, ?)");
+  parts.forEach((p, i) => add.run(`sweep-${owner}`, i, p.hash, p.file_id, p.idx));
+  // Used since the list was made.
+  await ok(await call("POST", "sounds", { name: "Tarde.wav", hash: late }));
+  db.prepare("INSERT INTO beat_copies (user_id, id, data, updated) VALUES (?, 'x', ?, 0)").run(owner, JSON.stringify({ rows: [{ hash: inBeat }] }));
+  const step = () => call("POST", `drive-imports/sweep-${owner}/step`).then(ok);
+  google.down = true;
+  for (let i = 0; i < 5; i++) await step();
+  assert.equal(google.files.size, 5, "Google was away: later");
+  google.down = false;
+  db.exec("UPDATE drive_import_items SET lease = 0");
+  let last;
+  for (let i = 0; i < 5; i++) last = await step();
+  assert.deepEqual([last.import.state, last.import.done, last.import.skipped], ["done", 5, 0]);
+  assert.equal(google.files.size, 3);
+  assert.equal(await call("GET", `blobs/${gone}/info`).then((r) => r.status), 404);
+  for (const hash of [kept, late, inBeat]) assert.equal(await download(call, hash), hash);
+  assert.deepEqual([count("blobs"), count("drive_chunks")], [3, 3]);
 });
 
 test("without the secrets nothing changes", async () => {
