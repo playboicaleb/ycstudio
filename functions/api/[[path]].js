@@ -781,6 +781,7 @@ const DRIVE_TRIES = 8;
 const IMPORT_COLUMNS = "id, name, state, total, done, skipped";
 
 async function driveImports(env, user) {
+  await tidyDrive(env, user).catch((err) => console.error(err));
   const rows = await env.DB.prepare(`SELECT ${IMPORT_COLUMNS} FROM drive_imports WHERE owner_id = ? AND state != 'done' ORDER BY created`).bind(user.id).all();
   return json({ imports: rows.results });
 }
@@ -862,7 +863,8 @@ async function driveStep(request, env, user, id) {
   const mine = [id, item.idx];
   const drive = await storesInDrive(env, job.owner_id);
   const moves = id.startsWith(MOVE);
-  if (!moves && !drive && claimed.meta?.size_after > STORE_LIMIT) {
+  const tidies = id.startsWith(TIDY);
+  if (!moves && !tidies && !drive && claimed.meta?.size_after > STORE_LIMIT) {
     await env.DB.batch([
       env.DB.prepare("UPDATE drive_imports SET state = 'full' WHERE id = ?").bind(id),
       env.DB.prepare("UPDATE drive_import_items SET lease = 0 WHERE import_id = ? AND idx = ?").bind(...mine),
@@ -887,6 +889,20 @@ async function driveStep(request, env, user, id) {
         .run();
     return reply({ wait: true });
   };
+
+  if (tidies) {
+    const part = [item.drive_id, item.part, job.owner_id];
+    const kept = await env.DB.prepare("SELECT file_id FROM drive_chunks WHERE hash = ? AND idx = ? AND user_id = ?").bind(...part).first();
+    const row = await google.account(env, job.owner_id);
+    const how = kept && (row ? await google.placePart(env, row, kept.file_id, item.folder_id, item.name).catch(() => null) : null);
+    if (kept && !how) return again();
+    // One the user deleted from their Drive is not looked for again.
+    await env.DB.batch([
+      env.DB.prepare("UPDATE drive_chunks SET place = ? WHERE hash = ? AND idx = ? AND user_id = ?").bind(`${item.folder_id}/${item.name}`, ...part),
+      ...end(how === "gone" ? 2 : 1),
+    ]);
+    return reply();
+  }
 
   if (moves) {
     const part = [item.drive_id, item.part];
@@ -1022,6 +1038,57 @@ async function moveToDrive(env, user) {
     ).bind(user.id, id),
   ]);
   return json({ done: false, import: await job() });
+}
+
+// Lays the files in the user's Drive out as their library is: Sonidos, Plugins, Canciones and Beats, with the names they
+// have there; a file of several parts says which one each is. A sound used in more than one place goes to the first of
+// those, and one that none of the user's things uses (it may be a friend's) to Otros. A job like an import's, one item a
+// part. Asked for each time the library opens, it looks at most every TIDY_EVERY.
+const TIDY = "tidy-";
+const TIDY_EVERY = 10 * 60_000;
+const PLACES = `WITH RECURSIVE
+  dirs (id, path) AS (
+    SELECT f.id, CASE WHEN p.folder_id IS NULL THEN 'Sonidos/' ELSE 'Plugins/' || replace(p.source, '/', '-') || '/' END || replace(f.name, '/', '-')
+      FROM sound_folders f LEFT JOIN plugins p ON p.folder_id = f.id WHERE f.owner_id = ?1 AND f.parent_id IS NULL
+    UNION ALL SELECT f.id, d.path || '/' || replace(f.name, '/', '-') FROM sound_folders f JOIN dirs d ON f.parent_id = d.id),
+  uses (hash, dir, name, sort) AS (
+    SELECT s.hash, coalesce(d.path, 'Sonidos'), s.name, 1 FROM sounds s LEFT JOIN dirs d ON d.id = s.folder_id WHERE s.owner_id = ?1
+    UNION ALL SELECT s.hash, 'Canciones/' || replace(songs.name, '/', '-'), replace(s.path, rtrim(s.path, replace(s.path, '/', '')), ''), 2
+      FROM song_sounds s JOIN songs ON songs.id = s.song_id WHERE songs.owner_id = ?1
+    UNION ALL SELECT t.value ->> 'hash', 'Beats', coalesce(t.value ->> 'name', 'Sonido'), 3
+      FROM beats, json_tree(beats.data) t WHERE beats.owner_id = ?1 AND t.type = 'object' AND t.value ->> 'hash' IS NOT NULL),
+  first (hash, dir, name) AS (
+    SELECT hash, dir, name FROM (SELECT *, row_number() OVER (PARTITION BY hash ORDER BY sort, dir, name) AS n FROM uses) WHERE n = 1),
+  places (hash, part, dir, name, place) AS (
+    SELECT c.hash, c.idx, coalesce(f.dir, 'Otros'),
+      replace(coalesce(f.name, substr(c.hash, 1, 12)), '/', '-') ||
+        CASE WHEN b.size > ${CHUNK} THEN ' (parte ' || (c.idx + 1) || ' de ' || ((b.size + ${CHUNK - 1}) / ${CHUNK}) || ')' ELSE '' END,
+      c.place
+    FROM drive_chunks c JOIN blobs b ON b.hash = c.hash AND b.ready = 1 LEFT JOIN first f ON f.hash = c.hash WHERE c.user_id = ?1),
+  todo AS (SELECT * FROM places WHERE place IS NOT dir || '/' || name)`;
+
+async function tidyDrive(env, user) {
+  if (!google.configured(env)) return;
+  const t = now();
+  // One of two pages opened at once looks.
+  const due = await env.DB.prepare("UPDATE google_accounts SET tidied = ?1 WHERE user_id = ?2 AND state != 'lost' AND tidied < ?3 RETURNING user_id")
+    .bind(t, user.id, t - TIDY_EVERY)
+    .all();
+  if (!due.results.length) return;
+  const id = TIDY + user.id;
+  if (await env.DB.prepare("SELECT 1 FROM drive_imports WHERE owner_id = ? AND state = 'running'").bind(user.id).first()) return;
+  const { n } = await env.DB.prepare(`${PLACES} SELECT count(*) AS n FROM todo`).bind(user.id).first();
+  if (!n) return;
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM drive_imports WHERE id = ?").bind(id),
+    env.DB.prepare("INSERT INTO drive_imports (id, owner_id, token, name, total, created) VALUES (?, ?, ?, 'Ordenar tu Drive', ?, ?)").bind(
+      id, user.id, bytesToHex(crypto.getRandomValues(new Uint8Array(32))), n, t,
+    ),
+    env.DB.prepare(
+      `INSERT INTO drive_import_items (import_id, idx, drive_id, folder_id, name, part)
+       ${PLACES} SELECT ?2, row_number() OVER (ORDER BY dir = 'Otros', dir, name, part) - 1, hash, dir, name, part FROM todo`,
+    ).bind(user.id, id),
+  ]);
 }
 
 // ---- Sound files (blobs) ----
