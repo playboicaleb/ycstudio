@@ -57,6 +57,9 @@
   .err { color: #ff8a8a; font-size: 14px; min-height: 1.2em; }
   .login { max-width: 380px; margin: 0 auto; padding: 60px 22px; }
   .login h1 { font-size: 34px; margin-bottom: 4px; }
+  a.btn { display: block; box-sizing: border-box; text-align: center; text-decoration: none; }
+  .away { margin: 0 0 12px; padding: 12px 14px; border-radius: 12px; background: #3a2f1a; color: #ffdf9e; font-size: 14px; line-height: 1.4; }
+  .away button { background: none; border: 0; padding: 0; color: #fff; font: inherit; text-decoration: underline; }
   .login .switch { background: none; border: 0; color: var(--dim); margin-top: 14px; width: 100%; }
   .share-row { display: flex; justify-content: space-between; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--line); }
   .share-row button { background: none; border: 0; color: #ff7a7a; }
@@ -179,6 +182,7 @@
     <div class="err" id="login-err"></div>
     <button class="btn" id="login-go">Entrar</button>
   </form>
+  <a class="btn hidden" id="login-drive" href="api/google/connect">Entrar con mi Google Drive</a>
   <button class="switch" id="login-switch">¿No tienes cuenta? Crear una</button>
   <p class="legal"><a href="privacidad.html">Privacidad</a> · <a href="terminos.html">Términos</a></p>
 </section>
@@ -209,6 +213,7 @@
       <option value="created">Creación</option>
     </select>
   </div>
+  <div id="away" class="away hidden"></div>
   <div id="imports"></div>
   <div id="beats" class="hidden"></div>
   <div id="plugins" class="hidden"></div>
@@ -261,7 +266,7 @@
       throw new Error("Inicia sesión");
     }
     const data = res.headers.get("content-type")?.includes("json") ? await res.json() : null;
-    if (!res.ok) throw new Error(data?.error || `Error ${res.status}`);
+    if (!res.ok) throw Object.assign(new Error(data?.error || `Error ${res.status}`), { away: data?.away });
     return data;
   }
 
@@ -347,6 +352,67 @@
     }
   });
 
+  // ---- The cloud away (functions/_songs.js): the songs in the user's own Drive, to open and to make ----
+  async function goAway(why) {
+    try {
+      const { user, songs } = await (await ycLib.away("songs")).json();
+      Object.assign(state, { user, away: songs, tab: "mine", kind: "songs", folder: null });
+    } catch (err) {
+      showLogin();
+      const connect = err.status === 428;
+      $("login-form").classList.toggle("hidden", connect);
+      $("login-switch").classList.toggle("hidden", connect);
+      $("login-drive").classList.toggle("hidden", !connect);
+      $("login-note").textContent = connect
+        ? `${why}. Tus canciones no se borraron. Entra con tu Google Drive para seguir: lo que hagas se guarda ahí y pasa solo a tu cuenta cuando la nube vuelva.`
+        : `${why}. ${err.message}`;
+      return;
+    }
+    $("login").classList.add("hidden");
+    $("app").classList.remove("hidden");
+    $("me").textContent = state.user.username ? `@${state.user.username}` : "Mi Drive";
+    document.querySelector(".tabs").classList.add("hidden");
+    $("bell").classList.add("hidden");
+    const note = $("away");
+    note.classList.remove("hidden");
+    note.textContent = `${why}. Estás en tu Google Drive: lo que hagas se guarda ahí y pasa solo a tu cuenta cuando vuelva. `;
+    const again = document.createElement("button");
+    again.textContent = "Probar otra vez";
+    again.addEventListener("click", () => location.reload());
+    note.append(again);
+    load();
+  }
+
+  // Copies to the Drive the songs it lacks, and takes in what was saved there with the cloud away.
+  let copying = false;
+  async function driveSongs() {
+    if (copying || state.away) return;
+    copying = true;
+    try {
+      for (let left = Infinity, misses = 0; left && misses < 2; ) {
+        const now = await api("drive-songs", { method: "POST" });
+        if (now.brought.length) {
+          toast(now.brought.some((b) => b.copy) ? "Una canción cambió en dos lados: quedaron las dos, una dice «(sin conexión)»" : "Lo que guardaste en tu Drive ya está en tu cuenta ✓", 7000);
+          if (state.kind === "songs") load();
+        }
+        if (now.drive === "lost") {
+          const note = $("away");
+          note.classList.remove("hidden");
+          note.textContent = "Se desconectó tu Google Drive: tus canciones nuevas no se están copiando ahí. ";
+          const again = document.createElement("button");
+          again.textContent = "Conectar otra vez";
+          again.addEventListener("click", () => (location.href = "api/google/connect"));
+          note.append(again);
+        }
+        misses = now.left < left ? 0 : misses + 1;
+        left = now.left;
+      }
+    } catch (err) {
+      console.error(err);
+    }
+    copying = false;
+  }
+
   // ---- Library ----
   function start() {
     $("login").classList.add("hidden");
@@ -357,6 +423,7 @@
     load();
     loadImports();
     countRequests();
+    driveSongs();
   }
 
   // ---- Requests: whatever someone shares shows up here, and nowhere else until it is accepted ----
@@ -522,6 +589,8 @@
       if (atSharedRoot) {
         const [songs, sounds] = await Promise.all([api("library?folder=shared"), api("sounds?folder=shared")]);
         state.data = { shared: true, access: "read", path: [], folders: songs.folders, songs: songs.songs, soundFolders: sounds.folders, sounds: sounds.sounds };
+      } else if (state.away) {
+        state.data = { access: "own", path: [], folders: [], songs: state.away.map((s) => ({ ...s, owner: state.user.username, owner_id: state.user.id, color: 0 })), soundFolders: [], sounds: [] };
       } else if (state.kind === "plugins") {
         const d = await api("plugins");
         if (state.kind !== "plugins") return;
@@ -538,6 +607,7 @@
         state.data = { ...d, soundFolders: [], sounds: [] };
       }
     } catch (err) {
+      if (err.away) return goAway(err.message);
       if (state.folder) {
         state.folder = null;
         return load();
@@ -657,7 +727,7 @@
     cover.className = "cover";
     cover.style.background = COLORS[s.color % COLORS.length];
     cover.textContent = (s.name.trim()[0] || "♪").toUpperCase();
-    const sub = `${lock(s)} @${s.owner} · ${when(s.updated)}${s.ext === "flp" ? " · FL" : ""}`;
+    const sub = state.away ? `En tu Drive · ${when(s.updated)}` : `${lock(s)} @${s.owner} · ${when(s.updated)}${s.ext === "flp" ? " · FL" : ""}`;
     return row(cover, s.name, sub, () => openSong(s.id), () => songMenu(s));
   }
 
@@ -1006,6 +1076,7 @@
   }
 
   $("new").addEventListener("click", () => {
+    if (state.away) return ask("Nombre de la canción", "", (name) => (location.href = `studio.html?name=${enc(name)}`));
     if (state.kind === "plugins") return imitateSheet();
     if (state.kind === "sounds") {
       return sheet("Nuevo", (box, close) => {
@@ -1529,6 +1600,7 @@
     const canEdit = mine || s.can_edit || state.data.access === "edit" || state.data.access === "own";
     sheet(s.name, (box, close) => {
       item(box, "Abrir", () => openSong(s.id));
+      if (state.away) return item(box, "Cancelar", close);
       if (canEdit) item(box, "Renombrar", () => {
         close();
         ask("Renombrar", s.name, async (name) => {
@@ -1781,6 +1853,7 @@
   });
   $("me").addEventListener("click", () =>
     sheet(`@${state.user.username}`, (box, close) => {
+      if (state.away) return item(box, "Cerrar", close);
       item(box, "Google Drive", () => { close(); googleSheet(); });
       item(box, "Cerrar sesión", async () => {
         await api("logout", { method: "POST" });
@@ -1815,8 +1888,8 @@
             : at.state === "off"
               ? "Los sonidos nuevos se guardan en la nube de YC Studio. Los que ya están en tu Drive siguen ahí."
               : at.state === "on"
-                ? `Tus sonidos nuevos se guardan en tu Drive. ${room || ""}`
-                : "Guarda tus sonidos en tu propio Drive y usa tu espacio. YC Studio solo ve los archivos que crea ahí, nada más.";
+                ? `Tus canciones y tus sonidos nuevos se guardan en tu Drive. ${room || ""}`
+                : "Guarda tus canciones y tus sonidos en tu propio Drive y usa tu espacio. YC Studio solo ve los archivos que crea ahí, nada más.";
       body.append(p);
       box.append(body);
       if (at.available && !connected) item(box, at.state ? "Volver a conectar" : "Conectar mi Drive", () => (location.href = "api/google/connect"));
@@ -1854,6 +1927,8 @@
   if (driveAnswer) history.replaceState(null, "", "./");
   function driveAnswered() {
     if (driveAnswer === "ok") googleSheet();
+    else if (driveAnswer === "none") toast("Ese Google Drive no tiene nada de YC Studio. Entra con el que conectaste antes.", 8000);
+    else if (driveAnswer === "away") toast("Listo: estás en tu Drive ✓", 4000);
     else if (driveAnswer === "scope") toast("Faltó marcar el permiso de Drive. Inténtalo otra vez y marca la casilla.", 7000);
     else if (driveAnswer) toast("No se conectó tu Drive. Inténtalo otra vez.", 6000);
   }
@@ -1928,7 +2003,11 @@
       start();
       driveAnswered();
     })
-    .catch(() => showLogin());
+    .catch(async (err) => {
+      if (!err.away) return showLogin();
+      await goAway(err.message);
+      driveAnswered();
+    });
 })();
 </script>
 </body>

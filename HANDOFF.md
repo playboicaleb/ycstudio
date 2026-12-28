@@ -228,6 +228,13 @@ Likeness percents say what they were measured on (2026-12-28): `plugins.measured
    Not tried against Discord itself: the cloud container can't reach it (`a_bad_token_says_so` is ignored for that).
    The web can't do it (no UDP in a browser or a Worker): the iPhone would need a server that is always on.
 
+Songs in the user's Drive too (2026-12-28): `cloud/functions/_songs.js`, `api/away/` and `drive-songs` in the API, `store`,
+   `saveAway`, `comeBack` and `openMeta` in `studio-cloud.js`, `goAway` in `index.html`. Needs the table `drive_songs`
+   (`cloud/schema.sql`), created on the live D1 after its reset of 2026-12-29 00:00 UTC; without it songs are not copied.
+   The Mac app saves through the API, so its songs are copied too, but it does not open them from the Drive with D1 away:
+   use the web there. Sound kits, Beats and Plugins need D1. The library looks at how the Drive is laid out every 6 hours
+   and not every 10 minutes: that read the rows of the whole library. Never tried on the real Google yet.
+
 ## Task details
 
 ### 5. "Canción desde un beat"

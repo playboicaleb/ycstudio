@@ -11,6 +11,10 @@ The start screen (Biblioteca), accounts and cloud saving, on Cloudflare Pages wi
 - `functions/_google.js`: a user's own Google Drive as the store of their sounds. It needs the secrets `GOOGLE_CLIENT_ID`
   and `GOOGLE_CLIENT_SECRET` in the Pages project; without them sounds stay in D1. The files are laid out in folders as the library is (`tidyDrive`). `node --test cloud/test.mjs` runs the
   API against an SQLite database and a stand-in for Google.
+- `functions/_songs.js`: each song's project in its owner's Drive too, copied after every save (`mirror`) and made up for
+  when the library opens (`catchUp`). With D1 away (its free reads of the day used up) the routes under `api/away/` open
+  and save songs in the Drive alone, by a sealed cookie that only opens the user's own Drive (`readPass`); D1 takes those
+  saves in afterwards (`bringIn`), as a song of their own where it has a newer one.
 - `import-cron/worker.js`: a Worker of its own, run every minute, that goes on with Google Drive imports while no page is
   open. Without it an import goes on only while the library is open (`BACKGROUND_IMPORTS` in `site/index.html`).
 - `site/beats.js`: the library's "Beats" tab and the editor's `Beats` sheet, inlined in both pages; `site/drums/` holds the

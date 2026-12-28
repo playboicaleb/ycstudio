@@ -4,9 +4,9 @@
 // GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET are secrets of the Pages project. Without them nothing of this is offered
 // and sounds stay in D1.
 
+export const FILES = "https://www.googleapis.com/drive/v3/files";
 const FOLDER = "YC Studio (sonidos, no borrar)";
 const SCOPE = "https://www.googleapis.com/auth/drive.file";
-const FILES = "https://www.googleapis.com/drive/v3/files";
 
 export const configured = (env) => Boolean(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET);
 
@@ -60,14 +60,21 @@ async function askToken(env, fields) {
   return res.ok ? answer : { error: answer.error || `http ${res.status}` };
 }
 
-// Takes Google's answer in. Returns "ok", or why not: "no" (the user said no, or an answer to no question of theirs),
-// "scope" (they unticked Drive), "error".
-export async function connect(env, request, session, user) {
+// Google's answer to the question of this session: { token }, or { why } not: "no" (the user said no, or an answer to no
+// question of theirs), "scope" (they unticked Drive), "error".
+async function answered(env, request, session) {
   const asked = new URL(request.url).searchParams;
-  if (!asked.get("code") || asked.get("state") !== (await stateOf(env, session))) return "no";
+  if (!asked.get("code") || asked.get("state") !== (await stateOf(env, session))) return { why: "no" };
   const token = await askToken(env, { grant_type: "authorization_code", code: asked.get("code"), redirect_uri: callback(request) });
-  if (!token.refresh_token) return "error";
-  if (!String(token.scope).split(" ").includes(SCOPE)) return "scope";
+  if (!token.refresh_token) return { why: "error" };
+  if (!String(token.scope).split(" ").includes(SCOPE)) return { why: "scope" };
+  return { token };
+}
+
+// Takes Google's answer in. Returns "ok", or why not.
+export async function connect(env, request, session, user) {
+  const { token, why } = await answered(env, request, session);
+  if (why) return why;
   const folder = await makeFolder(token.access_token, user.id);
   if (!folder) return "error";
   await env.DB.prepare(
@@ -95,6 +102,56 @@ async function makeFolder(access, userId) {
   return made.ok ? (await made.json()).id : null;
 }
 
+// ---- The pass: a user's Drive with the database away ----
+// A cookie, sealed as the tokens are, with what it takes to reach the user's own Drive and nothing else: no route that
+// reads the database takes it for a session. `<when it was made>.<sealed>`.
+export const PASS = "yc_drive";
+const PASS_DAYS = 60;
+const PASS_RENEWED = 24 * 60 * 60 * 1000;
+export const passCookie = (value) => `${PASS}=${value}; Path=/api; HttpOnly; Secure; SameSite=Lax; Max-Age=${value ? PASS_DAYS * 86400 : 0}`;
+const passIn = (request) => /(?:^|;\s*)yc_drive=(\d+)\.([^;]+)/.exec(request.headers.get("cookie") || "");
+export const passIsFresh = (request) => Date.now() - Number(passIn(request)?.[1] ?? 0) < PASS_RENEWED;
+const makePass = async (env, pass) => `${Date.now()}.${await seal(env, JSON.stringify({ ...pass, until: Date.now() + PASS_DAYS * 86400_000 }))}`;
+
+// The pass of a user whose songs go to their Drive, or "" for none.
+export async function passOf(env, user) {
+  const row = await account(env, user.id);
+  const refresh = row?.state === "on" && (await open(env, row.refresh_token).catch(() => null));
+  return refresh ? makePass(env, { user: user.id, name: user.username, refresh, folder: row.folder_id }) : "";
+}
+
+// The pass a request brings, or null.
+export async function readPass(env, request) {
+  const [, , sealed] = passIn(request) ?? [];
+  const pass = sealed && (await open(env, sealed).then(JSON.parse).catch(() => null));
+  return pass && pass.until > Date.now() ? pass : null;
+}
+
+// An access token for a pass, kept for the next request this Worker gets. Null when the user took the access back.
+const passTokens = new Map(); // refresh token → { access, until }
+export async function passAccess(env, pass) {
+  const kept = passTokens.get(pass.refresh);
+  if (kept && kept.until > Date.now() + 60_000) return kept.access;
+  const token = await askToken(env, { grant_type: "refresh_token", refresh_token: pass.refresh });
+  if (token.error) return null;
+  if (passTokens.size > 100) passTokens.clear();
+  passTokens.set(pass.refresh, { access: token.access_token, until: Date.now() + token.expires_in * 1000 });
+  return token.access_token;
+}
+
+// Signs in with the Drive alone: whose it is, its folder's mark says, which only this site can write. Returns { pass }, or
+// { why } not: "none" is a Drive that YC Studio never used.
+export async function connectAway(env, request, session) {
+  const { token, why } = await answered(env, request, session);
+  if (why) return { why };
+  const q = "trashed = false and mimeType = 'application/vnd.google-apps.folder'";
+  const res = await fetch(`${FILES}?${new URLSearchParams({ q, fields: "files(id,appProperties)", pageSize: "1000" })}`, { headers: { authorization: `Bearer ${token.access_token}` } });
+  if (!res.ok) return { why: "error" };
+  const root = (await res.json()).files.find((f) => f.appProperties?.ycstudio);
+  if (!root) return { why: "none" };
+  return { pass: await makePass(env, { user: root.appProperties.ycstudio, name: "", refresh: token.refresh_token, folder: root.id }) };
+}
+
 export async function account(env, userId) {
   if (!configured(env)) return null;
   return env.DB.prepare("SELECT * FROM google_accounts WHERE user_id = ?").bind(userId).first();
@@ -102,7 +159,7 @@ export async function account(env, userId) {
 
 // `row`'s access token, a new one when it is about to end. Null when the user took the access back (or a testing app's
 // week is over): the account is then `lost` until they connect again.
-async function accessToken(env, row) {
+export async function accessToken(env, row) {
   if (row.expires > Date.now() + 60_000) {
     // A sealed token that does not open was sealed with an earlier client secret.
     const kept = await open(env, row.access_token).catch(() => null);
@@ -125,13 +182,22 @@ async function accessToken(env, row) {
 export async function putPart(env, row, hash, idx, bytes) {
   const access = await accessToken(env, row);
   if (!access) return null;
+  const file = await uploadFile(access, { name: `${hash}.${idx}`, parents: [row.folder_id], mimeType: "application/octet-stream" }, bytes);
+  if (file.id) return file.id;
+  // The folder was deleted: the next connect makes another.
+  if (file.status === 404) await env.DB.prepare("UPDATE google_accounts SET state = 'lost' WHERE user_id = ?").bind(row.user_id).run();
+  if (file.why?.includes("storageQuotaExceeded")) await env.DB.prepare("UPDATE google_accounts SET state = 'full' WHERE user_id = ?").bind(row.user_id).run();
+  return null;
+}
+
+// Makes a file with `bytes`, checked against what Google says it holds: { id }, or { status, why } when it could not.
+export async function uploadFile(access, about, bytes) {
   const boundary = `yc${crypto.randomUUID()}`;
-  const about = JSON.stringify({ name: `${hash}.${idx}`, parents: [row.folder_id], mimeType: "application/octet-stream" });
-  const res = await fetch("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,sha256Checksum", {
+  const res = await fetch("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,sha256Checksum,size,trashed", {
     method: "POST",
     headers: { authorization: `Bearer ${access}`, "content-type": `multipart/related; boundary=${boundary}` },
     body: new Blob([
-      `--${boundary}\r\ncontent-type: application/json; charset=UTF-8\r\n\r\n${about}\r\n--${boundary}\r\ncontent-type: application/octet-stream\r\n\r\n`,
+      `--${boundary}\r\ncontent-type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(about)}\r\n--${boundary}\r\ncontent-type: application/octet-stream\r\n\r\n`,
       bytes,
       `\r\n--${boundary}--`,
     ]),
@@ -139,13 +205,14 @@ export async function putPart(env, row, hash, idx, bytes) {
   if (!res.ok) {
     const why = await res.text();
     console.error("drive upload", res.status, why.slice(0, 300));
-    // The folder was deleted: the next connect makes another.
-    if (res.status === 404) await env.DB.prepare("UPDATE google_accounts SET state = 'lost' WHERE user_id = ?").bind(row.user_id).run();
-    if (why.includes("storageQuotaExceeded")) await env.DB.prepare("UPDATE google_accounts SET state = 'full' WHERE user_id = ?").bind(row.user_id).run();
-    return null;
+    return { status: res.status, why };
   }
   const file = await res.json();
-  return file.sha256Checksum === hex(await crypto.subtle.digest("SHA-256", bytes)) ? file.id : null;
+  // Made inside a folder that is in the Drive's trash, it is in there too.
+  if (file.trashed) return { status: 404 };
+  // Hashing a big one again takes more than a request has.
+  const whole = bytes.length > 8_000_000 ? Number(file.size) === bytes.length : file.sha256Checksum === hex(await crypto.subtle.digest("SHA-256", bytes));
+  return whole ? { id: file.id } : { status: 502 };
 }
 
 // The bytes of a part kept in a Drive, as they come; null when they are not there any more or its owner took the access
@@ -163,7 +230,7 @@ export async function getPart(env, part) {
 
 // The folder `path` ("Sonidos/Kit/Kicks") inside the folder of `row`, made if it is not there yet; null when Google did
 // not answer. Its id is asked for and written down first, so steps at the same time make one folder and not two.
-async function folderAt(env, row, access, path) {
+export async function folderAt(env, row, access, path) {
   let parent = row.folder_id;
   const names = path.split("/");
   for (let depth = 1; depth <= names.length; depth++) {

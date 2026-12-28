@@ -192,6 +192,26 @@ const ycLib = (() => {
     return out;
   }
 
+  // ---- The database away (functions/_songs.js): the user's songs in their own Drive ----
+
+  const away = async (path, init) => {
+    const res = await fetch(`api/away/${path}`, { credentials: "same-origin", ...init });
+    if (res.ok) return res;
+    const { error } = await res.json().catch(() => ({}));
+    throw Object.assign(new Error(error || `Error ${res.status}`), { status: res.status });
+  };
+  // A sound by its parts' files.
+  async function awaySound(files) {
+    const parts = await each(files, 4, async (id) => (await retry(() => away(`files/${id}`))).blob());
+    return new Uint8Array(await new Blob(parts).arrayBuffer());
+  }
+  // Uploads a sound; returns its parts' files.
+  const awayUpload = ({ hash, bytes }) =>
+    each([...Array(Math.max(1, Math.ceil(bytes.length / PART))).keys()], 4, async (idx) => {
+      const body = bytes.subarray(idx * PART, (idx + 1) * PART);
+      return (await (await retry(() => away(`parts/${hash}/${idx}`, { method: "PUT", body }))).json()).file;
+    });
+
   // ---- "Desde un audio": one recorded note as an instrument ----
 
   // The pitch of `x` at `rate` in Hz, or null without one: the normalised difference of YIN, whose first deep dip is the
@@ -394,5 +414,5 @@ const ycLib = (() => {
     return files;
   }
 
-  return { likeness, instruments, noteInstrument, AUDIO, PROJECTS, ext, base, stem, sha256, readZip, writeZip, uploadBlobs, getBlob, each };
+  return { likeness, instruments, noteInstrument, AUDIO, PROJECTS, ext, base, stem, sha256, readZip, writeZip, uploadBlobs, getBlob, each, away, awaySound, awayUpload };
 })();

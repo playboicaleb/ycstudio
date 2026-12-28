@@ -14,7 +14,7 @@ const here = new URL(".", import.meta.url).pathname;
 const dir = mkdtempSync(join(tmpdir(), "yc-api-"));
 mkdirSync(join(dir, "api"));
 writeFileSync(join(dir, "package.json"), '{"type":"module"}');
-copyFileSync(join(here, "functions/_google.js"), join(dir, "_google.js"));
+for (const file of ["_google.js", "_songs.js"]) copyFileSync(join(here, "functions", file), join(dir, file));
 copyFileSync(join(here, "functions/api/[[path]].js"), join(dir, "api/path.js"));
 const { onRequest } = await import(pathToFileURL(join(dir, "api/path.js")));
 
@@ -26,6 +26,7 @@ function d1() {
   db.exec(readFileSync(join(here, "schema.sql"), "utf8"));
   const statement = (sql, args = []) => {
     const run = () => {
+      if (env.away) throw new Error("D1_ERROR: Your account has exceeded D1's free limit");
       const s = db.prepare(sql);
       const results = s.columns().length ? s.all(...args) : (s.run(...args), []);
       return { results, meta: {} };
@@ -52,7 +53,7 @@ function d1() {
 let env, google;
 beforeEach(() => {
   env = { DB: d1(), GOOGLE_CLIENT_ID: "id", GOOGLE_CLIENT_SECRET: "secret" };
-  google = { files: new Map(), folders: 0, refresh: 0, down: false, revoked: false, corrupt: false, ids: 0, tree: new Map(), places: new Map() };
+  google = { made: 0, files: new Map(), folders: 0, refresh: 0, down: false, revoked: false, corrupt: false, ids: 0, tree: new Map(), places: new Map(), about: new Map(), trash: new Set() };
 });
 
 globalThis.fetch = async (input, init = {}) => {
@@ -78,8 +79,9 @@ globalThis.fetch = async (input, init = {}) => {
     const boundary = /boundary=(.*)/.exec(init.headers["content-type"])[1];
     const start = raw.indexOf("\r\n\r\n", raw.indexOf("octet-stream\r\n\r\n", raw.indexOf(`--${boundary}`, 5))) + 4;
     const bytes = raw.subarray(start, raw.lastIndexOf(`\r\n--${boundary}--`));
-    const id = `file${google.files.size}`;
+    const id = `file${google.made++}`;
     google.files.set(id, bytes);
+    google.about.set(id, JSON.parse(raw.toString("latin1").split("\r\n\r\n")[1].split("\r\n--")[0]));
     return answer({ id, sha256Checksum: google.corrupt ? "0" : sha(bytes) });
   }
   if (url.pathname.endsWith("/about")) return answer({ storageQuota: { usage: "5", limit: "15" } });
@@ -95,6 +97,7 @@ globalThis.fetch = async (input, init = {}) => {
   if (init.method === "PATCH" || url.searchParams.get("fields")?.startsWith("parents")) {
     const id = url.pathname.split("/").pop();
     if (!google.files.has(id)) return answer({}, 404);
+    if (init.body === '{"trashed":true}') return google.trash.add(id), answer({ id });
     const at = google.places.get(id) ?? { parents: ["folder1"] };
     if (init.method !== "PATCH") return answer(at);
     const to = url.searchParams.get("addParents");
@@ -111,20 +114,45 @@ globalThis.fetch = async (input, init = {}) => {
     google.tree.set(id, up ? `${up}/${name}` : name);
     return answer({ id });
   }
-  if (init.method === "POST") return answer({ id: `folder${++google.folders}` });
-  return answer({ files: google.folders ? [{ id: "folder1" }] : [] });
+  if (init.method === "POST" && JSON.parse(init.body).parents) {
+    const { name, parents } = JSON.parse(init.body);
+    const id = `made${google.ids++}`;
+    google.tree.set(id, parents[0] === "folder1" ? name : `${google.tree.get(parents[0])}/${name}`);
+    return answer({ id });
+  }
+  if (init.method === "POST") {
+    google.owner = JSON.parse(init.body).appProperties.ycstudio;
+    return answer({ id: `folder${++google.folders}` });
+  }
+  const q = url.searchParams.get("q");
+  if (q.includes("google-apps.folder")) {
+    const [, parent, name] = /'([^']+)' in parents and name = '([^']+)'/.exec(q) ?? [];
+    if (!name) return answer({ files: google.folders ? [{ id: "folder1", appProperties: { ycstudio: google.owner } }] : [] });
+    const path = parent === "folder1" ? name : `${google.tree.get(parent)}/${name}`;
+    return answer({ files: [...google.tree].filter(([, at]) => at === path).map(([id]) => ({ id })) });
+  }
+  const marks = [...q.matchAll(/key='(\w+)' and value='([^']*)'/g)];
+  const files = [...google.about].filter(([id, f]) => google.files.has(id) && !google.trash.has(id) && marks.every(([, k, v]) => f.appProperties?.[k] === v));
+  return answer({ files: files.map(([id, f]) => ({ id, name: f.name, size: String(google.files.get(id).length), appProperties: f.appProperties })) });
 };
 
 function client() {
-  let cookie = "";
-  return async (method, path, body, headers = {}) => {
+  const jar = new Map();
+  const call = async (method, path, body, headers = {}) => {
     const raw = body instanceof Uint8Array;
     const url = `https://yc.test/api/${path}`;
-    const request = new Request(url, { method, headers: { cookie, ...headers }, body: raw ? body : body && JSON.stringify(body) });
-    const res = await onRequest({ request, env, params: { path: new URL(url).pathname.split("/").slice(2) } });
-    if (res.headers.get("set-cookie")) cookie = res.headers.get("set-cookie").split(";")[0];
+    const request = new Request(url, { method, headers: { cookie: [...jar].map((c) => c.join("=")).join("; "), ...headers }, body: raw ? body : body && JSON.stringify(body) });
+    const waits = [];
+    const res = await onRequest({ request, env, params: { path: new URL(url).pathname.split("/").slice(2) }, waitUntil: (p) => waits.push(p) });
+    await Promise.all(waits);
+    for (const cookie of res.headers.getSetCookie()) {
+      const [, name, value] = /^([^=]+)=([^;]*)/.exec(cookie);
+      if (value) jar.set(name, value);
+      else jar.delete(name);
+    }
     return res;
   };
+  return Object.assign(call, { jar });
 }
 const ok = async (res) => {
   assert.ok(res.status < 400, `${res.status} ${await res.clone().text()}`);
@@ -766,4 +794,134 @@ test("the sound picker goes by what a sound is, not by the song's folder it came
 test("the looks at who uses a file go by an index", () => {
   const plan = (sql) => env.DB.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all("x").map((r) => r.detail).join();
   for (const table of ["sounds", "song_sounds"]) assert.match(plan(`SELECT 1 FROM ${table} WHERE hash = ?`), /USING .*INDEX/);
+});
+
+// ---- Songs in the Drive too ----
+const FLM = (text) => new TextEncoder().encode(`10LFHEAD ${text}`);
+const inDrive = (yc) => [...google.about].filter(([id, f]) => google.files.has(id) && !google.trash.has(id) && f.appProperties?.yc === yc).map(([id, f]) => ({ ...f.appProperties, id, name: f.name, bytes: Buffer.from(google.files.get(id)) }));
+async function makeSong(call, name, text, sounds = []) {
+  const { song } = await ok(await call("POST", "songs", { name }));
+  await ok(await call("PUT", `songs/${song.id}/file`, FLM(text)));
+  await ok(await call("PUT", `songs/${song.id}/sounds`, { sounds }));
+  return song.id;
+}
+const fileOf = async (call, id) => (await (await call("GET", `songs/${id}/file`)).text()).slice(9);
+const awayPut = (call, id, text, { sounds = [], by = "visit1", base = "", fresh = "", name = "Old Nav", dir = "" } = {}) => {
+  const list = new TextEncoder().encode(JSON.stringify(sounds));
+  const query = new URLSearchParams({ list: list.length, by, base, fresh, name, dir });
+  return call("PUT", `away/songs/${id}?${query}`, new Uint8Array(Buffer.concat([list, FLM(text)])));
+};
+const bring = async (call, id) => (await ok(await call("POST", `drive-songs${id ? `?song=${id}` : ""}`))).brought;
+
+test("a song is in its owner's Drive as the cloud has it, once", async () => {
+  const call = await signUp("ana");
+  const before = await makeSong(call, "Vieja", "de antes");
+  await connect(call);
+  const hash = await upload(call, noise(1_500_000, 2));
+  const id = await makeSong(call, "Old Nav", "uno", [{ path: "kick.wav", hash }]);
+  await ok(await call("PUT", `songs/${id}/file`, FLM("dos")));
+  let [song, ...more] = inDrive("song");
+  assert.deepEqual([song.name, song.bytes.toString().slice(9), more.length], ["Old Nav.flm", "dos", 0]);
+  const [list, ...lists] = inDrive("list");
+  assert.equal(lists.length, 0);
+  assert.equal(JSON.parse(list.bytes).sounds[0].files.length, 2);
+  // Those of before the Drive, and what a save could not copy, are made up for.
+  google.down = true;
+  await ok(await call("PUT", `songs/${id}/file`, FLM("tres")));
+  google.down = false;
+  assert.equal((await ok(await call("POST", "drive-songs"))).left, 0);
+  assert.deepEqual(inDrive("song").map((f) => f.bytes.toString().slice(9)).sort(), ["de antes", "tres"]);
+  const made = google.made;
+  await ok(await call("POST", "drive-songs"));
+  assert.equal(google.made, made, "nothing to do again");
+  // A friend's save goes to the owner's.
+  const friend = await signUp("beto");
+  await ok(await call("POST", "shares", { type: "song", id, username: "beto", canEdit: true }));
+  await ok(await friend("POST", `requests/${(await ok(await friend("GET", "requests"))).requests[0].id}`));
+  await ok(await friend("PUT", `songs/${id}/file`, FLM("de beto")));
+  assert.ok(inDrive("song").some((f) => f.bytes.toString().endsWith("de beto")));
+  // A deleted one's go to the Drive's trash.
+  await ok(await call("DELETE", `songs/${before}`));
+  await ok(await call("POST", "drive-songs"));
+  assert.deepEqual(inDrive("song").map((f) => f.name), ["Old Nav.flm"]);
+});
+
+test("with the database away a song opens and saves in the Drive, and comes back in", async () => {
+  const call = await signUp("ana");
+  await connect(call);
+  const kick = await upload(call, noise(500, 1));
+  const id = await makeSong(call, "Old Nav", "uno", [{ path: "kick.wav", hash: kick }]);
+  await ok(await call("GET", "me"));
+  env.away = true;
+  const down = await call("GET", `songs/${id}`);
+  assert.deepEqual([down.status, (await down.json()).away], [503, true]);
+  assert.equal((await ok(await call("GET", "away/songs"))).songs[0].name, "Old Nav");
+  const { song } = await ok(await call("GET", `away/songs/${id}`));
+  assert.equal((await (await call("GET", `away/files/${song.file}`)).text()).slice(9), "uno");
+  assert.equal(sha(new Uint8Array(await (await call("GET", `away/files/${song.sounds[0].files[0]}`)).arrayBuffer())), kick);
+  // A take recorded meanwhile, of two parts.
+  const take = noise(1_200_000, 7);
+  const files = [];
+  for (const i of [0, 1]) files.push((await ok(await call("PUT", `away/parts/${sha(take)}/${i}`, take.subarray(i * 1e6, (i + 1) * 1e6)))).file);
+  const sounds = [...song.sounds, { path: "voz.wav", hash: sha(take), size: take.length, files }];
+  const first = await ok(await awayPut(call, id, "dos", { sounds, base: song.base }));
+  await ok(await awayPut(call, id, "tres", { sounds, base: `${song.base},${first.updated}` }));
+  const fresh = crypto.randomUUID();
+  await ok(await awayPut(call, fresh, "nueva", { by: "visit2", fresh: 1, name: "Nueva" }));
+  assert.equal((await ok(await call("GET", `away/songs/${id}`))).song.by, "visit1");
+  env.away = false;
+  assert.deepEqual((await bring(call)).map((b) => b.copy), [undefined, undefined]);
+  assert.deepEqual([await fileOf(call, id), await fileOf(call, fresh)], ["tres", "nueva"]);
+  assert.equal(await download(call, sha(take)), sha(take));
+  assert.equal((await ok(await call("GET", `songs/${id}`))).song.sounds.length, 2);
+  assert.deepEqual([(await bring(call)).length, inDrive("song").length, inDrive("song").some((f) => f.out)], [0, 2, false]);
+  assert.equal((await ok(await call("GET", `songs/${id}/backups`))).backups.length, 1, "the one it replaced is kept");
+});
+
+test("what was saved away never takes the place of something newer", async () => {
+  const call = await signUp("ana");
+  await connect(call);
+  const id = await makeSong(call, "Old Nav", "uno");
+  await ok(await call("GET", "me"));
+  const { song } = await ok(await call("GET", `away/songs/${id}`));
+  await ok(await awayPut(call, id, "del iPhone", { base: song.base }));
+  await new Promise((r) => setTimeout(r, 5));
+  await ok(await call("PUT", `songs/${id}/file`, FLM("de la Mac")));
+  assert.ok(inDrive("song").some((f) => f.out), "a normal copy leaves it there");
+  const [{ copy }] = await bring(call, id);
+  assert.deepEqual([await fileOf(call, id), await fileOf(call, copy)], ["de la Mac", "del iPhone"]);
+  assert.equal((await ok(await call("GET", `songs/${copy}`))).song.name, "Old Nav (sin conexión)");
+  assert.equal((await bring(call, id)).length, 0);
+  // Google down half way: the same again, not a second copy.
+  await ok(await awayPut(call, id, "otra", { base: "1", by: "visit3" }));
+  const keep = globalThis.fetch;
+  globalThis.fetch = (url, init) => (String(url).includes("/upload/") ? Promise.resolve(new Response("{}", { status: 500 })) : keep(url, init));
+  await bring(call, id);
+  globalThis.fetch = keep;
+  await bring(call, id);
+  assert.equal(count("songs"), 3);
+  assert.equal(inDrive("song").filter((f) => f.out).length, 0);
+});
+
+test("the pass opens one's own Drive and nothing else, and can be made with the database away", async () => {
+  const call = await signUp("ana");
+  await connect(call);
+  const id = await makeSong(call, "Old Nav", "uno");
+  const other = await signUp("beto");
+  await ok(await other("GET", "me"));
+  assert.equal((await other("GET", "away/songs")).status, 428, "no Drive, no pass");
+  assert.equal((await call("GET", "away/songs")).status, 428, "not before it is given");
+  env.away = true;
+  const to = new URL((await call("GET", "google/connect")).headers.get("location"));
+  assert.match((await other("GET", `google/callback?code=c&state=${to.searchParams.get("state")}`)).headers.get("location"), /drive=no$/);
+  assert.equal(other.jar.has("yc_drive"), false);
+  assert.match((await call("GET", `google/callback?code=c&state=${to.searchParams.get("state")}`)).headers.get("location"), /drive=away$/);
+  assert.equal((await ok(await call("GET", "away/songs"))).songs[0].id, id);
+  assert.equal((await call("PUT", "away/songs/x?by=a&list=2&name=x", new Uint8Array(3))).status >= 400, true);
+  env.away = false;
+  const stranger = client();
+  stranger.jar.set("yc_drive", call.jar.get("yc_drive"));
+  assert.equal((await stranger("GET", "library")).status, 401);
+  await ok(await call("POST", "logout"));
+  assert.equal(call.jar.has("yc_drive"), false);
 });

@@ -273,7 +273,14 @@ impl Api {
     }
 
     pub fn open(&self, id: &str) -> Result<(SongInfo, String, Vec<u8>)> {
-        let song = self.song(id)?;
+        let mut song = self.song(id)?;
+        // What a browser saved in the user's Drive with the cloud away comes in first; without it the song opens as it is.
+        let back = (self.0.post(format!("{BASE}/drive-songs")))
+            .query(&[("song", id)])
+            .timeout(Duration::from_secs(10));
+        if send(back).is_ok() {
+            song = self.song(id)?;
+        }
         if song.size == 0 || !matches!(song.ext.as_str(), "flm" | "zip" | "flp" | "mid") {
             return Err("Esta canción no contiene un proyecto compatible".into());
         }

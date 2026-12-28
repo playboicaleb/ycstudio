@@ -157,6 +157,15 @@ CREATE TABLE IF NOT EXISTS drive_chunks (
   place TEXT, -- the folder and name its file was last given there; null for a new one, named by its hash
   PRIMARY KEY (hash, idx)
 );
+-- The songs copied to their owner's Drive (functions/_songs.js): `version`, the song's `updated` then. It outlives the
+-- song, whose files are still to be deleted there. `turn` goes up when a song's sounds change, which `updated` does not tell.
+CREATE TABLE IF NOT EXISTS drive_songs (
+  song_id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  version INTEGER NOT NULL DEFAULT 0,
+  turn INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS drive_songs_user ON drive_songs(user_id);
 -- The folders made inside a user's YC Studio folder (`root`). The id is written down before the folder is made.
 CREATE TABLE IF NOT EXISTS drive_folders (
   user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
