@@ -221,6 +221,15 @@ export async function placePart(env, row, fileId, dir, name) {
   return null;
 }
 
+// Deletes the file of a part for good, past the Drive's trash. True once it is not there.
+export async function deletePart(env, row, fileId) {
+  const access = await accessToken(env, row);
+  if (!access) return false;
+  const res = await fetch(`${FILES}/${fileId}`, { method: "DELETE", headers: { authorization: `Bearer ${access}` } });
+  await res.body?.cancel();
+  return res.ok || res.status === 404;
+}
+
 export async function room(env, row) {
   const access = await accessToken(env, row);
   const res = access && (await fetch("https://www.googleapis.com/drive/v3/about?fields=storageQuota", { headers: { authorization: `Bearer ${access}` } }));

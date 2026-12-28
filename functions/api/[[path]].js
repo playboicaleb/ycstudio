@@ -869,7 +869,8 @@ async function driveStep(request, env, user, id) {
   const drive = await storesInDrive(env, job.owner_id);
   const moves = id.startsWith(MOVE);
   const tidies = id.startsWith(TIDY);
-  if (!moves && !tidies && !drive && claimed.meta?.size_after > STORE_LIMIT) {
+  const sweeps = id.startsWith(SWEEP);
+  if (!moves && !tidies && !sweeps && !drive && claimed.meta?.size_after > STORE_LIMIT) {
     await env.DB.batch([
       env.DB.prepare("UPDATE drive_imports SET state = 'full' WHERE id = ?").bind(id),
       env.DB.prepare("UPDATE drive_import_items SET lease = 0 WHERE import_id = ? AND idx = ?").bind(...mine),
@@ -906,6 +907,20 @@ async function driveStep(request, env, user, id) {
       env.DB.prepare("UPDATE drive_chunks SET place = ? WHERE hash = ? AND idx = ? AND user_id = ?").bind(`${item.folder_id}/${item.name}`, ...part),
       ...end(how === "gone" ? 2 : 1),
     ]);
+    return reply();
+  }
+
+  if (sweeps) {
+    const [hash, file] = [item.drive_id, item.name];
+    // Its rows first, in one go with the look at who uses it, so that nothing gets to use a file on its way out.
+    await env.DB.prepare(`DELETE FROM blobs WHERE hash = ?1 AND ${UNUSED}`).bind(hash).run();
+    if (await env.DB.prepare("SELECT 1 FROM drive_chunks WHERE file_id = ?").bind(file).first()) {
+      await env.DB.batch(end(1));
+      return reply();
+    }
+    const row = await google.account(env, job.owner_id);
+    if (!row || !(await google.deletePart(env, row, file).catch(() => false))) return again();
+    await env.DB.batch(end(1));
     return reply();
   }
 
@@ -1071,6 +1086,15 @@ const PLACES = `WITH RECURSIVE
       c.place
     FROM drive_chunks c JOIN blobs b ON b.hash = c.hash AND b.ready = 1 LEFT JOIN first f ON f.hash = c.hash WHERE c.user_id = ?1),
   todo AS (SELECT * FROM places WHERE place IS NOT dir || '/' || name)`;
+
+// Deletes files of the user's Drive that nothing uses: a job like the others, one item a part (`drive_id` its hash, `name`
+// its Drive file). None starts by itself: it is put in the database once its owner has said yes to that list. What came
+// into use since stays.
+const SWEEP = "sweep-";
+// The blob ?1 is in no library, song or beat, a beat's history and copies too.
+const UNUSED = `NOT EXISTS (SELECT 1 FROM sounds WHERE hash = ?1) AND NOT EXISTS (SELECT 1 FROM song_sounds WHERE hash = ?1)
+  AND NOT EXISTS (SELECT 1 FROM beats WHERE instr(data, ?1) OR instr(draft, ?1)) AND NOT EXISTS (SELECT 1 FROM beat_history WHERE instr(data, ?1))
+  AND NOT EXISTS (SELECT 1 FROM beat_copies WHERE instr(data, ?1)) AND NOT EXISTS (SELECT 1 FROM beat_stars WHERE instr(key, ?1))`;
 
 async function tidyDrive(env, user) {
   if (!google.configured(env)) return;
