@@ -117,6 +117,13 @@ getrandom = "0.3.4"
 [target.'cfg(any(target_os = "linux", target_os = "freebsd", target_os = "macos", target_os = "windows", target_os = "android"))'.dependencies]
 rayon = "1.11"
 
+# The Discord bot (`app/discord.rs`): the gateway and the voice connection with its end-to-end encryption (DAVE, which
+# Discord requires since March 2026). The Mac app, and Linux, where CI tests it.
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+serenity = { version = "0.12.5", default-features = false, features = ["cache", "client", "gateway", "http", "model", "rustls_backend"] }
+songbird = "0.6.1"
+tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "sync", "time", "macros"] }
+
 # M11 J2: MIDI input over ALSA (cpal's `alsa 0.11`), CoreMIDI and WinMM. 0.11.1 takes `alsa >=0.9, <0.13`: cpal 0.18's
 # 0.11 (0.10.x needs `^0.9`, and two `alsa-sys` cannot link). Its ALSA backend is Linux only, so FreeBSD has no MIDI
 # input.

@@ -221,6 +221,13 @@ Likeness percents say what they were measured on (2026-12-28): `plugins.measured
    instrument's map gives none: its check moves 1 to 4 knobs and says nothing of real presets (Twin 2: 82% and 31%).
    What was not measured says so. The server drops a preset's percent from apps that don't say what it is of.
 
+`Conectar a Discord` (2026-12-28, Mac app only): `src/app/discord.rs` (the bot: serenity + songbird 0.6.1, which has the
+   DAVE encryption Discord requires) and `crates/audio/src/tap.rs` (a copy of the output; the output is unchanged).
+   Buttons beside `‹ Biblioteca` and in the library's header. The token is in `discord-bot` beside `cloud-session`,
+   mode 0600: never log it, never commit it. The sound of the Beats and Plugins pages (the web pane) is not in the copy.
+   Not tried against Discord itself: the cloud container can't reach it (`a_bad_token_says_so` is ignored for that).
+   The web can't do it (no UDP in a browser or a Worker): the iPhone would need a server that is always on.
+
 ## Task details
 
 ### 5. "Canción desde un beat"

@@ -54,6 +54,7 @@ pub mod soundfont;
 mod spreader;
 pub mod stream;
 pub mod supersaw;
+pub mod tap;
 mod tape_stop;
 pub mod three_osc;
 pub mod transistor_bass;

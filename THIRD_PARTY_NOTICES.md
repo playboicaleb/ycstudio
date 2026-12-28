@@ -543,3 +543,9 @@ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND 
 
 - Source: <https://github.com/tauri-apps/wry>, by the Tauri Programme within The Commons Conservancy. The macOS app only.
 - License: Apache-2.0 OR MIT.
+
+## Songbird, Serenity and davey (Discord voice)
+
+- Sources: <https://github.com/serenity-rs/songbird>, <https://github.com/serenity-rs/serenity> and
+  <https://crates.io/crates/davey>. The macOS and Linux apps only.
+- Licenses: ISC (Songbird, Serenity), MIT (davey). Songbird encodes with Opus (BSD-3-Clause, Xiph.Org).

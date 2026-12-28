@@ -651,6 +651,8 @@ impl HoneydewApp {
                     .show(ctx, |ui| {
                         ui.horizontal(|ui| {
                             ui.label(self.save_state());
+                            #[cfg(any(target_os = "macos", target_os = "linux"))]
+                            self.discord.button(ui);
                             if ui.button("‹ Biblioteca").clicked() {
                                 self.cloud.home = true;
                                 let folder = self.cloud.folder.clone();
@@ -747,6 +749,8 @@ impl HoneydewApp {
                 if ui.button("Ir al editor ›").clicked() {
                     action = Some(Action::Editor);
                 }
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
+                self.discord.button(ui);
                 if let Some(api) = self.cloud.api.clone() {
                     if ui
                         .add_enabled(!busy, egui::Button::new("Cerrar sesión"))
@@ -1530,6 +1534,10 @@ impl HoneydewApp {
             if !part.is_empty() {
                 title = format!("{title} · {part}");
             }
+        }
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if self.discord.live() {
+            title += " · En vivo en Discord";
         }
         if title != self.cloud.title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));

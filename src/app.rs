@@ -43,6 +43,9 @@ pub(crate) mod automation;
 #[cfg(all(not(target_arch = "wasm32"), not(mobile)))]
 mod control;
 mod demo_restore;
+// The Discord bot that plays the studio's sound live in a voice channel.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod discord;
 mod export;
 mod input;
 mod keys;
@@ -215,6 +218,8 @@ pub struct HoneydewApp {
     cloud: cloud::Cloud,
     #[cfg(target_os = "macos")]
     mac_update: mac_update::MacUpdate,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    discord: discord::Discord,
     files: ProjectFiles,
     /// Undo / redo: the song after each completed edit.
     history: History,
@@ -387,6 +392,8 @@ impl Default for HoneydewApp {
             auto_capture: Default::default(),
             #[cfg(target_os = "macos")]
             mac_update: Default::default(),
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            discord: Default::default(),
             files: ProjectFiles::default(),
             history: History::new(&Song::default()),
             shown: View::Playlist,
@@ -2156,6 +2163,8 @@ impl eframe::App for HoneydewApp {
         crate::android_text::end_frame(ctx);
         #[cfg(desktop)]
         self.cloud_ui(ctx);
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        self.discord_ui(ctx);
         #[cfg(target_os = "macos")]
         self.pane_ui(ctx, _frame);
         #[cfg(target_os = "macos")]
@@ -2168,6 +2177,8 @@ impl eframe::App for HoneydewApp {
     #[cfg(not(target_os = "ios"))]
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.exit();
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        self.discord.stop();
         #[cfg(target_os = "macos")]
         mac_update::at_exit();
     }
