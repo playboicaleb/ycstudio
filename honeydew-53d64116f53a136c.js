@@ -151,6 +151,37 @@ export class StreamConfig {
 if (Symbol.dispose) StreamConfig.prototype[Symbol.dispose] = StreamConfig.prototype.free;
 
 /**
+ * The audio file `bytes` as a WAV: not every iPhone's browser reads the OGG of the recorded instruments.
+ * @param {Uint8Array} bytes
+ * @returns {Uint8Array | undefined}
+ */
+export function audio_to_wav(bytes) {
+    const ptr0 = passArray8ToWasm0(bytes, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.audio_to_wav(ptr0, len0);
+    let v2;
+    if (ret[0] !== 0) {
+        v2 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    }
+    return v2;
+}
+
+/**
+ * What to look a saved rack's plugin up by: the plugin's name, then the names its preset may have, the likeliest first.
+ * @param {Uint8Array} rack
+ * @returns {string[]}
+ */
+export function beat_plugin(rack) {
+    const ptr0 = passArray8ToWasm0(rack, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.beat_plugin(ptr0, len0);
+    var v2 = getArrayJsValueFromWasm0(ret[0], ret[1]);
+    wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+    return v2;
+}
+
+/**
  * @param {Uint8Array} base
  * @param {Uint8Array} current
  * @param {Uint8Array} edited
@@ -173,6 +204,7 @@ export function playgroundHoneydewMerge(base, current, edited) {
 }
 
 /**
+ * The beat of `json` with the saved rack `rack`, as a WAV; `None` when a plugin of the rack does not run on the web.
  * @param {string} json
  * @param {Uint8Array} rack
  * @returns {Uint8Array | undefined}
@@ -183,6 +215,54 @@ export function render_beat(json, rack) {
     const ptr1 = passArray8ToWasm0(rack, wasm.__wbindgen_malloc);
     const len1 = WASM_VECTOR_LEN;
     const ret = wasm.render_beat(ptr0, len0, ptr1, len1);
+    let v3;
+    if (ret[0] !== 0) {
+        v3 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    }
+    return v3;
+}
+
+/**
+ * [`render_beat`] with something else in the place of an instrument plugin that does not run here: the user's copy of
+ * it, whose files are `paths` and `files` (its SFZ or preset first), or with none a sound of ours like its name.
+ * @param {string} json
+ * @param {Uint8Array} rack
+ * @param {string[]} paths
+ * @param {Uint8Array[]} files
+ * @returns {Uint8Array | undefined}
+ */
+export function render_beat_with(json, rack, paths, files) {
+    const ptr0 = passStringToWasm0(json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ptr1 = passArray8ToWasm0(rack, wasm.__wbindgen_malloc);
+    const len1 = WASM_VECTOR_LEN;
+    const ptr2 = passArrayJsValueToWasm0(paths, wasm.__wbindgen_malloc);
+    const len2 = WASM_VECTOR_LEN;
+    const ptr3 = passArrayJsValueToWasm0(files, wasm.__wbindgen_malloc);
+    const len3 = WASM_VECTOR_LEN;
+    const ret = wasm.render_beat_with(ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3);
+    let v5;
+    if (ret[0] !== 0) {
+        v5 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    }
+    return v5;
+}
+
+/**
+ * The voice `wav` through the effect whose preset file is the first of `presets`, for the library's page to try it.
+ * The others are presets of the same plugin, for one that says that its map is in another ([`mapped_preset`]).
+ * @param {Uint8Array[]} presets
+ * @param {Uint8Array} wav
+ * @returns {Uint8Array | undefined}
+ */
+export function render_effect(presets, wav) {
+    const ptr0 = passArrayJsValueToWasm0(presets, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ptr1 = passArray8ToWasm0(wav, wasm.__wbindgen_malloc);
+    const len1 = WASM_VECTOR_LEN;
+    const ret = wasm.render_effect(ptr0, len0, ptr1, len1);
     let v3;
     if (ret[0] !== 0) {
         v3 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
@@ -1716,18 +1796,18 @@ function __wbg_get_imports() {
             return ret;
         },
         __wbindgen_generic_0000000000000003: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 5534, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 5536, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen_a2e82304f5f7bd8e___convert__closures_____invoke___wasm_bindgen_a2e82304f5f7bd8e___JsValue__core_37adf5fa73ae8b92___result__Result_____wasm_bindgen_a2e82304f5f7bd8e___JsError___true_);
             return ret;
         },
         __wbindgen_generic_0000000000000004: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("Array<any>")], shim_idx: 5329, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("Array<any>")], shim_idx: 5331, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen_a2e82304f5f7bd8e___convert__closures_____invoke___js_sys_1d0e5d8b6c90a140___Array______true_);
             return ret;
         },
         __wbindgen_generic_0000000000000005: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("Event")], shim_idx: 5329, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, wasm_bindgen_a2e82304f5f7bd8e___convert__closures_____invoke___js_sys_1d0e5d8b6c90a140___Array______true__14);
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("Event")], shim_idx: 5331, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+            const ret = makeMutClosure(arg0, arg1, wasm_bindgen_a2e82304f5f7bd8e___convert__closures_____invoke___js_sys_1d0e5d8b6c90a140___Array______true__18);
             return ret;
         },
         __wbindgen_generic_0000000000000006: function(arg0, arg1) {
@@ -1777,16 +1857,16 @@ function __wbg_get_imports() {
         },
         __wbindgen_generic_000000000000000f: function(arg0, arg1) {
             // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [], shim_idx: 37, ret: Result(NamedExternref("Array<any>")), inner_ret: Some(Result(NamedExternref("Array<any>"))) }, mutable: false }) -> Externref`.
-            const ret = makeClosure(arg0, arg1, wasm_bindgen_a2e82304f5f7bd8e___convert__closures_____invoke___core_37adf5fa73ae8b92___result__Result_wasm_bindgen_a2e82304f5f7bd8e___JsValue__wasm_bindgen_a2e82304f5f7bd8e___JsValue___true__24);
+            const ret = makeClosure(arg0, arg1, wasm_bindgen_a2e82304f5f7bd8e___convert__closures_____invoke___core_37adf5fa73ae8b92___result__Result_wasm_bindgen_a2e82304f5f7bd8e___JsValue__wasm_bindgen_a2e82304f5f7bd8e___JsValue___true__28);
             return ret;
         },
         __wbindgen_generic_0000000000000010: function(arg0, arg1) {
             // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [], shim_idx: 37, ret: Result(NamedExternref("Uint8Array")), inner_ret: Some(Result(NamedExternref("Uint8Array"))) }, mutable: false }) -> Externref`.
-            const ret = makeClosure(arg0, arg1, wasm_bindgen_a2e82304f5f7bd8e___convert__closures_____invoke___core_37adf5fa73ae8b92___result__Result_wasm_bindgen_a2e82304f5f7bd8e___JsValue__wasm_bindgen_a2e82304f5f7bd8e___JsValue___true__25);
+            const ret = makeClosure(arg0, arg1, wasm_bindgen_a2e82304f5f7bd8e___convert__closures_____invoke___core_37adf5fa73ae8b92___result__Result_wasm_bindgen_a2e82304f5f7bd8e___JsValue__wasm_bindgen_a2e82304f5f7bd8e___JsValue___true__29);
             return ret;
         },
         __wbindgen_generic_0000000000000011: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [], shim_idx: 5332, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [], shim_idx: 5334, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen_a2e82304f5f7bd8e___convert__closures_____invoke___core_37adf5fa73ae8b92___result__Result_____wasm_bindgen_a2e82304f5f7bd8e___JsValue___true_);
             return ret;
         },
@@ -1882,16 +1962,16 @@ function wasm_bindgen_a2e82304f5f7bd8e___convert__closures_____invoke___core_37a
     return takeFromExternrefTable0(ret[0]);
 }
 
-function wasm_bindgen_a2e82304f5f7bd8e___convert__closures_____invoke___core_37adf5fa73ae8b92___result__Result_wasm_bindgen_a2e82304f5f7bd8e___JsValue__wasm_bindgen_a2e82304f5f7bd8e___JsValue___true__24(arg0, arg1) {
-    const ret = wasm.wasm_bindgen_a2e82304f5f7bd8e___convert__closures_____invoke___core_37adf5fa73ae8b92___result__Result_wasm_bindgen_a2e82304f5f7bd8e___JsValue__wasm_bindgen_a2e82304f5f7bd8e___JsValue___true__24(arg0, arg1);
+function wasm_bindgen_a2e82304f5f7bd8e___convert__closures_____invoke___core_37adf5fa73ae8b92___result__Result_wasm_bindgen_a2e82304f5f7bd8e___JsValue__wasm_bindgen_a2e82304f5f7bd8e___JsValue___true__28(arg0, arg1) {
+    const ret = wasm.wasm_bindgen_a2e82304f5f7bd8e___convert__closures_____invoke___core_37adf5fa73ae8b92___result__Result_wasm_bindgen_a2e82304f5f7bd8e___JsValue__wasm_bindgen_a2e82304f5f7bd8e___JsValue___true__28(arg0, arg1);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
     return takeFromExternrefTable0(ret[0]);
 }
 
-function wasm_bindgen_a2e82304f5f7bd8e___convert__closures_____invoke___core_37adf5fa73ae8b92___result__Result_wasm_bindgen_a2e82304f5f7bd8e___JsValue__wasm_bindgen_a2e82304f5f7bd8e___JsValue___true__25(arg0, arg1) {
-    const ret = wasm.wasm_bindgen_a2e82304f5f7bd8e___convert__closures_____invoke___core_37adf5fa73ae8b92___result__Result_wasm_bindgen_a2e82304f5f7bd8e___JsValue__wasm_bindgen_a2e82304f5f7bd8e___JsValue___true__25(arg0, arg1);
+function wasm_bindgen_a2e82304f5f7bd8e___convert__closures_____invoke___core_37adf5fa73ae8b92___result__Result_wasm_bindgen_a2e82304f5f7bd8e___JsValue__wasm_bindgen_a2e82304f5f7bd8e___JsValue___true__29(arg0, arg1) {
+    const ret = wasm.wasm_bindgen_a2e82304f5f7bd8e___convert__closures_____invoke___core_37adf5fa73ae8b92___result__Result_wasm_bindgen_a2e82304f5f7bd8e___JsValue__wasm_bindgen_a2e82304f5f7bd8e___JsValue___true__29(arg0, arg1);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -1902,8 +1982,8 @@ function wasm_bindgen_a2e82304f5f7bd8e___convert__closures_____invoke___js_sys_1
     wasm.wasm_bindgen_a2e82304f5f7bd8e___convert__closures_____invoke___js_sys_1d0e5d8b6c90a140___Array______true_(arg0, arg1, arg2);
 }
 
-function wasm_bindgen_a2e82304f5f7bd8e___convert__closures_____invoke___js_sys_1d0e5d8b6c90a140___Array______true__14(arg0, arg1, arg2) {
-    wasm.wasm_bindgen_a2e82304f5f7bd8e___convert__closures_____invoke___js_sys_1d0e5d8b6c90a140___Array______true__14(arg0, arg1, arg2);
+function wasm_bindgen_a2e82304f5f7bd8e___convert__closures_____invoke___js_sys_1d0e5d8b6c90a140___Array______true__18(arg0, arg1, arg2) {
+    wasm.wasm_bindgen_a2e82304f5f7bd8e___convert__closures_____invoke___js_sys_1d0e5d8b6c90a140___Array______true__18(arg0, arg1, arg2);
 }
 
 function wasm_bindgen_a2e82304f5f7bd8e___convert__closures_____invoke___web_sys_2e7d88738b87754___features__gen_MidiMessageEvent__MidiMessageEvent______true_(arg0, arg1, arg2) {
@@ -2080,6 +2160,17 @@ function getArrayI32FromWasm0(ptr, len) {
 function getArrayI8FromWasm0(ptr, len) {
     ptr = ptr >>> 0;
     return getInt8ArrayMemory0().subarray(ptr / 1, ptr / 1 + len);
+}
+
+function getArrayJsValueFromWasm0(ptr, len) {
+    ptr = ptr >>> 0;
+    const mem = getDataViewMemory0();
+    const result = [];
+    for (let i = ptr; i < ptr + 4 * len; i += 4) {
+        result.push(wasm.__wbindgen_externrefs.get(mem.getUint32(i, true)));
+    }
+    wasm.__externref_drop_slice(ptr, len);
+    return result;
 }
 
 function getArrayU16FromWasm0(ptr, len) {

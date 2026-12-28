@@ -676,14 +676,57 @@ globalThis.ycBeats = (() => {
   }
   const expression = notes => notes.map(n => [n[4] ?? 127, !!n[5]]);
   const renders = new WeakMap();
+  // A plugin that does not run on the web plays the user's copy of it here, else a sound of ours; the rack kept in the
+  // beat stays as it is. By its rack's hash: { files: [{ path, bytes }], says }.
+  const stood = new Map();
+  const words = (name) => name.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  // The same words, or one with its maker's name in front ("FabFilter Twin 2", "Twin 2").
+  function samePlugin(a, b) {
+    const [short, long] = [words(a), words(b)].sort((x, y) => x.length - y.length);
+    return short.length > 0 && short.join(" ") === long.slice(-short.length).join(" ");
+  }
+  async function copyOf([plugin, ...names]) {
+    if (!plugin) return null;
+    const mine = (await api("plugins")).plugins.filter((p) => samePlugin(p.source, plugin));
+    // A recording of a preset is nearer to it than its knobs (its file is a .flmpst, told by presetHash).
+    mine.sort((a, b) => !!a.presetHash - !!b.presetHash);
+    const exact = names.map((n) => mine.find((p) => words(p.name).join(" ") === words(n).join(" "))).find(Boolean);
+    const copy = exact ?? mine[0];
+    if (!copy) return null;
+    const { files } = await api(`plugins/${enc(copy.id)}/files`);
+    const got = await Promise.all(files.map(async (f) => ({ path: f.path, bytes: new Uint8Array(await ycLib.getBlob(f.hash)) })));
+    return { files: got, says: exact ? `Suena tu copia de ${plugin}` : `Suena otro preset de ${plugin}: ${copy.name}` };
+  }
+  async function instead(mod, json, rack, b) {
+    const key = b.snapshot.hash;
+    if (!stood.has(key)) {
+      const names = mod.beat_plugin(rack);
+      const ours = { files: [], says: `Suena uno parecido: falta ${names[0] || "el sonido original"}` };
+      stood.set(key, copyOf(names).then((copy) => copy ?? ours, () => {
+        stood.delete(key); // The connection: looked for again the next time.
+        return ours;
+      }).then((copy) => {
+        toast(copy.says, 3500);
+        if (stood.has(key)) stood.get(key).says = copy.says;
+        return copy;
+      }));
+    }
+    const { files } = await stood.get(key);
+    // The layer's name says what sound to put when there is no copy.
+    const named = JSON.stringify({ ...JSON.parse(json), name: b.part || b.name });
+    // A copy that does not read, or has none of these keys, gives nothing.
+    return mod.render_beat_with(named, rack, files.map((f) => f.path), files.map((f) => f.bytes)) ?? mod.render_beat_with(named, rack, [], []);
+  }
+  const standsFor = (part) => (part.snapshot && stood.get(part.snapshot.hash)?.says) || "";
   async function rackAudio(b) {
     const key = playbackKey(b);
     if (renders.get(b)?.key === key) return renders.get(b).audio;
     const json = JSON.stringify({mode:"new", snapshot:"rack-preview", tempo:b.bpm, bars:b.bars,
       notes:b.notes.map(n => n.slice(0,4)), expression:expression(b.notes)});
     const [mod, bytes] = await Promise.all([studioEngine(), ycLib.getBlob(b.snapshot.hash)]);
-    const wav = mod.render_beat(json, bytes);
-    if (!wav?.length) throw Error("Este rack necesita Studio con los plugins instalados. Se conserva al guardar.");
+    let wav = mod.render_beat(json, bytes);
+    if (!wav?.length) wav = await instead(mod, json, bytes, b);
+    if (!wav?.length) throw Error("Este rack no se pudo tocar aquí. Se conserva al guardar.");
     const audio = await ctx.decodeAudioData(wav.slice().buffer);
     if (key === playbackKey(b)) renders.set(b, {key,audio});
     return audio;
@@ -1901,7 +1944,7 @@ globalThis.ycBeats = (() => {
     hearLine(line);
     if (!row)
       return sheet(line.name, (box, close) => {
-        box.append(el("p", "bt-dim", part.instrument || "Sonido de la canción"));
+        box.append(el("p", "bt-dim", [part.instrument || "Sonido de la canción", standsFor(part)].filter(Boolean).join(". ")));
         item(box, "🎹  Ver las notas en el piano", () => { close(); openNotes(at); });
         if (edit) item(box, part.tip ? "💡  Cambiar el consejo" : "💡  Agregar un consejo", () => { close(); tipSheet(part, line.name, line.color); });
         item(box, "Vaciar los pasos", () => { part.notes = []; touched(); close(); drawRack(); });
@@ -2126,7 +2169,7 @@ globalThis.ycBeats = (() => {
     const head = el("div", "bt-sound");
     head.style.setProperty("--c", NOTE_COLOR);
     const pick = el("button", "bt-text", null, () => noteSound());
-    pick.append(el("b", "", beat.instrument || (beat.sound ? ycLib.stem(beat.sound.name) : beat.kept ? "Sonido parecido" : "Sonido básico")), el("small", "", "Tócalo para cambiar el sonido"));
+    pick.append(el("b", "", beat.instrument || (beat.sound ? ycLib.stem(beat.sound.name) : beat.kept ? "Sonido parecido" : "Sonido básico")), el("small", "", standsFor(beat) || "Tócalo para cambiar el sonido"));
     head.append(pick);
     if (beat.tip || edit) {
       const bulb = el("button", `bt-bulb ${beat.tip ? "" : "plus"} ${rack.tip === 0 ? "on" : ""}`, beat.tip ? null : "+", () => {
@@ -3140,7 +3183,7 @@ globalThis.ycBeats = (() => {
   .bt-slider { display: grid; grid-template-columns: 1fr auto; padding: 8px 4px; gap: 6px; } .bt-slider input { grid-column: 1 / 3; width: 100%; accent-color: var(--pink); height: 28px; }
   .bt-tryhead { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; } .bt-tryhead h2 { flex: none; } .bt-tryhead span { flex: 1; text-align: right; }
   .bt-try { display: flex; flex-direction: column; box-shadow: 0 -10px 40px rgba(0,0,0,.6); max-height: 72vh; overflow: hidden; } .bt-try .bt-list { max-height: none; flex: 1 1 200px; min-height: 90px; } .bt-try .bt-go { flex: none; } .bt-try .bt-pick { cursor: pointer; } .bt-try .bt-label { margin-top: 6px; }
-  .bt-toast { position: fixed; left: 50%; transform: translateX(-50%); top: calc(14px + env(safe-area-inset-top)); width: max-content; background: #343a45; padding: 11px 16px; border-radius: 12px; font-size: 14px; z-index: 60; max-width: 88vw; text-align: center; pointer-events: none; }
+  .bt-toast { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(92px + env(safe-area-inset-bottom)); width: max-content; background: #343a45; padding: 11px 16px; border-radius: 12px; font-size: 14px; z-index: 60; max-width: 88vw; text-align: center; pointer-events: none; }
   @media (max-height: 520px) { .bt-try { max-height: 96vh; } .bt-row { height: 40px; } .bt-try .bt-label { display: none; } }
   .bt-wide.bt-page { display: grid; grid-template-columns: 210px minmax(340px, 5fr) minmax(520px, 8fr); gap: 0; padding: 0; height: calc(100vh - 118px); border-top: 0; }
   .bt-side { background: #15171c; padding: 14px 12px; overflow-y: auto; } .bt-side h5 { margin: 4px 10px 8px; }
@@ -3151,7 +3194,9 @@ globalThis.ycBeats = (() => {
   `;
 
   const busy = () => asking > 0 || Boolean(document.querySelector(".bt-bg, .bt-keep"));
-  return { mount, render, leave, handed, studio, stop, busy, pack, toSteps, fromSong, BASE };
+  // What the Plugins section plays with (plugins.js): the same context, woken by a tap, and the studio's engine.
+  const audio = { wake, engine: studioEngine, get ctx() { return ctx; }, get output() { return output; } };
+  return { mount, render, leave, handed, studio, stop, busy, pack, toSteps, fromSong, BASE, audio };
 })();
 // The editor under the cloud library: `studio.html?song=<id>` opens that song from the cloud, and every save and
 // autosave goes back to it (`globalThis.ycstudioCloud`, which the app calls; see src/project_files/web.rs). A song the
@@ -3659,8 +3704,8 @@ globalThis.ycBeats = (() => {
     <!-- wasm-opt off here: tools/web-dist.sh runs `wasm-opt -O3` itself after Trunk, as OpenPlayground's build does. -->
     
 <script type="module">
-import init, * as bindings from './honeydew-8f994403b42c8be6.js';
-const wasm = await init({ module_or_path: './honeydew-8f994403b42c8be6_bg.wasm' });
+import init, * as bindings from './honeydew-53d64116f53a136c.js';
+const wasm = await init({ module_or_path: './honeydew-53d64116f53a136c_bg.wasm' });
 
 
 window.wasmBindings = bindings;
@@ -3739,7 +3784,7 @@ dispatchEvent(new CustomEvent("TrunkApplicationStarted", {detail: {wasm}}));
         display: none;
       }
     </style>
-  <link rel="modulepreload" href="./honeydew-8f994403b42c8be6.js" crossorigin="anonymous"><link rel="preload" href="./honeydew-8f994403b42c8be6_bg.wasm.gz" as="fetch" crossorigin="anonymous"></head>
+  <link rel="modulepreload" href="./honeydew-53d64116f53a136c.js" crossorigin="anonymous"><link rel="preload" href="./honeydew-53d64116f53a136c_bg.wasm.gz" as="fetch" crossorigin="anonymous"></head>
   <body>
     <canvas id="the_canvas_id"></canvas>
     <p id="unsupported">Honeydew needs a newer browser: Chrome 96, Firefox 113 or Safari 16.4, or later.</p>
