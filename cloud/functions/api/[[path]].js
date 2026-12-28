@@ -1386,10 +1386,11 @@ const MEASURED = ["setting", "knobs", "recording"];
 const MAIN = /^[^/]+\.(sfz|sf2|flmpst)$/i;
 
 // The user's own, then what is shared with them.
+// All of `plugins`, not by name: the live database may get a column later than this code.
 async function pluginRows(env, user) {
   const rows = await env.DB.prepare(
     `SELECT sound_folders.id, sound_folders.name, sound_folders.color, sound_folders.updated, sound_folders.owner_id, users.username AS owner,
-       plugins.source, plugins.percent, plugins.measured, plugins.category, plugins.created,
+       plugins.*,
        EXISTS (SELECT 1 FROM plugin_stars WHERE user_id = ?1 AND folder_id = sound_folders.id) AS starred,
        (SELECT hash FROM sounds WHERE folder_id = sound_folders.id AND name LIKE '%.flmpst' LIMIT 1) AS presetHash,
        (SELECT COUNT(*) FROM shares WHERE item_type = 'sound_folder' AND item_id = sound_folders.id) AS shared
