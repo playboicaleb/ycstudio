@@ -124,12 +124,17 @@ async function route(request, env, path, user) {
     if (!id && method === "GET") return pluginLibrary(env, user);
     if (!id && method === "POST") return createPlugin(request, env, user);
     if (!id && method === "DELETE") return deletePluginPreset(request, env, user);
+    if (id === "stars" && !sub && method === "PUT") return setPluginStar(request, env, user);
+    if (id === "skipped" && !sub && method === "GET") return skippedPresets(request, env, user);
+    if (id === "skipped" && !sub && method === "POST") return addSkipped(request, env, user);
+    if (id === "skipped" && !sub && method === "PUT") return wantSkipped(request, env, user);
     if (id === "pc" && !sub && method === "PUT") return putPcPlugins(request, env, user);
     if (id === "pc" && sub && method === "GET") return pcPlugins(env, user, sub);
     if (id === "viewers" && !sub && method === "POST") return addPcViewer(request, env, user);
     if (id === "viewers" && sub && method === "DELETE") return removePcViewer(env, user, sub);
     if (id === "requests" && !sub && method === "POST") return requestPlugin(request, env, user);
     if (id === "requests" && sub && method === "DELETE") return endPluginRequest(env, user, sub);
+    if (id && sub === "files" && method === "GET") return onePluginFiles(env, user, id);
   }
   if (head === "sound-folders") {
     if (!id && method === "POST") return createSoundFolder(request, env, user);
@@ -1359,7 +1364,8 @@ const MAIN = /^[^/]+\.(sfz|sf2|flmpst)$/i;
 async function pluginRows(env, user) {
   const rows = await env.DB.prepare(
     `SELECT sound_folders.id, sound_folders.name, sound_folders.color, sound_folders.updated, sound_folders.owner_id, users.username AS owner,
-       plugins.source, plugins.percent, plugins.created,
+       plugins.source, plugins.percent, plugins.category, plugins.created,
+       EXISTS (SELECT 1 FROM plugin_stars WHERE user_id = ?1 AND folder_id = sound_folders.id) AS starred,
        (SELECT hash FROM sounds WHERE folder_id = sound_folders.id AND name LIKE '%.flmpst' LIMIT 1) AS presetHash,
        (SELECT COUNT(*) FROM shares WHERE item_type = 'sound_folder' AND item_id = sound_folders.id) AS shared
      FROM plugins JOIN sound_folders ON sound_folders.id = plugins.folder_id JOIN users ON users.id = sound_folders.owner_id
@@ -1381,8 +1387,9 @@ async function pluginRows(env, user) {
 }
 
 async function pluginLibrary(env, user) {
-  const [plugins, viewers, pcs, requests] = await Promise.all([
+  const [plugins, skipped, viewers, pcs, requests] = await Promise.all([
     pluginRows(env, user),
+    env.DB.prepare("SELECT source, COUNT(*) AS count FROM plugin_skipped WHERE user_id = ? GROUP BY source").bind(user.id).all(),
     env.DB.prepare("SELECT users.id, users.username FROM pc_viewers JOIN users ON users.id = user_id WHERE owner_id = ?").bind(user.id).all(),
     env.DB.prepare("SELECT users.id, users.username FROM pc_viewers JOIN users ON users.id = owner_id JOIN pc_plugins ON pc_plugins.user_id = owner_id WHERE pc_viewers.user_id = ?").bind(user.id).all(),
     env.DB.prepare(
@@ -1391,7 +1398,7 @@ async function pluginLibrary(env, user) {
        WHERE (to_id = ?1 AND state = 'open') OR from_id = ?1 ORDER BY plugin_requests.created DESC LIMIT 100`,
     ).bind(user.id).all(),
   ]);
-  return json({ plugins, viewers: viewers.results, pcs: pcs.results, requests: requests.results });
+  return json({ plugins, skipped: skipped.results, viewers: viewers.results, pcs: pcs.results, requests: requests.results });
 }
 
 // Every plugin's files for the editor: { folder, main, files: [{ path, hash }] }, `main` its SFZ or SoundFont.
@@ -1407,10 +1414,22 @@ async function pluginFiles(env, user) {
   return plugins.map((p) => ({ id: p.id, folder: p.folder, source: p.source, main: files.get(p.id).find((f) => MAIN.test(f.path))?.path, files: files.get(p.id) })).filter((p) => p.main);
 }
 
+// The files of one plugin the user may play, the one that is the plugin first.
+async function onePluginFiles(env, user, id) {
+  const rows = await env.DB.prepare(
+    `SELECT sounds.name, sounds.hash FROM plugins JOIN sound_folders f ON f.id = plugins.folder_id JOIN sounds ON sounds.folder_id = f.id
+     WHERE f.id = ?1 AND (f.owner_id = ?2 OR EXISTS (SELECT 1 FROM shares WHERE item_type = 'sound_folder' AND item_id = f.id AND user_id = ?2))`,
+  ).bind(id, user.id).all();
+  const files = rows.results.map((f) => ({ path: f.name.replaceAll(":", "/"), hash: f.hash }));
+  files.sort((a, b) => MAIN.test(b.path) - MAIN.test(a.path));
+  if (!files.length || !MAIN.test(files[0].path)) fail(404, "No existe ese plugin");
+  return json({ files });
+}
+
 // Keeps an instrument whose files are uploaded: `files` are { path, hash }, the SFZ (or SoundFont) at the top and its samples beside
 // it or in a folder. Made for a request of a friend's, it is shared with them and the request is done.
 async function createPlugin(request, env, user) {
-  const { name, source, percent, files, request: asked } = await body(request);
+  const { name, source, percent, category, files, request: asked } = await body(request);
   const part = /^[^/\\:\u0000-\u001f\u007f]{1,100}$/;
   if (!Array.isArray(files) || !files.length || files.length > PLUGIN_FILES) fail(400, "Datos no válidos");
   for (const f of files) {
@@ -1435,7 +1454,7 @@ async function createPlugin(request, env, user) {
     env.DB.prepare("INSERT INTO sound_folders (id, owner_id, parent_id, name, color, created, updated) VALUES (?, ?, NULL, ?, ?, ?, ?)").bind(
       id, user.id, cleanName(name), crypto.getRandomValues(new Uint8Array(1))[0] % 8, t, t,
     ),
-    env.DB.prepare("INSERT INTO plugins (folder_id, source, percent, created) VALUES (?, ?, ?, ?)").bind(id, of ?? cleanName(source), percent ?? null, t),
+    env.DB.prepare("INSERT INTO plugins (folder_id, source, percent, category, created) VALUES (?, ?, ?, ?, ?)").bind(id, of ?? cleanName(source), percent ?? null, category ? cleanName(category) : null, t),
   ];
   statements.push(
     // A sound's name holds no "/": a sample's folder goes in it with ":" (pluginFiles).
@@ -1449,6 +1468,8 @@ async function createPlugin(request, env, user) {
       env.DB.prepare("INSERT INTO shares (id, item_type, item_id, user_id, can_edit, created) VALUES (?, 'sound_folder', ?, ?, 0, ?)").bind(newId(), id, wish.from_id, t),
       env.DB.prepare("UPDATE plugin_requests SET state = 'done' WHERE id = ?").bind(wish.id),
     );
+  // One that had been left out is here now.
+  statements.push(env.DB.prepare("DELETE FROM plugin_skipped WHERE user_id = ? AND source = ? AND name = ?").bind(user.id, of ?? cleanName(source), cleanName(name)));
   await env.DB.batch(statements);
   return json({ plugin: { id } }, 201);
 }
@@ -1536,6 +1557,49 @@ async function deletePluginPreset(request, env, user) {
   const { source, name } = await body(request);
   const id = await pluginPreset(env, user, source, name);
   return id ? deleteSoundFolder(env, user, id) : json({ ok: true });
+}
+
+// A favourite preset, the user's own or one shared with them.
+async function setPluginStar(request, env, user) {
+  const { id, on } = await body(request);
+  if (typeof id !== "string") fail(400, "Datos no válidos");
+  await (on
+    ? env.DB.prepare(
+        `INSERT OR IGNORE INTO plugin_stars (user_id, folder_id, created) SELECT ?1, f.id, ?3 FROM plugins JOIN sound_folders f ON f.id = plugins.folder_id
+         WHERE f.id = ?2 AND (f.owner_id = ?1 OR EXISTS (SELECT 1 FROM shares WHERE item_type = 'sound_folder' AND item_id = f.id AND user_id = ?1))`,
+      ).bind(user.id, id, now())
+    : env.DB.prepare("DELETE FROM plugin_stars WHERE user_id = ? AND folder_id = ?").bind(user.id, id)
+  ).run();
+  return json({ ok: true });
+}
+
+// ---- The presets of a plugin that its recording left out (phrases, drums), for the user to ask for one ----
+async function skippedPresets(request, env, user) {
+  const source = new URL(request.url).searchParams.get("source") ?? "";
+  const rows = await env.DB.prepare("SELECT category, name, reason, wanted FROM plugin_skipped WHERE user_id = ? AND source = ? ORDER BY category, name")
+    .bind(user.id, source).all();
+  return json({ skipped: rows.results });
+}
+
+// Adds what a recording left out; one that is there keeps whether it is wanted.
+async function addSkipped(request, env, user) {
+  const { source, skipped } = await body(request);
+  if (!Array.isArray(skipped) || skipped.length > 5000) fail(400, "Datos no válidos");
+  const rows = skipped.map((s) => ({ category: s?.category ? cleanName(s.category) : "", name: cleanName(s?.name), reason: String(s?.reason ?? "").slice(0, 200) }));
+  await env.DB.prepare(
+    `INSERT INTO plugin_skipped (user_id, source, category, name, reason)
+     SELECT ?1, ?2, value ->> 'category', value ->> 'name', value ->> 'reason' FROM json_each(?3) WHERE true
+     ON CONFLICT (user_id, source, category, name) DO UPDATE SET reason = excluded.reason`,
+  ).bind(user.id, cleanName(source), JSON.stringify(rows)).run();
+  return json({ ok: true }, 201);
+}
+
+async function wantSkipped(request, env, user) {
+  const { source, category, name, wanted } = await body(request);
+  const done = await env.DB.prepare("UPDATE plugin_skipped SET wanted = ?1 WHERE user_id = ?2 AND source = ?3 AND category = ?4 AND name = ?5 RETURNING name")
+    .bind(wanted ? 1 : 0, user.id, String(source), String(category ?? ""), String(name)).first();
+  if (!done) fail(404, "Ese preset ya no está en la lista");
+  return json({ ok: true });
 }
 
 async function putPcPlugins(request, env, user) {

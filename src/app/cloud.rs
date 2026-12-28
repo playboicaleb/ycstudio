@@ -63,6 +63,9 @@ enum Action {
     /// A new song made of a beat of the Beats section, by this name: `Importar al Studio`.
     #[cfg_attr(not(target_os = "macos"), expect(dead_code))]
     FromBeats(String, Vec<u8>),
+    /// A new song with the recorded preset at this path, by its name.
+    #[cfg_attr(not(target_os = "macos"), expect(dead_code))]
+    FromPlugin(String, PathBuf),
     /// Leaves the open song without saving it, for what waits ([`Cloud::leaving`]).
     Discard,
     /// Saves the open song as a new one of the cloud, then does what waits.
@@ -320,6 +323,7 @@ impl Cloud {
             return;
         }
         if self.tab == Tab::Plugins {
+            self.list_page();
             let installed: Vec<_> = (plugins::available().into_iter())
                 .filter(|p| p.kind == PluginKind::Instrument)
                 .map(|p| (p.name, p.vendor))
@@ -613,7 +617,13 @@ impl HoneydewApp {
                     });
             });
         match action {
-            Some(next @ (Action::Open | Action::New | Action::Beat | Action::FromBeats(..))) => {
+            Some(
+                next @ (Action::Open
+                | Action::New
+                | Action::Beat
+                | Action::FromBeats(..)
+                | Action::FromPlugin(..)),
+            ) => {
                 self.cloud.leaving = Some(next);
                 self.cloud_leave(ctx);
             }
@@ -1040,72 +1050,23 @@ impl HoneydewApp {
         if let Some((name, done)) = self.capturing() {
             ui.label(format!("● Grabando «{name}» {:.0}%", 100. * done));
         }
-        let Some(list) = &self.cloud.plugins else {
-            if busy {
-                ui.spinner();
-            }
-            return action;
-        };
-        let mut declined = None;
         // Looked at only while something is on its way.
         let sending = self.cloud.uploading.is_some() || !self.cloud.uploads.is_empty();
         let waiting = if sending { waiting() } else { Vec::new() };
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            for asked in list.requests.iter().filter(|r| r.received == 1) {
-                ui.horizontal(|ui| {
-                    ui.label(format!("@{} pide {}", asked.username, asked.plugin));
-                    let installed = (plugins::available().into_iter())
-                        .find(|p| p.kind == PluginKind::Instrument && p.name == asked.plugin);
-                    let record = egui::Button::new("Grabar y pasárselo");
-                    if ui.add_enabled(installed.is_some(), record).clicked()
-                        && let Some(plugin) = installed
-                    {
-                        action = Some(Action::Imitate(plugin.uid, Some(asked.clone())));
-                    }
-                    if ui.add_enabled(!busy, egui::Button::new("No")).clicked() {
-                        declined = Some(asked.id.clone());
-                    }
-                });
-                if !asked.note.is_empty() {
-                    ui.label(format!("“{}”", asked.note));
-                }
-                ui.separator();
-            }
-            for folder in &waiting {
-                if let Some(name) = Captured::name(folder) {
-                    ui.label(format!("🎹  {name}    Subiendo a tu cuenta…"));
-                }
-            }
-            if list.plugins.is_empty() && waiting.is_empty() {
-                ui.label("Aquí salen los plugins que grabes. Suenan en el celular sin el plugin.");
-            }
-            // A plugin's presets go under it.
-            let mut plugins: Vec<_> = list.plugins.iter().collect();
-            // A copy of the user's own plugin is listed as one, though it is a preset where it plays.
-            let shown = |p: &api::Plugin| match p.name.strip_prefix("Copia de mi ") {
-                Some(what) if p.source == "Skatotune" => format!("{} - Copia de {what}", p.source),
-                _ => p.source.clone(),
-            };
-            plugins.sort_by_key(|p| shown(p).to_lowercase());
-            let mut last = None;
-            for p in plugins {
-                let source = shown(p).to_lowercase();
-                if last.as_ref() != Some(&source) {
-                    ui.strong(format!("🎹  {}", shown(p)));
-                    last = Some(source);
-                }
-                let owner = match p.owner == self.cloud.account {
-                    true => String::new(),
-                    false => format!("  ·  @{}", p.owner),
-                };
-                let percent = p.percent.map_or(String::new(), |p| format!("  ·  {p}%"));
-                ui.label(format!(
-                    "        {}{percent}{owner}  ·  Listo en el celular",
-                    p.name
-                ));
-            }
-        });
+        let mut declined = None;
+        if self.cloud.in_page() {
+            // The page is over the rest of the window: what only the Mac knows goes above it.
+            (action, declined) = self.asked_ui(ui, busy, &waiting, action);
+            self.cloud.page_ui(ui);
+        } else if let Some(list) = &self.cloud.plugins {
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                (action, declined) = self.asked_ui(ui, busy, &waiting, action.take());
+                self.recorded_ui(ui, list, waiting.is_empty());
+            });
+        } else if busy {
+            ui.spinner();
+        }
         if let Some(id) = declined
             && let Some(api) = self.cloud.api.clone()
         {
@@ -1113,6 +1074,78 @@ impl HoneydewApp {
                 .start(ctx, move || api.decline(&id).map(|()| Reply::Declined));
         }
         action
+    }
+
+    /// What friends ask for, and the recordings on their way: `action`, or the one picked, and a request said no to.
+    fn asked_ui(
+        &self,
+        ui: &mut egui::Ui,
+        busy: bool,
+        waiting: &[PathBuf],
+        mut action: Option<Action>,
+    ) -> (Option<Action>, Option<String>) {
+        let mut declined = None;
+        for asked in (self.cloud.plugins.iter())
+            .flat_map(|list| &list.requests)
+            .filter(|r| r.received == 1)
+        {
+            ui.horizontal(|ui| {
+                ui.label(format!("@{} pide {}", asked.username, asked.plugin));
+                let installed = (plugins::available().into_iter())
+                    .find(|p| p.kind == PluginKind::Instrument && p.name == asked.plugin);
+                let record = egui::Button::new("Grabar y pasárselo");
+                if ui.add_enabled(installed.is_some(), record).clicked()
+                    && let Some(plugin) = installed
+                {
+                    action = Some(Action::Imitate(plugin.uid, Some(asked.clone())));
+                }
+                if ui.add_enabled(!busy, egui::Button::new("No")).clicked() {
+                    declined = Some(asked.id.clone());
+                }
+            });
+            if !asked.note.is_empty() {
+                ui.label(format!("“{}”", asked.note));
+            }
+            ui.separator();
+        }
+        for folder in waiting {
+            if let Some(name) = Captured::name(folder) {
+                ui.label(format!("🎹  {name}    Subiendo a tu cuenta…"));
+            }
+        }
+        (action, declined)
+    }
+
+    /// The plugins recorded so far, where the library's own page cannot show them.
+    fn recorded_ui(&self, ui: &mut egui::Ui, list: &Plugins, idle: bool) {
+        if list.plugins.is_empty() && idle {
+            ui.label("Aquí salen los plugins que grabes. Suenan en el celular sin el plugin.");
+        }
+        // A plugin's presets go under it.
+        let mut plugins: Vec<_> = list.plugins.iter().collect();
+        // A copy of the user's own plugin is listed as one, though it is a preset where it plays.
+        let shown = |p: &api::Plugin| match p.name.strip_prefix("Copia de mi ") {
+            Some(what) if p.source == "Skatotune" => format!("{} - Copia de {what}", p.source),
+            _ => p.source.clone(),
+        };
+        plugins.sort_by_key(|p| shown(p).to_lowercase());
+        let mut last = None;
+        for p in plugins {
+            let source = shown(p).to_lowercase();
+            if last.as_ref() != Some(&source) {
+                ui.strong(format!("🎹  {}", shown(p)));
+                last = Some(source);
+            }
+            let owner = match p.owner == self.cloud.account {
+                true => String::new(),
+                false => format!("  ·  @{}", p.owner),
+            };
+            let percent = p.percent.map_or(String::new(), |p| format!("  ·  {p}%"));
+            ui.label(format!(
+                "        {}{percent}{owner}  ·  Listo en el celular",
+                p.name
+            ));
+        }
     }
 
     /// Puts plugin `uid` on a track of its own with its window open, for the user to find the sound to record.
@@ -1359,6 +1392,16 @@ impl HoneydewApp {
                     self.song_replaced(ctx);
                     self.cloud.unsaved_new = true;
                     self.cloud.beats.push(beat);
+                }
+                self.cloud.home = false;
+            }
+            Some(Action::FromPlugin(name, path)) => {
+                if let Some(song) = self.files.replace(Replace::New) {
+                    self.song = song;
+                    self.song.title = name;
+                    self.song_replaced(ctx);
+                    self.cloud.unsaved_new = true;
+                    self.files.use_plugin(path);
                 }
                 self.cloud.home = false;
             }

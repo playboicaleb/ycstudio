@@ -984,6 +984,63 @@ impl ProjectFiles {
         self.use_plugin.take()
     }
 
+    /// Keeps the preset `name` of the plugin `source`, as the library's page gave it (its files, the main one first),
+    /// where the Mac keeps its own, and returns that main file. A preset already there with other sounds stays: songs
+    /// play it.
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn keep_preset(
+        &mut self,
+        source: &str,
+        name: &str,
+        files: &[(String, Vec<u8>)],
+    ) -> Result<PathBuf, String> {
+        let plain = |text: &str| text.replace(['/', '\\', ':'], "").trim().to_owned();
+        let (source, name) = (plain(source), plain(name));
+        let (main, bytes) = files.first().ok_or("El preset no tiene archivos")?;
+        let at = |this: &Self, folder: &str, path: &str| {
+            this.cloud_target(&format!("{CLOUD_PLUGINS}{source}/{folder}/{path}"))
+                .ok_or("Ese preset no se puede guardar aquí")
+        };
+        let mut folder = name.clone();
+        for n in 2.. {
+            let target = at(self, &folder, main)?;
+            if !self.user_file_exists(&target) {
+                break;
+            }
+            if self
+                .read_user_file(&target)
+                .is_ok_and(|there| there == *bytes)
+            {
+                return Ok(target);
+            }
+            folder = format!("{name} {n}");
+        }
+        // The main one last: with it, all of the preset is there.
+        for (path, bytes) in files.iter().rev() {
+            use crate::plugins::cloud::GENERAL;
+            let target = match path == MAP_FILE {
+                // The map its plugin's presets share, which this Mac may have already.
+                true => {
+                    let target = at(self, GENERAL, "General.flmpst")?;
+                    if target.parent().is_some_and(Path::exists) {
+                        continue;
+                    }
+                    target
+                }
+                false => at(self, &folder, path)?,
+            };
+            self.write_user_file(&target, bytes.clone())
+                .map_err(|err| err.to_string())?;
+        }
+        self.library_changes += 1;
+        at(self, &folder, main).map_err(Into::into)
+    }
+
+    /// Asks for the recorded instrument at `path` in the song ([`Self::take_use_plugin`]).
+    pub(crate) fn use_plugin(&mut self, path: PathBuf) {
+        self.use_plugin = Some(path);
+    }
+
     /// A sound [`Self::fetch`] asked for came, or did not: then it can be asked for again.
     fn cloud_fetched(&mut self, path: &str, bytes: Result<Vec<u8>, String>) {
         let Some(target) = self.cloud_target(path) else {
@@ -2011,6 +2068,9 @@ fn is_preset(path: &str) -> bool {
     path.ends_with(&format!(".{PRESET_EXT}"))
 }
 
+/// How the library's page calls the map that a preset it gives only refers to (`cloud/site/plugins.js`).
+#[cfg(any(target_os = "macos", test))]
+const MAP_FILE: &str = "mapa.flmpst";
 /// Starts the path of a recorded instrument's file in the cloud library's list ([`FileEvent::Library`]): each instrument
 /// is a folder with its SFZ and samples. No sound's path has a control character.
 pub(crate) const CLOUD_PLUGINS: &str = "\u{1}plugins/";

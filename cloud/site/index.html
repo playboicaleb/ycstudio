@@ -65,9 +65,7 @@
     padding: 10px 16px; border-radius: 10px; font-size: 14px; z-index: 30; }
   .play { width: 34px; height: 34px; border-radius: 50%; background: #2b303a; border: 0; color: var(--text); font-size: 12px; flex: none; }
   .play.on { background: var(--accent); }
-  .ring { width: 42px; height: 42px; border-radius: 50%; flex: none; display: grid; place-items: center;
     background: conic-gradient(var(--c) calc(var(--p) * 1%), var(--line) 0); }
-  .ring span { width: 34px; height: 34px; border-radius: 50%; background: var(--bg); display: grid; place-items: center; font-size: 11px; font-weight: 700; }
   .pick { max-height: 46vh; overflow-y: auto; }
   .tabs { overflow-x: auto; scrollbar-width: none; }
   .tab { white-space: nowrap; flex: none; }
@@ -122,11 +120,56 @@
   .progress .row { display: flex; justify-content: space-between; margin-top: 8px; font-size: 14px; color: var(--dim); }
   .progress .row b { color: var(--text); font-variant-numeric: tabular-nums; }
   .sheet .note.pad { padding: 8px 18px 0; margin: 0; }
+  /* Plugins (plugins.js) */
+  #plugins { max-width: 1160px; margin: auto; padding: 0 16px 20px; }
+  #plugins h2, .yp h2 { font-size: 18px; margin: 26px 0 10px; }
+  .yp-dim, .yp small, #plugins small { font-size: 13px; color: var(--dim); font-weight: 400; } .yp-none { text-align: center; padding: 40px 10px; font-size: 15px; }
+  #plugins svg, .yp svg { display: block; }
+  #plugins button, .yp button { border: 0; background: none; padding: 0; touch-action: manipulation; } .yp button:focus-visible, #plugins button:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+  .yp-find { display: flex; align-items: center; gap: 10px; background: var(--card); border-radius: 12px; padding: 0 14px; margin-top: 14px; } .yp-find input { flex: 1; min-width: 0; height: 46px; background: none; border: 0; outline: 0; } .yp-find:focus-within { box-shadow: 0 0 0 2px var(--dim); }
+  .yp-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(158px, 1fr)); gap: 12px; }
+  #plugins .yp-card { background: var(--card); border-radius: 14px; overflow: hidden; text-align: left; display: block; min-width: 0; } .yp-card .face { aspect-ratio: 16/10; width: 100%; background: var(--c); } .yp-card span { display: block; padding: 10px 12px 13px; } .yp-card strong { display: block; overflow-wrap: anywhere; }
+  ul.yp-rows { padding: 0; } .yp-rows li { display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 6px 0; border-bottom: 1px solid #1e2229; }
+  .yp-rows .yp-t { flex: 1; min-width: 0; min-height: 44px; text-align: left; } .yp-t span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .yp-sw { width: 12px; height: 34px; border-radius: 4px; background: var(--c); flex: none; }
+  #plugins .yp-pb, .yp .yp-pb { width: 44px; height: 44px; border-radius: 50%; background: #fff; color: #111; display: grid; place-items: center; flex: none; } #plugins .yp-pb.on, .yp .yp-pb.on { background: var(--accent); color: #fff; }
+  .yp-heart { width: 44px; height: 44px; display: grid; place-items: center; color: #667081; flex: none; } .yp-heart.on { color: var(--accent); }
+  .yp .yp-pill, .yp-out .yp-pill { background: #232733; border: 0; border-radius: 99px; padding: 0 15px; height: 40px; font-weight: 600; font-size: 14px; flex: none; white-space: nowrap; } .yp .yp-pill.on, .yp-out .yp-pill.on { background: #fff; color: #111; } .yp .yp-pill.red { background: var(--accent); color: #fff; margin-left: auto; }
+  body.yp-open { overflow: hidden; }
+  .yp { position: fixed; inset: 0; z-index: 15; background: var(--bg); padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+  .yp-in { height: 100%; display: grid; grid-template-rows: auto auto auto minmax(0, 1fr) auto; } .yp-in > * { min-width: 0; }
+  .yp-bar { display: flex; align-items: center; gap: 12px; padding: 10px 16px; } .yp-bar h1 { font-size: 22px; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .yp .yp-ic { width: 44px; height: 44px; border-radius: 50%; background: #232733; display: grid; place-items: center; flex: none; }
+  .yp-now { background: var(--c); color: #101114; display: grid; grid-template-columns: 56px minmax(0, 1fr) 56px; align-items: center; padding: 12px 8px; text-align: center; } .yp .yp-now button { height: 64px; display: grid; place-items: center; border-radius: 14px; color: inherit; } .yp-now button:active { background: rgba(0,0,0,.12); }
+  .yp .yp-now h2 { margin: 0; font-size: clamp(23px, 6.4vw, 34px); line-height: 1.1; letter-spacing: -.02em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .yp-now p { margin: 4px 0 0; font-size: 14px; font-weight: 500; }
+  .yp-opts { padding-top: 10px; } .yp-chips { display: flex; gap: 8px; overflow-x: auto; padding: 0 16px 10px; scrollbar-width: none; } .yp-chips::-webkit-scrollbar { display: none; }
+  .yp-auto { display: flex; align-items: center; gap: 6px; padding: 0 16px 10px; font-size: 14px; color: var(--dim); } .yp-auto > span { flex: 1; } .yp-seg { display: flex; background: var(--card); border-radius: 99px; padding: 3px; } .yp .yp-seg button { height: 38px; padding: 0 13px; border-radius: 99px; font-weight: 600; font-size: 14px; color: var(--dim); } .yp .yp-seg .on { background: #fff; color: #111; }
+  .yp-list { overflow-y: auto; overscroll-behavior: contain; padding: 0 16px 12px; } .yp-list li.on .yp-t span { color: var(--c); font-weight: 700; } .yp-list li.on .yp-sw { height: 44px; }
+  .yp-foot { background: #14171c; border-top: 1px solid var(--line); } .yp-tools { display: flex; align-items: center; gap: 4px; padding: 8px 16px; } .yp-tools.tall { gap: 10px; padding-block: 12px; } .yp-tools > span { width: 36px; text-align: center; font-size: 14px; } .yp .yp-oct { width: 44px; height: 40px; border-radius: 10px; background: #232733; font-size: 20px; }
+  .yp-kb { position: relative; height: clamp(112px, 21vh, 180px); display: flex; gap: 2px; padding: 0 4px 8px; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; } .yp-kb .w { flex: 1; background: #eef0f3; border-radius: 0 0 7px 7px; display: flex; align-items: flex-end; justify-content: center; color: #6b7482; font-size: 13px; padding-bottom: 6px; } .yp-kb .b { position: absolute; top: 0; height: 58%; background: #15181d; border-radius: 0 0 5px 5px; } .yp-kb .d { background: var(--c); }
+  .yp-kinds { display: none; }
+  .yp-fx { grid-row: 3 / 5; overflow-y: auto; padding: 16px; width: 100%; max-width: 820px; margin: auto; } .yp-scr { background: var(--card); border-radius: 14px; height: clamp(150px, 27vh, 260px); width: 100%; } .yp-wait { display: grid; place-items: center; }
+  .yp-ab { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; background: var(--card); border-radius: 16px; padding: 6px; margin: 12px 0; } .yp .yp-ab button { height: 58px; border-radius: 12px; font-weight: 700; font-size: 17px; color: var(--dim); } .yp .yp-ab .on { background: var(--c); color: #101114; }
+  .yp-from { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; } .yp .yp-from button { background: var(--card); border-radius: 12px; min-height: 64px; padding: 8px; font-weight: 600; font-size: 14px; } .yp .yp-from .on { box-shadow: inset 0 0 0 2px #fff; } .yp-from small { display: block; overflow: hidden; text-overflow: ellipsis; }
+  .yp-in.fx .yp-foot { grid-row: 5; }
+  .yp-count { text-align: center; font-size: 26px; font-weight: 700; margin: 18px; } .yp-out { max-height: 84vh; overflow-y: auto; } .yp-out .field { width: calc(100% - 36px); margin: 10px 18px; } .yp-out .yp-rows { padding: 0 18px; }
+  @media (min-width: 860px) {
+    .yp-in:not(.fx) { grid-template-columns: 240px minmax(0, 1fr); } .yp-in:not(.fx) > .yp-bar, .yp-in:not(.fx) > .yp-now, .yp-in:not(.fx) > .yp-foot { grid-column: 1 / -1; }
+    .yp-in:not(.fx) > .yp-opts { grid-column: 2; grid-row: 3; } .yp-in:not(.fx) > .yp-list { grid-column: 2; grid-row: 4; } .yp-opts .yp-chips { display: none; } .yp-now { padding: 18px 24px; }
+    .yp-kinds { display: block; grid-column: 1; grid-row: 3 / 5; overflow-y: auto; padding: 10px; border-right: 1px solid var(--line); } .yp .yp-kinds button { display: flex; justify-content: space-between; width: 100%; padding: 11px 12px; border-radius: 10px; font-weight: 600; font-size: 15px; } .yp .yp-kinds .on { background: #232733; }
+  }
+  @media (max-height: 560px) { .yp-now { padding: 2px 8px; } .yp .yp-now button { height: 48px; } .yp-kb { height: 96px; } .yp-bar { padding-block: 4px; } }
+  @media (max-height: 560px) and (min-width: 560px) and (max-width: 899px) {
+    .yp-in:not(.fx) { grid-template: "bar now" auto "opts list" minmax(0, 1fr) "foot foot" auto / 290px minmax(0, 1fr); }
+    .yp-in:not(.fx) > .yp-bar { grid-area: bar; } .yp-in:not(.fx) > .yp-now { grid-area: now; } .yp-in:not(.fx) > .yp-list { grid-area: list; } .yp-in:not(.fx) > .yp-foot { grid-area: foot; }
+    .yp-in:not(.fx) > .yp-opts { grid-area: opts; overflow-y: auto; display: flex; flex-direction: column-reverse; justify-content: flex-end; } .yp-opts .yp-chips { flex-wrap: wrap; } .yp-auto > span { display: none; } .yp-in:not(.fx) .yp-tools { padding-block: 4px; } .yp-in:not(.fx) .yp-now h2 { font-size: 22px; }
+  }
 </style>
 </head>
 <body>
 <!-- yc-lib -->
 <!-- yc-beats -->
+<!-- yc-plugins -->
 <section id="login" class="login hidden">
   <h1>YC Studio</h1>
   <p class="note" id="login-note">Entra para ver tu biblioteca. Tus canciones son privadas: solo las ve quien tú elijas.</p>
@@ -168,6 +211,7 @@
   </div>
   <div id="imports"></div>
   <div id="beats" class="hidden"></div>
+  <div id="plugins" class="hidden"></div>
   <ul id="list"></ul>
   <div class="empty hidden" id="empty"></div>
   <button class="fab" id="new">+ Nuevo</button>
@@ -459,44 +503,12 @@
     go();
   }
 
-  // FLMPST stores a PLUG chunk after the map. Skip binary payloads by their declared sizes.
-  function pluginIdentity(bytes) {
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
-    const decode = new TextDecoder();
-    for (let i = 0; i + 8 <= bytes.length;) {
-      const end = i + 8 + view.getUint32(i+4,true);
-      if (end > bytes.length) break;
-      if (view.getUint32(i) === 0x504c5547) {
-        let pos = i+8;
-        const read = () => {
-          if (pos+2 > end) return "";
-          const len = view.getUint16(pos,true);
-          pos += 2;
-          pos += len;
-          return pos <= end ? decode.decode(bytes.subarray(pos-len,pos)) : "";
-        };
-        const format = read(), id = read();
-        if (format && id) return JSON.stringify([format,id]);
-        break;
-      }
-      i = end;
-    }
-    return null;
-  }
-  async function identifyPlugins(plugins) {
-    await ycLib.each(plugins.filter(p => p.presetHash), 3, async p => {
-      const key = "ycPluginId:" + p.presetHash;
-      try {
-        p.identity = localStorage.getItem(key) || pluginIdentity(await ycLib.getBlob(p.presetHash));
-        if (p.identity) localStorage.setItem(key,p.identity);
-      } catch { /* keep unidentifiable presets accessible */ }
-    });
-  }
   async function load() {
     const beats = state.kind === "beats";
     $("beats").classList.toggle("hidden", !beats);
     document.body.classList.toggle("bt-tab", beats);
-    document.querySelector(".toolbar").classList.toggle("hidden", beats || state.kind === "requests");
+    document.querySelector(".toolbar").classList.toggle("hidden", beats || state.kind === "requests" || state.kind === "plugins");
+    if (state.kind !== "plugins") $("plugins").classList.add("hidden");
     if (beats) {
       $("list").replaceChildren();
       $("empty").classList.add("hidden");
@@ -511,7 +523,6 @@
         state.data = { shared: true, access: "read", path: [], folders: songs.folders, songs: songs.songs, soundFolders: sounds.folders, sounds: sounds.sounds };
       } else if (state.kind === "plugins") {
         const d = await api("plugins");
-        await identifyPlugins(d.plugins);
         if (state.kind !== "plugins") return;
         state.data = { ...d, access: "own", path: [], folders: [], songs: [], soundFolders: [], sounds: [] };
       } else if (state.kind === "requests") {
@@ -559,7 +570,7 @@
       b.addEventListener("click", () => openFolder(folder, state.kind));
       crumbs.append(b);
     };
-    crumb({ mine: "Todo", sounds: "Mis sonidos", plugins: "Mis plugins", shared: "Compartido" }[state.tab], null);
+    crumb({ mine: "Todo", sounds: "Mis sonidos", shared: "Compartido" }[state.tab], null);
     for (const f of data.path) {
       crumbs.append(document.createTextNode("›"));
       crumb(f.name, f.id);
@@ -585,21 +596,22 @@
     if (data.shared && hasSongs && hasSounds) section("Sonidos");
     for (const f of [...data.soundFolders].sort(by)) list.append(soundFolderRow(f));
     for (const s of [...data.sounds].sort(by)) list.append(soundRow(s));
-    if (state.kind === "plugins") pluginRows(data, by, list, section);
+    if (state.kind === "plugins") {
+      $("plugins").classList.remove("hidden");
+      ycPlugins.mount($("plugins"), data, pluginTools).catch((err) => toast(err.message));
+    }
     if (state.kind === "requests") requestRows(data, list);
-    const empty = !hasSongs && !hasSounds && !list.children.length;
+    const empty = !hasSongs && !hasSounds && !list.children.length && state.kind !== "plugins";
     $("empty").classList.toggle("hidden", !empty);
     $("empty").textContent =
       state.tab === "shared" && !state.folder
         ? "Nada todavía. Lo que te compartan espera primero en Solicitudes."
         : state.kind === "requests"
           ? "No tienes solicitudes. Aquí apruebas lo que alguien te quiera compartir."
-        : state.kind === "plugins"
-          ? "Aquí salen los plugins que grabes en la Mac. Toca Imitar plugin para pedir uno o hacerlo desde un audio."
         : state.kind === "sounds"
           ? "Sin sonidos. Toca + Nuevo para subir drums, 808s o un .zip con un kit."
           : "Vacío. Toca + Nuevo para crear una canción o una carpeta.";
-    $("new").textContent = state.kind === "plugins" ? "🎛 Imitar plugin" : "+ Nuevo";
+    $("new").textContent = state.kind === "plugins" ? "+ Agregar" : "+ Nuevo";
     $("new").classList.toggle("hidden", state.kind === "requests" || (state.tab === "shared" && (!state.folder || data.access === "read")));
   }
 
@@ -664,82 +676,25 @@
     return li;
   }
 
-  // ---- Plugins: instruments recorded on the computer or made from a note ----
-  function pluginRows(data, by, list, section) {
-    const asked = data.requests.filter((r) => r.received);
-    if (asked.length) section("Te piden");
-    for (const r of asked) list.append(requestRow(r, `@${r.username} pide ${r.plugin}`, r.note || "Sin nota"));
-    const ring = (percent) => {
-      const el = document.createElement("div");
-      el.className = "ring";
-      el.style.setProperty("--p", percent);
-      el.style.setProperty("--c", percent >= 95 ? "#30d158" : "var(--accent)");
-      el.innerHTML = "<span></span>";
-      el.firstChild.textContent = `${percent}%`;
-      return el;
-    };
-    const mine = data.requests.filter((r) => !r.received);
-    if (data.plugins.length && (asked.length || mine.length)) section("Plugins");
-    // A plugin's presets are inside it: one row for the plugin, which opens them.
-    const own = new Set(["Desde un audio", "Instalado"]);
-    const groups = new Map();
-    for (const p of [...data.plugins].sort(by)) {
-      // A copy of the user's own plugin has its row too, with how alike it is; in the editor it is one more preset.
-      const at = p.identity ?? (own.has(p.source) || isCopy(p) ? p.id : p.source.trim().toLowerCase());
-      groups.set(at, [...(groups.get(at) ?? []), p]);
-    }
-    for (const presets of groups.values()) {
-      if (own.has(presets[0].source)) list.append(presetRow(presets[0]));
-      else if (isCopy(presets[0])) list.append(copyRow(presets[0]));
-      else list.append(groupRow(presets));
-    }
-    function isCopy(p) {
-      return /^Copia de mi /i.test(p.name) && p.source === "Skatotune";
-    }
-    function copyRow(p) {
-      const cover = document.createElement("div");
-      cover.className = "cover kit";
-      cover.style.background = COLORS[(p.color || 0) % COLORS.length];
-      cover.textContent = "🎤";
-      // "Copia de mi Auto-Tune de Antares (Key A, Retune 20 ms)": its settings go below.
-      const [, what, had] = /^Copia de mi (.*?)(?: \((.*)\))?$/i.exec(p.name);
-      const says = [had, p.percent == null ? "accuracy sin medir" : "se parece al original"].filter(Boolean).join(" · ");
-      const li = row(cover, `${p.source} - Copia de ${what}`, `${lock(p)} ${ownerOf(p)}${says}`, () => openPlugin(p), () => pluginSheet(p), p.percent == null ? null : ring(p.percent));
-      li.querySelector(".title").classList.add("whole");
-      return li;
-    }
-    function groupRow(presets) {
-      const { source } = presets[0];
-      const cover = document.createElement("div");
-      cover.className = "cover kit";
-      cover.style.background = COLORS[(presets[0].color || 0) % COLORS.length];
-      cover.textContent = source === "Skatotune" ? "🎤" : "🎹";
-      // A tap opens the plugin, with its keys and knobs; its presets are on its card there.
-      const first = presets.filter(p => p.name === "General").sort((a,b) => (b.percent ?? -1) - (a.percent ?? -1))[0] ?? presets[0];
-      const open = () => openPlugin(first);
-      const menu = () =>
-        sheet(source, (box, close) => {
-          for (const p of presets) item(box, `${p.name}${p.percent == null ? "" : ` · ${p.percent}%`}${p.owner_id === state.user.id ? "" : ` · @${p.owner}`}`, () => { close(); pluginSheet(p); });
-          item(box, "Cancelar", close);
-        });
-      const measured = presets.filter(p => p.percent != null);
-      const status = first.name === "General" && first.percent != null
-        ? "Mapeado · " + first.percent + "% de parecido"
-        : measured.length ? measured.length + " con medición" : "Sin medición";
-      const names = status + " · " + presets.map((p) => p.name).join(", ");
-      return row(cover, source, `${presets.length} ${presets.length === 1 ? "preset" : "presets"} · ${names}`, open, menu, first.percent == null ? null : ring(first.percent));
-    }
-    function presetRow(p) {
-      const cover = document.createElement("div");
-      cover.className = "cover kit";
-      cover.style.background = COLORS[(p.color || 0) % COLORS.length];
-      cover.textContent = "🎹";
-      return row(cover, p.name, `${lock(p)} ${ownerOf(p)}${p.source}`, () => openPlugin(p), () => pluginSheet(p), p.percent == null ? null : ring(p.percent));
-    }
-    if (mine.length) section("Tus pedidos");
-    const says = { open: "Esperando a", done: "Listo, te lo pasó", no: "No pudo:" };
-    for (const r of mine) list.append(requestRow(r, r.plugin, `${says[r.state]} @${r.username}${r.note ? ` · ${r.note}` : ""}`));
-  }
+  // ---- Plugins (plugins.js shows them): what friends ask for, and adding, sharing and deleting ----
+  const pluginTools = {
+    api, toast, sheet, item, pane: null, user: () => state.user, menu: pluginSheet,
+    // What friends ask for goes in `asked`; what the user asked for, in `mine`.
+    requests(asked, mine) {
+      const put = (el, title, rows) => {
+        if (!rows.length) return;
+        const head = document.createElement("h2");
+        head.textContent = title;
+        const list = document.createElement("ul");
+        list.append(...rows);
+        el.append(head, list);
+      };
+      const { requests } = state.data;
+      put(asked, "Te piden", requests.filter((r) => r.received).map((r) => requestRow(r, `@${r.username} pide ${r.plugin}`, r.note || "Sin nota")));
+      const says = { open: "Esperando a", done: "Listo, te lo pasó", no: "No pudo:" };
+      put(mine, "Tus pedidos", requests.filter((r) => !r.received).map((r) => requestRow(r, r.plugin, `${says[r.state]} @${r.username}${r.note ? ` · ${r.note}` : ""}`)));
+    },
+  };
 
   function requestRow(r, title, sub) {
     const cover = document.createElement("div");
@@ -761,11 +716,6 @@
     return row(cover, title, sub, open, open);
   }
 
-  // The plugin alone in the editor: no song is made until one is saved there.
-  function openPlugin(p) {
-    location.href = `studio.html?plugin=${enc(p.id)}`;
-  }
-
   function pluginSheet(p) {
     const mine = p.owner_id === state.user.id;
     sheet(p.name, (box, close) => {
@@ -773,16 +723,6 @@
       note.className = "note pad";
       note.textContent = `${p.source}${p.percent == null ? "" : ` · Se parece ${p.percent}% al original`}`;
       box.append(note);
-      item(box, "🎹  Abrir", () => { close(); openPlugin(p); });
-      item(box, "🎵  Usar en una canción nueva", async () => {
-        close();
-        try {
-          const { song } = await api("songs", { json: { name: p.name, folder: null } });
-          location.href = `studio.html?song=${enc(song.id)}&plugin=${enc(p.id)}`;
-        } catch (err) {
-          toast(err.message);
-        }
-      });
       if (mine) {
         const folder = { id: p.id, name: p.name };
         item(box, "Compartir", () => { close(); shareSheet("sound_folder", folder); });
@@ -807,14 +747,14 @@
 
   function imitateSheet() {
     const { pcs, viewers } = state.data;
-    sheet("Imitar plugin", (box, close) => {
+    sheet("Agregar", (box, close) => {
       for (const pc of pcs) item(box, `💻  De la PC de @${pc.username}`, () => { close(); pcSheet(pc); });
       item(box, "⬇️  Instalar un instrumento", () => { close(); installSheet(); });
       item(box, "🎤  Desde un audio", () => { close(); $("note-file").click(); });
       const note = document.createElement("p");
       note.className = "note pad";
       note.textContent =
-        "«Desde un audio» toma una sola nota y la vuelve un instrumento. Para grabar un plugin tuyo completo, abre YC Studio en la Mac y entra a Plugins.";
+        "«Desde un audio» toma una sola nota y la vuelve un instrumento. Para grabar un plugin tuyo con sus presets, abre YC Studio en la Mac y entra a Plugins.";
       box.append(note);
       item(box, "👥  Quién ve los plugins de mi PC", () => { close(); viewersSheet(viewers); });
       item(box, "Cancelar", close);
@@ -1818,6 +1758,7 @@
   );
   $("bell").addEventListener("click", () => openTab("requests"));
   function openTab(tab) {
+    if (state.kind === "plugins") ycPlugins.stop();
     if (state.kind === "beats" && !ycBeats.leave()) {
       globalThis.ycPane?.tab(state.tab);
       return toast("Guarda el beat primero");
@@ -1940,12 +1881,19 @@
     bar.lastChild.addEventListener("click", () => ycPane.close());
     document.body.classList.add("pane");
     document.body.append(bar);
+    pluginTools.pane = (preset) => ycPane.plugin(preset);
     globalThis.ycPane = {
       tab: (tab) => say({ tab }),
       asked: (n) => say({ asked: n }),
+      // A preset for a song of the app: its files, the main one first.
+      plugin: async ({ name, source, fresh, files }) => {
+        const packed = [];
+        for (const f of files) packed.push([f.path, await encode(new Blob([f.bytes]))]);
+        say({ plugin: { name, source, fresh, files: packed } });
+      },
       newSong: async (name, file) => say({ song: name, beat: await encode(file) }),
-      show: (tab) => (state.tab === tab ? tab === "requests" && load() : openTab(tab)),
-      quiet: () => ycBeats.stop(),
+      show: (tab) => (state.tab === tab ? ["requests", "plugins"].includes(tab) && load() : openTab(tab)),
+      quiet: () => { ycBeats.stop(); ycPlugins.stop(); },
       // What `src/app/beats.rs` (`export`) says the song plays; `files`: its samples, [path, base64].
       studio(song, files) {
         clearInterval(watch);

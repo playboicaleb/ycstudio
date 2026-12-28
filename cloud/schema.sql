@@ -170,7 +170,26 @@ CREATE TABLE IF NOT EXISTS plugins (
   folder_id TEXT PRIMARY KEY REFERENCES sound_folders(id) ON DELETE CASCADE,
   source TEXT NOT NULL, -- the plugin it was recorded from, or "Desde un audio"
   percent INTEGER, -- how alike it measured to the original; null when there is none to compare to
+  category TEXT, -- the plugin's own category of the preset (added 2026-12-28: ALTER TABLE plugins ADD COLUMN category TEXT)
   created INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS sounds_folder ON sounds(folder_id);
+-- A user's favourite presets.
+CREATE TABLE IF NOT EXISTS plugin_stars (
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  folder_id TEXT NOT NULL REFERENCES plugins(folder_id) ON DELETE CASCADE,
+  created INTEGER NOT NULL,
+  PRIMARY KEY (user_id, folder_id)
+);
+-- The presets a plugin's recording left out; `wanted`: the user asked for this one.
+CREATE TABLE IF NOT EXISTS plugin_skipped (
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  source TEXT NOT NULL,
+  category TEXT NOT NULL DEFAULT '',
+  name TEXT NOT NULL,
+  reason TEXT NOT NULL DEFAULT '',
+  wanted INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (user_id, source, category, name)
 );
 -- The names of the instrument plugins on a user's computer, and who may see them to ask for one.
 CREATE TABLE IF NOT EXISTS pc_plugins (

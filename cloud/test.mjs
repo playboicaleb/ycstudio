@@ -357,6 +357,25 @@ test("a recorded plugin is shared, listed for the editor, and answers a friend's
   const all = await ok(await ana("GET", "sounds/all"));
   assert.deepEqual([all.sounds.length, all.plugins.length, all.plugins[0].main, all.plugins[0].source], [0, 2, "Pad.sfz", "Serum"]);
   assert.deepEqual(all.plugins[0].files.map((f) => f.path).sort(), ["Pad.sfz", "Pad/C3 40.ogg"]);
+  const star = (call, on) => call("PUT", "plugins/stars", { id: library.plugins[0].id, on });
+  await ok(await star(ana, true));
+  await ok(await star(beto, true));
+  assert.deepEqual((await ok(await ana("GET", "plugins"))).plugins.map((p) => p.starred), [1, 0]);
+  await ok(await star(ana, false));
+  assert.equal((await ok(await ana("GET", "plugins"))).plugins[0].starred, 0);
+  // What was left out: asked for, kept when the list comes again, gone once that preset is recorded.
+  const left = { source: "Serum", skipped: [{ category: "Drums", name: "Kit 1", reason: "drums" }, { name: "Frase", reason: "frase" }] };
+  await ok(await ana("POST", "plugins/skipped", left));
+  await ok(await ana("PUT", "plugins/skipped", { source: "Serum", category: "Drums", name: "Kit 1", wanted: true }));
+  await ok(await ana("POST", "plugins/skipped", left));
+  assert.deepEqual((await ok(await ana("GET", "plugins/skipped?source=Serum"))).skipped.map((s) => [s.name, s.wanted]), [["Frase", 0], ["Kit 1", 1]]);
+  assert.equal((await beto("PUT", "plugins/skipped", { source: "Serum", category: "Drums", name: "Kit 1", wanted: true })).status, 404);
+  await make({ name: "Kit 1", category: "Drums" });
+  const now = await ok(await ana("GET", "plugins"));
+  assert.deepEqual([now.skipped, now.plugins.find((p) => p.name === "Kit 1").category], [[{ source: "Serum", count: 1 }], "Drums"]);
+  await ok(await ana("DELETE", `sound-folders/${now.plugins.find((p) => p.name === "Kit 1").id}`));
+  const one = `plugins/${library.plugins[0].id}/files`;
+  assert.deepEqual((await ok(await ana("GET", one))).files.map((f) => f.path), ["Pad.sfz", "Pad/C3 40.ogg"]);
   assert.equal((await ok(await ana("GET", "sounds"))).folders.length, 0, "no kit");
   assert.equal((await ok(await beto("GET", "plugins"))).plugins.length, 0, "private");
 

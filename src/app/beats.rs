@@ -15,14 +15,18 @@ use std::path::Path;
 
 use eframe::egui;
 use honeydew_audio::device::AudioCommand;
+use honeydew_audio::mapped::MAPPED;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{Handover, HoneydewApp, SongEdit};
 use crate::flm::chunk::{ContentPath, ContentRoot};
+use crate::flm::sf2d::Sf2d;
 use crate::project_files::{ProjectFiles, SAMPLES_FOLDER};
+use crate::song::plugin::PLUGIN_INSTRUMENT;
 use crate::song::{
-    Channel, ChannelKind, Clip, DrumKit, Event, Lane, LaneKind, PPQ, SamplerSlot, Song, SynthKind,
+    Channel, ChannelKind, Clip, DrumKit, Event, Lane, LaneKind, ModuleInstance, PPQ, SamplerSlot,
+    Song, SynthKind,
 };
 use crate::ui::clips::end_tick;
 use crate::ui::step_seq::edit;
@@ -383,9 +387,76 @@ fn preview(
     Some(honeydew_audio::wav_writer::float32_wav(44100, &audio))
 }
 
+/// The beat of `json` with the saved rack `rack`, as a WAV; `None` when a plugin of the rack does not run on the web.
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen::prelude::wasm_bindgen]
 pub fn render_beat(json: &str, rack: &[u8]) -> Option<Vec<u8>> {
+    render_rack(json, rack, None)
+}
+
+/// [`render_beat`] with something else in the place of an instrument plugin that does not run here: the user's copy of
+/// it, whose files are `paths` and `files` (its SFZ or preset first), or with none a sound of ours like its name.
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub fn render_beat_with(
+    json: &str,
+    rack: &[u8],
+    paths: Vec<String>,
+    files: Vec<web_sys::js_sys::Uint8Array>,
+) -> Option<Vec<u8>> {
+    let files = files.iter().map(|f| f.to_vec());
+    let copy: Vec<_> = (paths.into_iter().zip(files))
+        .map(|(path, data)| crate::zip::Entry { path, data })
+        .collect();
+    render_rack(json, rack, Some(&copy))
+}
+
+/// What to look a saved rack's plugin up by: the plugin's name, then the names its preset may have, the likeliest first.
+#[cfg(any(target_arch = "wasm32", test))]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen::prelude::wasm_bindgen)]
+pub fn beat_plugin(rack: &[u8]) -> Vec<String> {
+    let channel = crate::flm::read(rack)
+        .ok()
+        .and_then(|mut s| s.channels.pop());
+    let Some(channel) = channel else {
+        return Vec::new();
+    };
+    let Some(module) = (channel.rack.modules.iter()).find(|m| m.type_id == PLUGIN_INSTRUMENT)
+    else {
+        return Vec::new();
+    };
+    // A copy in the plugin's module says which recording it is.
+    let copy = (module.file.custom_data.as_deref())
+        .and_then(Sf2d::read)
+        .and_then(|sf2d| match sf2d.path {
+            ContentPath::Shorthand { relative, .. } | ContentPath::Plain(relative) => {
+                Some(Path::new(&relative).file_stem()?.to_str()?.to_owned())
+            }
+        });
+    let names = [
+        copy,
+        Some(module.file.preset_name.clone()),
+        Some(channel.file.preset_name.clone()),
+        Some(channel.name.clone()),
+    ];
+    std::iter::once(module.title().to_owned())
+        .chain(
+            names
+                .into_iter()
+                .flatten()
+                .filter(|n| !n.is_empty() && n != "Default"),
+        )
+        .collect()
+}
+
+/// Whether `module` is a plugin that has nothing to play on the web.
+fn unplayable(module: &ModuleInstance) -> bool {
+    crate::song::plugin::is_plugin(module.type_id) && !crate::plugins::maps::has(module)
+}
+
+/// [`render_beat`] (`copy` is `None`) and `render_beat_with`.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+fn render_rack(json: &str, rack: &[u8], copy: Option<&[crate::zip::Entry]>) -> Option<Vec<u8>> {
     let beat: Beat = serde_json::from_str(json).ok()?;
     if !(1..=MAX_KEPT).contains(&beat.bars)
         || beat.notes.is_empty()
@@ -400,18 +471,160 @@ pub fn render_beat(json: &str, rack: &[u8]) -> Option<Vec<u8>> {
         path: "rack-preview".into(),
         data: rack.to_vec(),
     };
-    restore(&mut song, index, &beat, &[entry])?;
-    let read = crate::sample_cache::reader(&files);
-    for m in &mut song.channels[index].rack.modules {
-        if crate::song::plugin::is_plugin(m.type_id) && !crate::plugins::maps::has(m) {
-            return None;
+    let restored = restore(&mut song, index, &beat, &[entry]);
+    let modules = &song.channels[index].rack.modules;
+    match copy {
+        None if restored.is_none() || modules.iter().any(unplayable) => return None,
+        None => {}
+        Some(copy) => {
+            let missing = (modules.iter())
+                .find(|m| m.type_id == PLUGIN_INSTRUMENT && unplayable(m))
+                .map(|m| m.title().to_owned());
+            // An effect that does not run here lets the sound through.
+            if missing.is_some() || restored.is_none() {
+                let ch = &mut song.channels[index];
+                if !copy.is_empty() {
+                    put_copy(ch, copy)?;
+                } else {
+                    let name = ch.name.clone();
+                    let names = [name.as_str(), missing.as_deref().unwrap_or_default()];
+                    crate::smf::gm::stand_in(&mut song, index, &names, files.factory);
+                }
+            }
         }
+    }
+    let read = copy_reader(&files, copy.unwrap_or_default());
+    for m in &mut song.channels[index].rack.modules {
         crate::panels::cstm::load_dw_program(m, &read);
     }
     song.play_loop = Some((0, beat.bars * 4 * PPQ));
     let mut cache = crate::sample_cache::SampleCache::default();
     cache.load(&song, &read);
     preview(&song, &cache, index)
+}
+
+/// Reads the files of `copy`, then the user's.
+fn copy_reader<'a>(
+    files: &'a ProjectFiles,
+    copy: &'a [crate::zip::Entry],
+) -> impl Fn(&ContentPath) -> Option<Vec<u8>> + 'a {
+    let library = crate::sample_cache::reader(files);
+    move |path| {
+        if let ContentPath::Shorthand {
+            root: ContentRoot::User,
+            relative,
+        } = path
+            && let Some(name) = relative.strip_prefix(COPY_FOLDER)
+        {
+            return Some(copy.iter().find(|e| e.path == name)?.data.clone());
+        }
+        library(path)
+    }
+}
+
+/// The voice `wav` through the effect whose preset file is the first of `presets`, for the library's page to try it.
+/// The others are presets of the same plugin, for one that says that its map is in another ([`mapped_preset`]).
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub fn render_effect(presets: Vec<web_sys::js_sys::Uint8Array>, wav: &[u8]) -> Option<Vec<u8>> {
+    let presets: Vec<_> = presets.iter().map(|p| p.to_vec()).collect();
+    through_effect(&presets, wav)
+}
+
+/// The module of the preset file that is the first of `presets`, with its plugin's map from another of them when it only
+/// says that it has one.
+fn mapped_preset(presets: &[Vec<u8>]) -> Option<ModuleInstance> {
+    use crate::plugins::maps;
+    let read = |bytes: &Vec<u8>| crate::flm::read_preset(bytes, None).ok();
+    let mut preset = read(presets.first()?)?;
+    if maps::shares(&preset) {
+        let of = |m: &ModuleInstance| {
+            let plugin = m.file.plugin.as_deref();
+            maps::has(m)
+                && plugin.is_some_and(|p| {
+                    (preset.file.plugin.as_deref()).is_some_and(|own| own.same_identity(p))
+                })
+        };
+        let whole = presets[1..].iter().filter_map(read).find(of)?;
+        preset.file.custom_data = whole.file.custom_data;
+    }
+    Some(preset)
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+fn through_effect(presets: &[Vec<u8>], wav: &[u8]) -> Option<Vec<u8>> {
+    const BPM: f64 = 120.0;
+    let preset = mapped_preset(presets)?;
+    let voice = honeydew_audio::sample::decode(wav).ok()?;
+    let beats = voice.left.len() as f64 / f64::from(voice.sample_rate) * BPM / 60.0;
+    let mut song = Song::default();
+    song.tempo_bpm = BPM;
+    let index = song.insert_channel(1, ChannelKind::AudioClip)?;
+    let mut slot = SamplerSlot::default();
+    slot.file.path = Some(ContentPath::Shorthand {
+        root: ContentRoot::User,
+        relative: format!("{COPY_FOLDER}voice.wav"),
+    });
+    let channel = &mut song.channels[index];
+    let clip = channel.lanes[0].add_clip(0, beats);
+    clip.visible_len_beats = beats;
+    clip.file.source_len_beats = beats;
+    clip.file.sample = Some(Box::new(slot));
+    channel.rack.add(preset.type_id);
+    channel.rack.modules.last_mut()?.load_preset(preset);
+    song.play_loop = Some((0, (beats * f64::from(PPQ)).ceil() as u32));
+    let files = ProjectFiles::default();
+    let voice = [crate::zip::Entry {
+        path: "voice.wav".into(),
+        data: wav.to_vec(),
+    }];
+    let mut cache = crate::sample_cache::SampleCache::default();
+    cache.load(&song, &copy_reader(&files, &voice));
+    preview(&song, &cache, index)
+}
+
+/// The audio file `bytes` as a WAV: not every iPhone's browser reads the OGG of the recorded instruments.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen::prelude::wasm_bindgen)]
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub fn audio_to_wav(bytes: &[u8]) -> Option<Vec<u8>> {
+    let sound = honeydew_audio::sample::decode(bytes).ok()?;
+    let right = sound.right.as_ref().unwrap_or(&sound.left);
+    let sides = [sound.left.to_vec(), right.to_vec()];
+    Some(honeydew_audio::wav_writer::float32_wav(
+        sound.sample_rate,
+        &sides,
+    ))
+}
+
+/// Where the files of a plugin's copy are while [`render_rack`] plays it.
+const COPY_FOLDER: &str = "Beat copy/";
+
+/// `ch` plays the copy of a plugin whose files are `copy`, in the place of its instrument; its effects stay.
+fn put_copy(ch: &mut Channel, copy: &[crate::zip::Entry]) -> Option<()> {
+    use crate::song::SynthKind::SoundFontPlayer;
+    let main = copy.first()?;
+    if main.path.to_ascii_lowercase().ends_with(".flmpst") {
+        let presets: Vec<_> = copy.iter().map(|e| e.data.clone()).collect();
+        let preset = mapped_preset(&presets)?;
+        if preset.type_id != MAPPED && !crate::plugins::maps::instrument(&preset) {
+            return None;
+        }
+        ch.kind = ChannelKind::Instrument;
+        crate::smf::gm::instrument(&mut ch.rack, SoundFontPlayer).load_preset(preset);
+        return Some(());
+    }
+    let sf2d = Sf2d {
+        path: ContentPath::Shorthand {
+            root: ContentRoot::User,
+            relative: format!("{COPY_FOLDER}{}", main.path),
+        },
+        patch: 0,
+    };
+    let data = sf2d.write(None).ok()?;
+    ch.kind = ChannelKind::Synth(SoundFontPlayer);
+    let module = crate::smf::gm::instrument(&mut ch.rack, SoundFontPlayer);
+    module.file.custom_data = Some(data);
+    Some(())
 }
 
 fn snapshot(ch: &Channel, from: u32, to: u32) -> Option<Vec<u8>> {
@@ -867,6 +1080,101 @@ impl HoneydewApp {
 #[cfg(test)]
 mod snapshot_tests {
     use super::*;
+
+    /// A beat whose plugin does not run here is never silent: it plays the user's copy, else a sound of ours.
+    #[test]
+    fn a_missing_plugin_plays_its_copy_or_a_stand_in() {
+        let mut song = Song::default();
+        song.add_channel(ChannelKind::Instrument);
+        let ch = &mut song.channels[1];
+        ch.name = "Warm Pad".into();
+        ch.rack.modules.clear();
+        ch.rack.add(PLUGIN_INSTRUMENT);
+        let plugin = crate::song::plugin::PluginRef {
+            format: "vst3".into(),
+            name: "Purity".into(),
+            ..Default::default()
+        };
+        ch.rack.modules[0].file.plugin = Some(Box::new(plugin));
+        let rack = snapshot(ch, 0, 4 * PPQ).unwrap();
+        assert_eq!(beat_plugin(&rack), ["Purity", "Warm Pad"]);
+        let beat = r#"{"mode":"new","snapshot":"rack-preview","tempo":120,"bars":1,"notes":[[0,8,60,0.8]]}"#;
+        assert!(render_rack(beat, &rack, None).is_none());
+        let loudest = |wav: Vec<u8>| {
+            let sound = honeydew_audio::sample::decode(&wav).unwrap();
+            sound.left.iter().fold(0f32, |m, s| m.max(s.abs()))
+        };
+        assert!(loudest(render_rack(beat, &rack, Some(&[])).unwrap()) > 0.01);
+        let tone: Vec<f32> = (0..44100).map(|i| (i as f32 * 0.05).sin() * 0.5).collect();
+        let files = |keys: &str| {
+            let sfz = format!("<region> sample=Pad/C3.wav pitch_keycenter=60 {keys}");
+            let wav = honeydew_audio::wav_writer::float32_wav(44100, &[tone.clone(), tone.clone()]);
+            [("Pad.sfz", sfz.into_bytes()), ("Pad/C3.wav", wav)].map(|(path, data)| {
+                crate::zip::Entry {
+                    path: path.into(),
+                    data,
+                }
+            })
+        };
+        let copy = files("lokey=0 hikey=127");
+        assert!(loudest(render_rack(beat, &rack, Some(&copy)).unwrap()) > 0.01);
+        // It is the copy that plays: with no key for the note there is no sound, which is no audio.
+        let copy = files("lokey=0 hikey=1");
+        assert!(render_rack(beat, &rack, Some(&copy)).is_none());
+    }
+
+    /// A voice tried on the library's page keeps its length and goes through the effect.
+    #[test]
+    fn a_voice_goes_through_an_effect() {
+        let voice: Vec<f32> = (0..88200).map(|i| (i as f32 * 0.03).sin() * 0.3).collect();
+        let wav = honeydew_audio::wav_writer::float32_wav(44100, &[voice.clone(), voice.clone()]);
+        let through = |type_id: u16, set: Option<(usize, f32)>| {
+            let mut module = ModuleInstance::new(type_id, 1);
+            if let Some((at, value)) = set {
+                module.params[at] = value;
+            }
+            let preset = crate::flm::write_preset(&module).unwrap();
+            let out = through_effect(&[preset], &wav).unwrap();
+            honeydew_audio::sample::decode(&out).unwrap().left
+        };
+        let tuned = through(honeydew_audio::autotune::AUTOTUNE, None);
+        assert!((tuned.len() as i64 - 88200).abs() < 64, "{}", tuned.len());
+        let loudest = tuned.iter().fold(0f32, |m, s| m.max(s.abs()));
+        assert!(loudest > 0.05 && loudest < 1.0, "{loudest}");
+        let moved = tuned.iter().zip(&voice).any(|(a, b)| (a - b).abs() > 0.05);
+        assert!(moved, "it sounds as it came");
+    }
+
+    /// The bank's recordings may be one file for all their notes: each region plays its own part of it.
+    #[test]
+    fn a_copy_in_one_file_plays_each_note_from_its_place() {
+        let rate = 44100;
+        let mut all = vec![0f32; 2 * rate];
+        for (i, s) in all[rate..].iter_mut().enumerate() {
+            *s = (i as f32 * 0.05).sin() * 0.5;
+        }
+        let sfz = "<region> sample=Pad/all.wav lokey=0 hikey=59 pitch_keycenter=48 offset=0 end=44099\n\
+                   <region> sample=Pad/all.wav lokey=60 hikey=127 pitch_keycenter=60 offset=44100 end=88199";
+        let copy = [
+            ("Pad.sfz", sfz.as_bytes().to_vec()),
+            (
+                "Pad/all.wav",
+                honeydew_audio::wav_writer::float32_wav(44100, &[all.clone(), all]),
+            ),
+        ]
+        .map(|(path, data)| crate::zip::Entry {
+            path: path.into(),
+            data,
+        });
+        let plays = |key: u8| {
+            let beat = format!(
+                r#"{{"mode":"new","snapshot":"rack-preview","tempo":120,"bars":1,"notes":[[0,4,{key},0.8]]}}"#
+            );
+            render_rack(&beat, &[], Some(&copy)).is_some()
+        };
+        assert!(!plays(48), "the first part is silent");
+        assert!(plays(60));
+    }
 
     #[test]
     fn restores_mixer_and_keeps_new_notes() {

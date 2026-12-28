@@ -20,8 +20,21 @@ struct Said {
     /// A `.ycbeat` file in base64: for the open song, or for a new one called `song`.
     beat: Option<String>,
     song: Option<String>,
+    /// A recorded preset for a song.
+    plugin: Option<Preset>,
     /// The column over the song is done, with these last words for the user.
     closed: Option<String>,
+}
+
+/// A preset of the Plugins section, with its files in base64, the main one first.
+#[cfg(any(target_os = "macos", test))]
+#[derive(serde::Deserialize)]
+struct Preset {
+    name: String,
+    source: String,
+    /// For a new song, not the open one.
+    fresh: bool,
+    files: Vec<(String, String)>,
 }
 
 #[derive(Default)]
@@ -44,6 +57,19 @@ pub(super) struct Pane {
 }
 
 impl Cloud {
+    /// Whether the library's own page shows the recorded plugins here.
+    pub(super) fn in_page(&self) -> bool {
+        cfg!(target_os = "macos") && self.pane.failed.is_none()
+    }
+
+    /// The page lists the plugins again, if it is showing them.
+    pub(super) fn list_page(&mut self) {
+        #[cfg(target_os = "macos")]
+        if self.pane.shows == Some(Tab::Plugins) && self.pane.waiting.is_none() {
+            self.pane.waiting = Some("ycPane.show('plugins')".into());
+        }
+    }
+
     /// The place of the page in the library; its words instead where there is none.
     pub(super) fn page_ui(&mut self, ui: &mut egui::Ui) {
         if cfg!(target_os = "macos") && self.pane.failed.is_none() {
@@ -56,6 +82,7 @@ impl Cloud {
         ui.label("Ábrelo en el navegador:");
         let tab = match self.tab {
             Tab::Requests => "requests",
+            Tab::Plugins => "plugins",
             _ => "beats",
         };
         ui.hyperlink(format!("{}/?tab={tab}", api::site()));
@@ -67,6 +94,7 @@ fn tab_of(name: &str) -> Option<Tab> {
     match name {
         "beats" => Some(Tab::Beats),
         "requests" => Some(Tab::Requests),
+        "plugins" => Some(Tab::Plugins),
         _ => None,
     }
 }
@@ -75,6 +103,7 @@ fn tab_of(name: &str) -> Option<Tab> {
 fn name_of(tab: Tab) -> &'static str {
     match tab {
         Tab::Requests => "requests",
+        Tab::Plugins => "plugins",
         _ => "beats",
     }
 }
@@ -193,7 +222,8 @@ impl HoneydewApp {
     fn page_said(&mut self, ctx: &egui::Context, said: Said) {
         if let Some(tab) = said.tab.as_deref().and_then(tab_of) {
             let opened = self.cloud.pane.shows.replace(tab).is_none();
-            if !opened && self.cloud.home && self.cloud.tab.is_page() {
+            if !opened && self.cloud.home && tab_of(name_of(self.cloud.tab)) == Some(self.cloud.tab)
+            {
                 self.cloud.tab = tab;
             }
         }
@@ -213,11 +243,42 @@ impl HoneydewApp {
             }
             ctx.request_repaint();
         }
+        if let Some(preset) = said.plugin {
+            self.preset_said(ctx, preset);
+            ctx.request_repaint();
+        }
         if let Some(words) = said.closed {
             self.cloud.pane.over = false;
             if !words.is_empty() {
                 self.files.flash(words);
             }
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl HoneydewApp {
+    /// `Usar en una canción` of a recorded preset: kept on this Mac, then in the open song or a new one.
+    fn preset_said(&mut self, ctx: &egui::Context, preset: Preset) {
+        let files: Result<Vec<_>, _> = (preset.files.into_iter())
+            .map(|(path, data)| STANDARD.decode(data).map(|data| (path, data)))
+            .collect();
+        let kept = (files.map_err(|err| err.to_string()))
+            .and_then(|files| (self.files).keep_preset(&preset.source, &preset.name, &files));
+        let path = match kept {
+            Ok(path) => path,
+            Err(why) => {
+                self.files.message = Some(vec!["No se pudo usar ese preset".into(), why]);
+                return;
+            }
+        };
+        self.files.list_mapped();
+        if preset.fresh {
+            self.cloud.leaving = Some(Action::FromPlugin(preset.name, path));
+            self.cloud_leave(ctx);
+        } else {
+            self.files.use_plugin(path);
+            self.cloud.home = false;
         }
     }
 }
@@ -237,6 +298,13 @@ mod tests {
             (new.song.as_deref(), new.beat.as_deref()),
             (Some("Dark"), Some("QQ=="))
         );
+        let used = said(
+            r#"{"plugin":{"name":"Warm","source":"Hybrid 3","fresh":true,"files":[["Warm.sfz","QQ=="]]}}"#,
+        );
+        let used = used.plugin.unwrap();
+        assert!(used.fresh && used.name == "Warm" && used.source == "Hybrid 3");
+        assert_eq!(used.files, [("Warm.sfz".to_owned(), "QQ==".to_owned())]);
+        assert!(tab_of("plugins") == Some(Tab::Plugins));
         assert_eq!(said(r#"{"closed":""}"#).closed.as_deref(), Some(""));
     }
 }
