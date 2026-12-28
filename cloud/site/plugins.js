@@ -79,7 +79,7 @@ globalThis.ycPlugins = (() => {
     }
     const left = new Map(data.skipped.map((s) => [s.source.trim().toLowerCase(), s]));
     return [...by.values()].map((g) => {
-      const name = g.source === "Skatotune" ? "Autotune" : g.source === "Instalado" ? "Instalados" : g.source;
+      const name = g.source === "Instalado" ? "Instalados" : g.source;
       const look = LOOKS.find(([words]) => words.test(name.toLowerCase()));
       const hue = [...name].reduce((n, c) => n + c.charCodeAt(), 0) % COLORS.length;
       const says = g.fx && { tune: "Afina la voz", eq: "Ecualiza la voz", level: "Controla la voz" }[look?.[1]];
@@ -393,7 +393,7 @@ globalThis.ycPlugins = (() => {
     home.querySelector("#yp-base").classList.toggle("hidden", words.length > 0);
     const found = home.querySelector("#yp-found");
     if (!words.length) return found.replaceChildren();
-    const hits = all().filter((p) => { const t = plain(`${p.name} ${p.kind} ${p.group.name}`); return words.every((w) => t.includes(w)); });
+    const hits = all().filter((p) => { const t = plain(`${p.name} ${p.kind} ${p.group.name} ${p.group.look === "tune" ? "autotune" : ""}`); return words.every((w) => t.includes(w)); });
     found.innerHTML = `<h2>${hits.length ? `${num(hits.length)} ${hits.length === 1 ? "preset" : "presets"}` : "Ningún preset se llama así"}</h2><ul class="yp-rows">${hits.slice(0, 60).map((p) => presetRow(p, true)).join("")}</ul>${hits.length > 60 ? '<p class="yp-dim">Salen los primeros 60. Escribe algo más para afinar.</p>' : ""}`;
     mark(marked.id);
   }
