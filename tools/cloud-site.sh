@@ -23,12 +23,14 @@ imports=$(cd "$site" && find snippets -name '*.js' | sort | while read -r f; do
 done)
 map="<script type=\"importmap\">{\"imports\":{${imports%,}}}</script>"
 # The editor: the cloud hook inline, right after the charset, (deploy/_headers caches every .js for good) before the build's own scripts.
-awk -v lib=cloud/site/yc-lib.js -v beats=cloud/site/beats.js -v hook=cloud/site/studio-cloud.js -v discord=cloud/site/discord.js -v map="$map" '
+awk -v lib=cloud/site/yc-lib.js -v beats=cloud/site/beats.js -v bar=cloud/site/studio-bar.js -v panels=cloud/site/panels.js -v hook=cloud/site/studio-cloud.js -v discord=cloud/site/discord.js -v map="$map" '
     { sub(/<title>Honeydew<\/title>/, "<title>YC Studio</title>") }
     /<meta charset/ && !done {
         print; print "    " map; print "    <script>"
         while ((getline line < lib) > 0) print line
         while ((getline line < beats) > 0) print line
+        while ((getline line < bar) > 0) print line
+        while ((getline line < panels) > 0) print line
         while ((getline line < hook) > 0) print line
         while ((getline line < discord) > 0) print line
         print "    </script>"; done = 1; next

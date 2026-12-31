@@ -347,6 +347,7 @@ globalThis.ycProjects = (() => {
       return failed(err);
     }
     if (fresh && mine.versions[0] && !mine.versions[0].audio && mine.song.ext === "flm") audioOf(mine.song, mine.versions[0]).then(draw, () => {}); // ready for the first tap
+    if (mine.people.length > 1 || mine.song.edited) inside(mine.song).then((here) => { if (open === mine && here.length) { mine.inside = here; draw(); } });
     if (!fresh) await askRecover(mine.song, mine.versions);
   }
   function hide(back = true) {

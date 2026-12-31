@@ -355,6 +355,7 @@ impl HoneydewApp {
             self.session_event(event, tick, now);
         }
         if !self.session.on {
+            LIVE.with_borrow_mut(|live| live.together = false);
             self.session_status(&wire);
             return;
         }
@@ -371,7 +372,9 @@ impl HoneydewApp {
                 self.session.send(json!({"t": "again"}), &[]);
             }
         }
-        if self.session.here.len() > 1 && self.session.online {
+        let others = self.session.here.len() > 1 && self.session.online;
+        LIVE.with_borrow_mut(|live| live.together = others);
+        if others {
             self.session_pointer(now);
         }
         self.session_status(&wire);
@@ -510,6 +513,8 @@ impl HoneydewApp {
                     }
                 }
                 s.show_others();
+                // Who just came in knows nobody's place yet.
+                s.told.0 = 0.0;
                 let first = |g: &[Guest]| g.first().is_some_and(|g| g.id == s.id);
                 // Who saved the song left: from now on it is this one, with what may not have been saved yet.
                 if s.together() && first(&s.here) && !first(&known) {
@@ -857,7 +862,11 @@ impl HoneydewApp {
         if now - self.session.told.0 < POINTER_SECS {
             return;
         }
-        let mine = self.live_presence();
+        let mut mine = self.live_presence();
+        // A finger leaves its last place when it lifts; a mouse is somewhere else once it is off the song.
+        if mine.pointer.is_none() && mine.view == self.session.told.1.view {
+            mine.pointer = self.session.told.1.pointer;
+        }
         if mine != self.session.told.1 || self.session.told.0 == 0. {
             if let Ok(state) = serde_json::to_value(&mine) {
                 self.session.send(json!({"t": "at", "state": state}), &[]);

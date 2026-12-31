@@ -118,11 +118,7 @@
 
   function show() {
     pumping(live());
-    const open = document.getElementById("yc-discord");
-    if (open) {
-      open.textContent = live() ? "● Discord" : "Discord";
-      open.classList.toggle("live", live());
-    }
+    ycBar.discord.classList.toggle("live", live());
     if (!sheet) return;
     // Not under the user's fingers while they type the code.
     const typed = sheet.querySelector("input")?.value;
@@ -156,8 +152,6 @@
 
   const style = document.createElement("style");
   style.textContent = `
-    #yc-discord { color: #fff; background: #3a424c; border: 0; padding: 6px 10px; border-radius: 999px; font: inherit; font-weight: 600; }
-    #yc-discord.live { background: #5865f2; }
     #yc-discord-sheet { position: fixed; inset: 0; z-index: 30; display: grid; place-items: center; background: rgba(0, 0, 0, .6);
       font: 15px/1.4 system-ui, -apple-system, sans-serif; color: #e6eaf0; touch-action: auto; }
     #yc-discord-sheet > div { box-sizing: border-box; width: min(360px, calc(100vw - 32px)); max-height: 85vh; overflow: auto;
@@ -170,7 +164,6 @@
     #yc-discord-sheet button.main { background: #5865f2; font-weight: 600; }`;
   addEventListener("DOMContentLoaded", () => {
     document.head.append(style);
-    const open = Object.assign(button("Discord", openSheet), { id: "yc-discord" });
-    document.getElementById("yc-status").before(open);
+    ycBar.discord.addEventListener("click", openSheet);
   });
 })();

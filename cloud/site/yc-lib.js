@@ -419,8 +419,8 @@ const ycLib = (() => {
     const d = new Date();
     return `Sin título ${d.toLocaleDateString("es", { day: "numeric", month: "short" }).replace(".", "")} ${d.toLocaleTimeString("es", { hour: "numeric", minute: "2-digit", hour12: true })}`;
   };
-  // Where those with the same song open meet (cloud/live-relay); empty: nobody edits together.
-  const LIVE = "";
+  // Where those with the same song open meet (cloud/live-relay).
+  const LIVE = "yc-live.demenciaemail.workers.dev";
 
   return { untitled, LIVE, likeness, instruments, noteInstrument, AUDIO, PROJECTS, ext, base, stem, sha256, readZip, writeZip, uploadBlobs, getBlob, each, away, awaySound, awayUpload };
 })();

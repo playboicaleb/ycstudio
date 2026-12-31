@@ -38,6 +38,8 @@ pub(crate) type Done = Box<dyn FnOnce(Result<Option<Vec<u8>>, Conflict>)>;
 #[derive(Default)]
 struct Live {
     connected: bool,
+    /// Others have this cloud song open ([`session`]).
+    together: bool,
     /// The last frame was not quiet: a checkpoint now would catch a gesture half done.
     busy: bool,
     /// The song as last compared, and its shared projection as last reported.
@@ -61,6 +63,13 @@ struct Live {
     /// For a repaint when the shell queues a change between frames.
     #[cfg(target_arch = "wasm32")]
     ctx: Option<egui::Context>,
+}
+
+impl Live {
+    /// Whether there may be others to draw, and to draw for.
+    fn shows(&self) -> bool {
+        self.connected || self.together
+    }
 }
 
 thread_local! {
@@ -658,7 +667,7 @@ pub(crate) fn playlist(
     (covered, show_hidden): (bool, bool),
 ) {
     LIVE.with_borrow_mut(|live| {
-        if !live.connected {
+        if !live.shows() {
             return;
         }
         if let Some(p) =
@@ -774,7 +783,7 @@ fn notes(
     };
     let editing = (song.channels[channel].id, lane, id);
     LIVE.with_borrow_mut(|live| {
-        if !live.connected {
+        if !live.shows() {
             return;
         }
         if let Some(at) = hovered(ui, grid, covered) {
@@ -1013,7 +1022,7 @@ pub(crate) fn points(
         return;
     }
     LIVE.with_borrow_mut(|live| {
-        if !live.connected {
+        if !live.shows() {
             return;
         }
         if let Some(at) = hovered(ui, f.grid, covered) {
@@ -1169,7 +1178,7 @@ pub(crate) fn mixer(
     covered: bool,
 ) {
     LIVE.with_borrow_mut(|live| {
-        if !live.connected || unit <= 0.0 || rect.height() <= 0.0 {
+        if !live.shows() || unit <= 0.0 || rect.height() <= 0.0 {
             return;
         }
         let order = song.rack_order();
