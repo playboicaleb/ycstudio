@@ -14,7 +14,7 @@ const here = new URL(".", import.meta.url).pathname;
 const dir = mkdtempSync(join(tmpdir(), "yc-api-"));
 mkdirSync(join(dir, "api"));
 writeFileSync(join(dir, "package.json"), '{"type":"module"}');
-for (const file of ["_google.js", "_songs.js", "_trash.js"]) copyFileSync(join(here, "functions", file), join(dir, file));
+for (const file of ["_google.js", "_songs.js", "_trash.js", "_projects.js"]) copyFileSync(join(here, "functions", file), join(dir, file));
 copyFileSync(join(here, "functions/api/[[path]].js"), join(dir, "api/path.js"));
 const { onRequest } = await import(pathToFileURL(join(dir, "api/path.js")));
 
@@ -1066,4 +1066,68 @@ test("a beat that is accepted brings its sounds, to the friend's own Drive too",
     assert.equal((await accept(eva)).sounds, can ? 1 : 0);
     await ok(await eva("DELETE", "beats/shares", { page: "mis", owner: "ana" }));
   }
+});
+
+test("a song's versions, link, cover and photo", async () => {
+  const [ana, bob] = [await signUp("ana"), await signUp("beto")];
+  const jpeg = new Uint8Array([0xff, 0xd8, 1, 2, 3]);
+  const pic = (await ok(await ana("POST", "pictures", jpeg))).id;
+  await ok(await ana("PUT", "photo", { picture: pic }));
+  assert.equal((await ok(await ana("GET", "me"))).user.photo, pic);
+  assert.equal((await bob("PUT", "photo", { picture: pic })).status, 404, "not theirs");
+  assert.equal((await ana("POST", "pictures", new TextEncoder().encode("<svg>"))).status, 400);
+  const hash = sha("x");
+  await ok(await ana("PUT", `blobs/${hash}`, new TextEncoder().encode("x")));
+  const id = await makeSong(ana, "Mar", "uno", [{ path: "a.wav", hash }]);
+  const meta = async (call = ana) => (await ok(await call("GET", `songs/${id}`))).song;
+  assert.equal((await meta()).cover, pic);
+  assert.ok((await meta()).edited);
+  // Left: a version. Left again with nothing changed: the same one.
+  const leave = async (call = ana) => (await ok(await call("POST", `songs/${id}/versions`, {}))).id;
+  const first = await leave();
+  assert.equal((await meta()).edited, null);
+  assert.equal(await leave(), first);
+  // Its link lets bob in, to change it; turned off, it does not work.
+  assert.equal((await ok(await ana("GET", `songs/${id}/link`))).link, null);
+  const { link } = await ok(await ana("PUT", `songs/${id}/link`, { on: true }));
+  assert.equal((await ok(await bob("POST", `join/${link}`))).song.id, id);
+  assert.equal((await bob("PUT", `songs/${id}/link`, { on: false })).status, 403);
+  await ok(await ana("PUT", `songs/${id}/link`, { on: false }));
+  assert.equal((await bob("POST", `join/${link}`)).status, 404);
+  const put = (call, text, live) => call("PUT", `songs/${id}/file`, FLM(text), live ? { "x-live": live } : {});
+  await ok(await put(bob, "dos", "abcdef0123:5"));
+  await ok(await ana("PUT", `songs/${id}/sounds`, { sounds: [] }));
+  // In the same session, a save from before what the others did changes nothing.
+  await ok(await put(ana, "viejo", "abcdef0123:4"));
+  assert.equal(await fileOf(ana, id), "dos");
+  await leave(bob);
+  let list = await ok(await ana("GET", `songs/${id}/versions`));
+  assert.deepEqual(list.versions.map((v) => v.by), ["beto", "ana"]);
+  assert.deepEqual(list.people.map((p) => [p.username, p.photo]), [["ana", pic], ["beto", null]]);
+  // Back to the first, with its sounds; what there was is still there.
+  await ok(await put(ana, "tres"));
+  await ok(await ana("POST", `songs/${id}/versions/${first}/restore`));
+  assert.equal(await fileOf(ana, id), "uno");
+  assert.equal((await meta()).sounds.length, 1);
+  assert.equal((await meta()).edited, null);
+  list = await ok(await ana("GET", `songs/${id}/versions`));
+  assert.equal(list.versions.length, 4);
+  const files = [];
+  for (const v of list.versions) files.push((await (await ana("GET", `songs/${id}/versions/${v.id}/file`)).text()).slice(9));
+  assert.deepEqual(files, ["uno", "tres", "dos", "uno"]);
+  await ok(await ana("PATCH", `songs/${id}/versions/${first}`, { name: "con coro" }));
+  await ok(await ana("PUT", `songs/${id}/versions/${first}/audio`, { hash }));
+  assert.deepEqual((await ok(await ana("GET", `songs/${id}/versions`))).versions.at(-1).audio, hash);
+  const other = (await ok(await ana("POST", `songs/${id}/versions/${first}/open`))).song;
+  assert.deepEqual([other.name, other.sounds.length, await fileOf(ana, other.id)], ["Mar (copia)", 1, "uno"]);
+  await ok(await ana("DELETE", `songs/${id}/versions/${first}`));
+  assert.equal((await ana("GET", `songs/${id}/versions/${first}`)).status, 404);
+  // The room is for who may change it, and another one once someone is out.
+  const room = async (call) => (await ok(await call("GET", `songs/${id}/room`))).room;
+  const was = await room(ana);
+  assert.equal(await room(bob), was);
+  const share = (await ok(await ana("GET", `shares?type=song&id=${id}`))).shares[0];
+  await ok(await ana("DELETE", `shares/${share.id}`));
+  assert.equal((await bob("GET", `songs/${id}/room`)).status, 404);
+  assert.notEqual(await room(ana), was);
 });

@@ -1,0 +1,173 @@
+// A project, besides its song's file: its versions, its cover, its link, and who last changed it.
+// Every change is saved over the song's file; a version is that file kept, with its sounds, when the last one in the
+// studio leaves (`keepVersion`). `song_info.edited` says that there are changes no version has: with nobody inside, the
+// studio was closed without leaving it. A version's file and audio are blobs, as sounds are.
+
+const now = () => Date.now();
+const newId = () => crypto.randomUUID();
+const hex = (n) => [...crypto.getRandomValues(new Uint8Array(n))].map((x) => x.toString(16).padStart(2, "0")).join("");
+const HASH = /^[0-9a-f]{64}$/;
+const KEPT = 40; // versions with no name of their own; one that was given a name stays
+const MAX_PICTURE = 400_000;
+
+// What the lists and the page of a song say of it, for a query with `songs` in it.
+export const INFO = "song_info.cover, song_info.edited, song_info.by";
+export const JOIN_INFO = "LEFT JOIN song_info ON song_info.song_id = songs.id";
+
+const setInfo = (env, id, field, value) =>
+  env.DB.prepare(`INSERT INTO song_info (song_id, ${field}) VALUES (?1, ?2) ON CONFLICT (song_id) DO UPDATE SET ${field} = ?2`).bind(id, value);
+
+// A new song starts with the photo of whoever owns it.
+export const newSong = (env, id, owner) =>
+  env.DB.prepare("INSERT INTO song_info (song_id, cover) SELECT ?, photo FROM user_info WHERE user_id = ? AND photo IS NOT NULL").bind(id, owner);
+
+// `live`, "session:rev" of the save, null for one made with nobody else around. An older one of the same session is
+// not saved: it lacks what the others already did.
+export async function isOld(env, id, live) {
+  const [, session, rev] = /^([0-9a-f]{8,32}):(\d+)$/.exec(live ?? "") ?? [];
+  if (!session) return false;
+  const last = (await env.DB.prepare("SELECT live FROM song_info WHERE song_id = ?").bind(id).first())?.live?.split(":");
+  return last?.[0] === session && Number(last[1]) > Number(rev);
+}
+export const changed = (env, id, by, live, t) =>
+  env.DB.prepare(
+    `INSERT INTO song_info (song_id, edited, by, live) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (song_id) DO UPDATE SET edited = ?2, by = ?3, live = ?4`,
+  ).bind(id, t, by, live ?? null);
+
+// ---- Versions ----
+
+// `blobs`: { store(bytes) → hash, read(hash) → bytes } of the song's owner.
+export async function keepVersion(env, song, bytes, blobs, { name = null, by = null, audio = null } = {}) {
+  const info = await env.DB.prepare("SELECT edited, by FROM song_info WHERE song_id = ?").bind(song.id).first();
+  const last = await env.DB.prepare("SELECT id, file FROM song_versions WHERE song_id = ? ORDER BY created DESC LIMIT 1").bind(song.id).first();
+  if (!bytes.length) return null;
+  const file = await blobs.store(bytes);
+  const done = env.DB.prepare("UPDATE song_info SET edited = NULL WHERE song_id = ? AND edited IS ?").bind(song.id, info?.edited ?? null);
+  // Looked at and left as it was.
+  if (last?.file === file) {
+    await env.DB.batch([done, ...(name ? [env.DB.prepare("UPDATE song_versions SET name = ? WHERE id = ?").bind(name, last.id)] : [])]);
+    return last.id;
+  }
+  const id = newId();
+  await env.DB.batch([
+    env.DB.prepare("INSERT INTO song_versions (id, song_id, created, by, name, ext, size, file, sounds, audio) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").bind(
+      id, song.id, now(), info?.by ?? by, name, song.ext, bytes.length, file, JSON.stringify(song.sounds.map(({ path, hash }) => ({ path, hash }))), audio,
+    ),
+    env.DB.prepare(
+      `DELETE FROM song_versions WHERE song_id = ?1 AND name IS NULL AND id NOT IN
+         (SELECT id FROM song_versions WHERE song_id = ?1 AND name IS NULL ORDER BY created DESC LIMIT ${KEPT})`,
+    ).bind(song.id),
+    done,
+  ]);
+  return id;
+}
+
+export async function versions(env, id) {
+  const [kept, copies] = await Promise.all([
+    env.DB.prepare("SELECT id, created, by, name, ext, size, audio FROM song_versions WHERE song_id = ? ORDER BY created DESC LIMIT 200").bind(id).all(),
+    // The copies made on their own before there were versions, and between them.
+    env.DB.prepare("SELECT created, ext, size FROM song_backups WHERE song_id = ? AND idx = 0 ORDER BY created DESC").bind(id).all(),
+  ]);
+  return { versions: kept.results, copies: copies.results.map((c) => ({ id: `copy-${c.created}`, ...c })) };
+}
+
+// A version, or a copy (`copy-<when>`), with its file: { ext, sounds, bytes, name, created }. Null without it.
+export async function oneVersion(env, song, id, blobs) {
+  const [, t] = /^copy-(\d+)$/.exec(id) ?? [];
+  if (t) {
+    const { results } = await env.DB.prepare("SELECT ext, data FROM song_backups WHERE song_id = ? AND created = ? ORDER BY idx").bind(song.id, Number(t)).all();
+    if (!results.length) return null;
+    const bytes = new Uint8Array(await new Blob(results.map((r) => new Uint8Array(r.data))).arrayBuffer());
+    // What it played was not written down: the song's own list has most of it.
+    return { ext: results[0].ext, sounds: song.sounds, bytes, name: null, created: Number(t) };
+  }
+  const v = await env.DB.prepare("SELECT * FROM song_versions WHERE song_id = ? AND id = ?").bind(song.id, id).first();
+  return v && { ...v, sounds: JSON.parse(v.sounds), bytes: await blobs.read(v.file) };
+}
+export const setAudio = (env, song, id, hash) =>
+  env.DB.prepare("UPDATE song_versions SET audio = ?1 WHERE song_id = ?2 AND id = ?3 AND EXISTS (SELECT 1 FROM blobs WHERE hash = ?1 AND ready = 1)").bind(HASH.test(hash) ? hash : "", song, id).run();
+export const nameVersion = (env, song, id, name) => env.DB.prepare("UPDATE song_versions SET name = ? WHERE song_id = ? AND id = ?").bind(name, song, id).run();
+export async function dropVersion(env, song, id) {
+  const [, t] = /^copy-(\d+)$/.exec(id) ?? [];
+  await (t ? env.DB.prepare("DELETE FROM song_backups WHERE song_id = ? AND created = ?").bind(song, Number(t)) : env.DB.prepare("DELETE FROM song_versions WHERE song_id = ? AND id = ?").bind(song, id)).run();
+}
+// The statements that give a song the sounds of a version.
+export const withSounds = (env, id, sounds) => [
+  env.DB.prepare("DELETE FROM song_sounds WHERE song_id = ?").bind(id),
+  env.DB.prepare("INSERT OR REPLACE INTO song_sounds (song_id, path, hash) SELECT ?1, j.value ->> 'path', hash FROM json_each(?2) j JOIN blobs ON hash = j.value ->> 'hash'").bind(id, JSON.stringify(sounds)),
+];
+
+// ---- The link: whoever has it, and an account, comes in ----
+
+// { link, can }: null while it is off.
+export async function link(env, id) {
+  const row = await env.DB.prepare("SELECT link, link_can FROM song_info WHERE song_id = ?").bind(id).first();
+  return { link: row?.link ?? null, can: row?.link_can ?? 1 };
+}
+// `on` false turns it off, for good: the next is another one.
+export async function setLink(env, id, { on, can }) {
+  const was = await link(env, id);
+  const token = on === false ? null : (was.link ?? hex(12));
+  await env.DB.batch([setInfo(env, id, "link", token), setInfo(env, id, "link_can", (can ?? was.can) ? 1 : 0)]);
+  return link(env, id);
+}
+export async function join(env, user, token) {
+  const song = /^[0-9a-f]{24}$/.test(token)
+    ? await env.DB.prepare("SELECT songs.id, songs.name, owner_id, link_can FROM song_info JOIN songs ON songs.id = song_id WHERE link = ? AND owner_id != 'nobody'").bind(token).first()
+    : null;
+  if (!song) return null;
+  if (song.owner_id !== user) {
+    await env.DB.prepare(
+      `INSERT INTO shares (id, item_type, item_id, user_id, can_edit, created) VALUES (?, 'song', ?, ?, ?, ?)
+       ON CONFLICT (item_type, item_id, user_id) DO UPDATE SET can_edit = max(can_edit, excluded.can_edit)`,
+    ).bind(newId(), song.id, user, song.link_can, now()).run();
+  }
+  return { id: song.id, name: song.name };
+}
+
+// ---- Who is in the studio with the same song (cloud/live-relay): the room, only for who may change it ----
+
+export async function room(env, id) {
+  await env.DB.prepare("INSERT INTO song_info (song_id, room) VALUES (?1, ?2) ON CONFLICT (song_id) DO UPDATE SET room = coalesce(room, ?2)").bind(id, hex(16)).run();
+  return (await env.DB.prepare("SELECT room FROM song_info WHERE song_id = ?").bind(id).first()).room;
+}
+// Someone who could come in no longer may: the room is another one from now on.
+export const newRoom = (env, id) => env.DB.prepare("UPDATE song_info SET room = NULL WHERE song_id = ?").bind(id).run();
+
+// ---- Pictures: users' photos and songs' covers ----
+
+export async function putPicture(env, user, bytes) {
+  const jpeg = bytes[0] === 0xff && bytes[1] === 0xd8;
+  const png = bytes[0] === 0x89 && bytes[1] === 0x50;
+  if (!(jpeg || png) || bytes.length > MAX_PICTURE) return null;
+  const id = newId();
+  await env.DB.prepare("INSERT INTO pictures (id, owner_id, type, data, created) VALUES (?, ?, ?, ?, ?)").bind(id, user, jpeg ? "image/jpeg" : "image/png", bytes, now()).run();
+  return id;
+}
+export async function picture(env, id) {
+  const row = await env.DB.prepare("SELECT type, data FROM pictures WHERE id = ?").bind(id).first();
+  return row && new Response(new Uint8Array(row.data), { headers: { "content-type": row.type, "cache-control": "private, max-age=31536000, immutable", "x-content-type-options": "nosniff" } });
+}
+// Only a picture of the user's own, or null for none.
+const mine = (env, user, id) => (id ? env.DB.prepare("SELECT id FROM pictures WHERE id = ? AND owner_id = ?").bind(id, user).first() : { id: null });
+export async function setCover(env, user, song, id) {
+  const pic = await mine(env, user, id);
+  if (pic) await setInfo(env, song, "cover", pic.id).run();
+  return Boolean(pic);
+}
+export async function setPhoto(env, user, id) {
+  const pic = await mine(env, user, id);
+  if (pic) await env.DB.prepare("INSERT INTO user_info (user_id, photo) VALUES (?1, ?2) ON CONFLICT (user_id) DO UPDATE SET photo = ?2").bind(user, pic.id).run();
+  return Boolean(pic);
+}
+export const photo = async (env, user) => (await env.DB.prepare("SELECT photo FROM user_info WHERE user_id = ?").bind(user).first())?.photo ?? null;
+
+// Those with the song, for its page: the owner first.
+export async function people(env, song) {
+  const { results } = await env.DB.prepare(
+    `SELECT username, photo, 1 AS edits, 1 AS owner FROM users LEFT JOIN user_info ON user_id = users.id WHERE users.id = ?1
+     UNION ALL SELECT username, photo, max(can_edit), 0 FROM shares JOIN users ON users.id = shares.user_id LEFT JOIN user_info ON user_info.user_id = users.id
+       WHERE (item_type = 'song' AND item_id = ?2) OR (item_type = 'folder' AND item_id = ?3) GROUP BY users.id LIMIT 30`,
+  ).bind(song.owner_id, song.id, song.folder_id).all();
+  return results;
+}

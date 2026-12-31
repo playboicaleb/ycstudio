@@ -345,3 +345,45 @@ CREATE TABLE IF NOT EXISTS drive_copies (
   PRIMARY KEY (hash, idx, user_id)
 );
 CREATE INDEX IF NOT EXISTS drive_copies_user ON drive_copies(user_id);
+
+-- Projects (functions/_projects.js). (Added 2026-12-31.) What a song has besides its file: `edited`, when it was last
+-- changed, while no version has that; `by`, who did; `live`, the studio session and revision of the last save; `room`,
+-- where those in the studio meet; `link`, the token that lets whoever has it in (`link_can`: to edit).
+CREATE TABLE IF NOT EXISTS song_info (
+  song_id TEXT PRIMARY KEY REFERENCES songs(id) ON DELETE CASCADE,
+  cover TEXT, -- pictures
+  edited INTEGER,
+  by TEXT, -- username
+  live TEXT,
+  room TEXT,
+  link TEXT,
+  link_can INTEGER NOT NULL DEFAULT 1
+);
+CREATE INDEX IF NOT EXISTS song_info_link ON song_info(link);
+-- A song as it was each time the last one left the studio. `file` and `audio` are blobs; `sounds`, JSON [{ path, hash }].
+CREATE TABLE IF NOT EXISTS song_versions (
+  id TEXT PRIMARY KEY,
+  song_id TEXT NOT NULL REFERENCES songs(id) ON DELETE CASCADE,
+  created INTEGER NOT NULL,
+  by TEXT, -- username
+  name TEXT,
+  ext TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  file TEXT NOT NULL REFERENCES blobs(hash),
+  audio TEXT,
+  sounds TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS song_versions_song ON song_versions(song_id, created);
+CREATE INDEX IF NOT EXISTS song_versions_file ON song_versions(file);
+-- Users' photos and songs' covers, small.
+CREATE TABLE IF NOT EXISTS pictures (
+  id TEXT PRIMARY KEY,
+  owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  type TEXT NOT NULL,
+  data BLOB NOT NULL,
+  created INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS user_info (
+  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  photo TEXT -- pictures
+);
