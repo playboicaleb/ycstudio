@@ -20,6 +20,8 @@ struct Said {
     /// A `.ycbeat` file in base64: for the open song, or for a new one called `song`.
     beat: Option<String>,
     song: Option<String>,
+    /// The id of the cloud song that `beat` is for, which opens first.
+    into: Option<String>,
     /// A recorded preset for a song.
     plugin: Option<Preset>,
     /// The column over the song is done, with these last words for the user.
@@ -192,7 +194,7 @@ impl HoneydewApp {
         if pane.page.is_none() {
             let (sent, heard) = channel();
             let wake = ctx.clone();
-            let query = format!("?tab={}", name_of(tab));
+            let query = format!("?tab={}&into=1", name_of(tab));
             let hear = move |message| {
                 let _ = sent.send(message);
                 wake.request_repaint();
@@ -232,12 +234,13 @@ impl HoneydewApp {
         }
         if let Some(beat) = said.beat {
             match STANDARD.decode(beat) {
-                Ok(beat) => match said.song {
-                    Some(name) => {
+                Ok(beat) => match (said.song, said.into) {
+                    (Some(name), _) => {
                         self.cloud.leaving = Some(Action::FromBeats(name, beat));
                         self.cloud_leave(ctx);
                     }
-                    None => self.cloud.beats.push(beat),
+                    (None, Some(id)) => self.beat_for(ctx, id, beat),
+                    (None, None) => self.cloud.beats.push(beat),
                 },
                 Err(err) => eprintln!("web pane: {err}"),
             }
@@ -258,6 +261,24 @@ impl HoneydewApp {
 
 #[cfg(target_os = "macos")]
 impl HoneydewApp {
+    /// `Poner en una canción`: the cloud song `id` opens, unless it is the open one, and takes `beat`.
+    fn beat_for(&mut self, ctx: &egui::Context, id: String, beat: Vec<u8>) {
+        if self.cloud.bound.as_ref().is_some_and(|song| song.id == id) {
+            self.cloud.beats.push(beat);
+            self.cloud.home = false;
+            return;
+        }
+        let Some(api) = self.cloud.api.clone() else {
+            return;
+        };
+        self.cloud.beat_into = Some((id.clone(), beat));
+        self.cloud.start(ctx, move || {
+            api.open(&id)
+                .map(|(song, name, data)| Reply::Open(song, name, data))
+        });
+        self.cloud.status = "Abriendo…".into();
+    }
+
     /// `Usar en una canción` of a recorded preset: kept on this Mac, then in the open song or a new one.
     fn preset_said(&mut self, ctx: &egui::Context, preset: Preset) {
         let files: Result<Vec<_>, _> = (preset.files.into_iter())
@@ -298,6 +319,8 @@ mod tests {
             (new.song.as_deref(), new.beat.as_deref()),
             (Some("Dark"), Some("QQ=="))
         );
+        let put = said(r#"{"into":"abc","beat":"QQ=="}"#);
+        assert_eq!(put.into.as_deref(), Some("abc"));
         let used = said(
             r#"{"plugin":{"name":"Warm","source":"Hybrid 3","fresh":true,"files":[["Warm.sfz","QQ=="]]}}"#,
         );

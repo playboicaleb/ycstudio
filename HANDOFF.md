@@ -245,6 +245,17 @@ Songs in the user's Drive too (2026-12-28): `cloud/functions/_songs.js`, `api/aw
    `ycMac` in `yc-lib.js` (the connection, shared with Discord), `browser_asks` in `src/app/discord.rs`. The Mac must be
    signed in; recordings wait on its disk while D1 is away.
 
+"Bugs 2" (2026-12-31, branch `bugs-2`, not published until the owner says so; only the first item is live):
+   B1 "Usar en una canción": a recorded plugin waits for the song (`CLOUD_INTO`, `use_waits` in `src/project_files`), and
+   `studio-cloud.js` saves nothing until the page's song is open (`songOpen`).
+   B2, B3 Beats: a rack names its samples by their path in the user's folder, so they are kept with the beat now
+   (`samples` in `src/app/beats.rs`, `beats.js`, `cleanBeat`) and put in `My Samples/Beats/<rack>/`. An older beat's are
+   looked for in its owner's songs (`beats/found`), else each track plays its sound cut from the beat's audio
+   (`cut_sound`). "Poner en una canción" (`putSheet`) picks the song, bar and length; the editor answers whether the beat
+   went in (`reply`, `deliver`), and one for a song that is still opening waits for it (`into`). The player falls back
+   from a track's audio to its rack to its notes, and says so (`gather`). The Mac's page asks with `?into=1` (`beat_for`
+   in `src/app/cloud/pane.rs`), not tried on a Mac.
+
 ## Task details
 
 ### 5. "Canción desde un beat"

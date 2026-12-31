@@ -8,6 +8,10 @@
 //! A beat being tried is in the song, on a channel of its own, so it plays with the rest in time: each try starts from
 //! the song as it was before the first (`Trial`), `keep` makes the last one an undo step and `cancel` takes it out.
 //!
+//! A rack kept with a beat names its samples by their path in the user's folder, so they go with it (`samples`): in
+//! another song, or a friend's, that path has nothing. One kept before they did plays its sound cut from the audio of
+//! it (`cut`).
+//!
 //! To keep a part of the song, the page asks for the bars it wants (`export`), has the studio play what is picked of
 //! them (`listen`, `hush`: [`Listen`], which leaves the song itself alone), and asks once more with its sound.
 
@@ -43,7 +47,9 @@ const MAX_KEPT: u32 = 32;
 /// The most a beat may hold, whatever its file says.
 const MAX_BARS: u32 = 64;
 const MAX_HITS: usize = 4096;
-const MAX_BYTES: u64 = 64 << 20;
+const MAX_BYTES: u64 = 128 << 20;
+/// The most that the samples of one rack may take to be kept with it.
+const MAX_SAMPLES: usize = 48 << 20;
 
 /// The song before a beat was tried on it.
 pub(super) struct Trial {
@@ -134,6 +140,15 @@ struct Beat {
     file: Option<String>,
     root: Option<u8>,
     snapshot: Option<String>,
+    /// The samples of `snapshot`: their path in the user's folder, and their file in the ZIP.
+    #[serde(default)]
+    samples: std::collections::BTreeMap<String, String>,
+    /// The audio of it at `bpm`, for a `snapshot` whose samples are nowhere.
+    cut: Option<String>,
+    bpm: Option<f64>,
+    /// For the song that the page is opening: it waits for it.
+    #[serde(default)]
+    into: bool,
 }
 
 #[derive(Deserialize)]
@@ -192,6 +207,175 @@ fn keep_samples(files: &mut ProjectFiles, entries: &[crate::zip::Entry]) {
             eprintln!("beat sample {}: {err}", entry.path);
         }
     }
+}
+
+/// The user files that the rack of `ch` plays and `read` does not give.
+fn lacks(ch: &Channel, read: &dyn Fn(&ContentPath) -> Option<Vec<u8>>) -> Vec<String> {
+    let mut song = Song::default();
+    let mut ch = ch.clone();
+    // A kit's own samples are its rows'.
+    ch.drum_kit = None;
+    ch.lanes.clear();
+    song.channels.push(ch);
+    let out = std::cell::RefCell::new(Vec::new());
+    crate::sample_cache::SampleCache::default().load(&song, &|path: &ContentPath| {
+        let bytes = read(path);
+        if let ContentPath::Shorthand {
+            root: ContentRoot::User,
+            relative,
+        } = path
+            && bytes.is_none()
+            && !out.borrow().contains(relative)
+        {
+            out.borrow_mut().push(relative.clone());
+        }
+        bytes
+    });
+    out.into_inner()
+}
+
+/// The user files that the saved rack `rack` plays, by their path: what its beat must have in `samples`.
+#[cfg(any(target_arch = "wasm32", test))]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen::prelude::wasm_bindgen)]
+pub fn beat_files(rack: &[u8]) -> Vec<String> {
+    let channel = crate::flm::read(rack)
+        .ok()
+        .and_then(|mut s| s.channels.pop());
+    channel.map_or_else(Vec::new, |ch| lacks(&ch, &|_| None))
+}
+
+/// Writes the samples of `beat`'s rack where nothing else is, and returns where each went. One that is already at its
+/// own path stays there.
+fn place_samples(
+    files: &mut ProjectFiles,
+    beat: &Beat,
+    entries: &[crate::zip::Entry],
+) -> std::collections::BTreeMap<String, String> {
+    let mut out = std::collections::BTreeMap::new();
+    let (Some(user), Some(rack)) = (files.user_dir().map(Path::to_owned), &beat.snapshot) else {
+        return out;
+    };
+    let key: String = (rack.chars().filter(char::is_ascii_hexdigit))
+        .rev()
+        .take(10)
+        .collect();
+    for (path, entry) in &beat.samples {
+        let Some(entry) = entries.iter().find(|e| e.path == *entry) else {
+            continue;
+        };
+        if !ProjectFiles::stays_inside(Path::new(path)) {
+            continue;
+        }
+        let same = |at: &Path| files.read_user_file(at).is_ok_and(|b| b == entry.data);
+        if same(&user.join(path)) {
+            continue;
+        }
+        // Its whole path under a folder of the rack's: an SFZ finds its samples beside it.
+        let to = format!("{SAMPLES_FOLDER}/Beats/{key}/{path}");
+        if !same(&user.join(&to))
+            && let Err(err) = files.write_user_file(&user.join(&to), entry.data.clone())
+        {
+            eprintln!("beat sample {path}: {err}");
+            continue;
+        }
+        out.insert(path.clone(), to);
+    }
+    out
+}
+
+/// The sound of `beat`'s track, cut from the audio of it: its note that sounds alone the longest, and that note's key.
+fn cut_sound(beat: &Beat, wav: &[u8]) -> Option<(Vec<u8>, u8)> {
+    let sound = honeydew_audio::sample::decode(wav).ok()?;
+    let rate = f64::from(sound.sample_rate);
+    let step = 60.0 / beat.bpm.filter(|b| (40.0..=240.0).contains(b))? / 4.0 * rate;
+    let end = f64::from(beat.bars.clamp(1, MAX_KEPT)) * STEPS;
+    let mut notes: Vec<_> = beat.notes.iter().filter(|n| n[0] < end).collect();
+    notes.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    let alone = |i: usize| {
+        let next = notes.get(i + 1).map_or(end, |n| n[0]);
+        let before = i.checked_sub(1).map(|i| notes[i][0]);
+        (before != Some(notes[i][0])).then_some((next - notes[i][0], i))
+    };
+    let (long, i) = (0..notes.len())
+        .filter_map(alone)
+        .max_by(|a, b| a.0.total_cmp(&b.0).then(b.1.cmp(&a.1)))?;
+    let from = (notes[i][0] * step) as usize;
+    let len = (long * step).min(rate * 8.0) as usize;
+    let part = |side: &[f32]| {
+        let mut part: Vec<f32> = side.iter().skip(from).take(len).copied().collect();
+        // No click where the next note was.
+        let fade = part.len().min((rate * 0.01) as usize);
+        let at = part.len() - fade;
+        for (i, s) in part[at..].iter_mut().enumerate() {
+            *s *= 1.0 - (i + 1) as f32 / fade as f32;
+        }
+        part
+    };
+    let left = part(&sound.left);
+    let right = sound
+        .right
+        .as_ref()
+        .map_or_else(|| left.clone(), |r| part(r));
+    let loudest = left.iter().chain(&right).fold(0f32, |m, s| m.max(s.abs()));
+    (loudest > 0.001).then(|| {
+        let wav = honeydew_audio::wav_writer::float32_wav(sound.sample_rate, &[left, right]);
+        (wav, notes[i][2].clamp(0.0, 127.0) as u8)
+    })
+}
+
+/// The saved rack of `beat` lacks a sample that is nowhere: channel `index` of `song` plays the sound cut from the
+/// beat's audio. Whether it does; otherwise the rack goes on.
+fn play_cut(
+    song: &mut Song,
+    index: usize,
+    beat: &Beat,
+    entries: &[crate::zip::Entry],
+    files: &mut ProjectFiles,
+) -> bool {
+    let Some(audio) = (beat.cut.as_ref()).and_then(|p| entries.iter().find(|e| e.path == *p))
+    else {
+        return false;
+    };
+    let Some(user) = files.user_dir().map(Path::to_owned) else {
+        return false;
+    };
+    let rack = (entries.iter()).find(|e| Some(&e.path) == beat.snapshot.as_ref());
+    let channel = rack
+        .and_then(|e| crate::flm::read(&e.data).ok())
+        .and_then(|mut s| s.channels.pop());
+    let short = channel.is_some_and(|ch| {
+        lacks(&ch, &crate::sample_cache::reader(files))
+            .iter()
+            .any(|path| !beat.samples.contains_key(path))
+    });
+    if !short {
+        return false;
+    }
+    let Some((wav, root)) = cut_sound(beat, &audio.data) else {
+        return false;
+    };
+    let name: String = (song.channels[index].name.chars())
+        .map(|c| {
+            if "/\\:*?\"<>|".contains(c) || c.is_control() {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let tag = honeydew_audio::sample::decode(&wav).map_or(0, |s| s.left.len());
+    let Some(path) = sample(&format!("{} ({tag}).wav", name.trim_matches(['.', ' ']))) else {
+        return false;
+    };
+    let ContentPath::Shorthand { relative, .. } = &path else {
+        return false;
+    };
+    let at = user.join(relative);
+    if files.write_user_file(&at, wav).is_err() {
+        return false;
+    }
+    crate::project_files::load_sample(song, index, &path, &at, root, files);
+    true
 }
 
 /// Stops the song's drums over `[from, to)`: what a clip plays before and after stays.
@@ -394,6 +578,22 @@ pub fn render_beat(json: &str, rack: &[u8]) -> Option<Vec<u8>> {
     render_rack(json, rack, None)
 }
 
+/// [`render_beat`] of a rack kept with its samples: `paths`, where it has each, and `files`.
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub fn render_beat_sampled(
+    json: &str,
+    rack: &[u8],
+    paths: Vec<String>,
+    files: Vec<web_sys::js_sys::Uint8Array>,
+) -> Option<Vec<u8>> {
+    let files = files.iter().map(|f| f.to_vec());
+    let samples: Vec<_> = (paths.into_iter().zip(files))
+        .map(|(path, data)| crate::zip::Entry { path, data })
+        .collect();
+    render_sampled(json, rack, None, &samples)
+}
+
 /// [`render_beat`] with something else in the place of an instrument plugin that does not run here: the user's copy of
 /// it, whose files are `paths` and `files` (its SFZ or preset first), or with none a sound of ours like its name.
 #[cfg(target_arch = "wasm32")]
@@ -457,6 +657,17 @@ fn unplayable(module: &ModuleInstance) -> bool {
 /// [`render_beat`] (`copy` is `None`) and `render_beat_with`.
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 fn render_rack(json: &str, rack: &[u8], copy: Option<&[crate::zip::Entry]>) -> Option<Vec<u8>> {
+    render_sampled(json, rack, copy, &[])
+}
+
+/// [`render_rack`] with the rack's own samples, each by the path that it has for it.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+fn render_sampled(
+    json: &str,
+    rack: &[u8],
+    copy: Option<&[crate::zip::Entry]>,
+    samples: &[crate::zip::Entry],
+) -> Option<Vec<u8>> {
     let beat: Beat = serde_json::from_str(json).ok()?;
     if !(1..=MAX_KEPT).contains(&beat.bars)
         || beat.notes.is_empty()
@@ -471,7 +682,7 @@ fn render_rack(json: &str, rack: &[u8], copy: Option<&[crate::zip::Entry]>) -> O
         path: "rack-preview".into(),
         data: rack.to_vec(),
     };
-    let restored = restore(&mut song, index, &beat, &[entry]);
+    let restored = restore(&mut song, index, &beat, &[entry], &Default::default());
     let modules = &song.channels[index].rack.modules;
     match copy {
         None if restored.is_none() || modules.iter().any(unplayable) => return None,
@@ -493,7 +704,7 @@ fn render_rack(json: &str, rack: &[u8], copy: Option<&[crate::zip::Entry]>) -> O
             }
         }
     }
-    let read = copy_reader(&files, copy.unwrap_or_default());
+    let read = copy_reader(&files, copy.unwrap_or(samples));
     for m in &mut song.channels[index].rack.modules {
         crate::panels::cstm::load_dw_program(m, &read);
     }
@@ -517,6 +728,15 @@ fn copy_reader<'a>(
             && let Some(name) = relative.strip_prefix(COPY_FOLDER)
         {
             return Some(copy.iter().find(|e| e.path == name)?.data.clone());
+        }
+        // A rack's own sample goes by its path in the folder of who kept it.
+        if let ContentPath::Shorthand {
+            root: ContentRoot::User,
+            relative,
+        } = path
+            && let Some(entry) = copy.iter().find(|e| e.path == *relative)
+        {
+            return Some(entry.data.clone());
         }
         library(path)
     }
@@ -629,7 +849,13 @@ fn put_copy(ch: &mut Channel, copy: &[crate::zip::Entry]) -> Option<()> {
     Some(())
 }
 
-fn snapshot(ch: &Channel, from: u32, to: u32) -> Option<Vec<u8>> {
+/// The track `ch` alone, with what its automation does in `[from, to)`, as a song file; and the user files its rack
+/// plays, by the path that it has for them (`None`: more than a beat may take).
+fn snapshot(
+    ch: &Channel,
+    (from, to): (u32, u32),
+    files: &ProjectFiles,
+) -> Option<(Vec<u8>, Option<Vec<(String, Vec<u8>)>>)> {
     let mut part = Song::default();
     let mut track = ch.clone();
     track.output_bus = -1;
@@ -656,8 +882,14 @@ fn snapshot(ch: &Channel, from: u32, to: u32) -> Option<Vec<u8>> {
             true
         });
     }
+    // A kit's own samples go with its rows.
+    let kit = track.drum_kit.take();
     part.channels.push(track);
-    crate::flm::write(&part).ok()
+    let (samples, _) = files.user_files_of(&mut part);
+    let size: usize = samples.values().map(Vec::len).sum();
+    let samples = (size <= MAX_SAMPLES).then(|| samples.into_iter().collect());
+    part.channels.last_mut()?.drum_kit = kit;
+    Some((crate::flm::write(&part).ok()?, samples))
 }
 
 fn restore(
@@ -665,6 +897,7 @@ fn restore(
     index: usize,
     beat: &Beat,
     entries: &[crate::zip::Entry],
+    placed: &std::collections::BTreeMap<String, String>,
 ) -> Option<()> {
     let Some(path) = &beat.snapshot else {
         return Some(());
@@ -673,6 +906,19 @@ fn restore(
         .iter()
         .find(|e| e.path == *path && path.starts_with("rack-"))?;
     let mut saved = crate::flm::read(&entry.data).ok()?;
+    crate::project_files::relink(&mut saved, &|path| {
+        let ContentPath::Shorthand {
+            root: ContentRoot::User,
+            relative,
+        } = path
+        else {
+            return None;
+        };
+        Some(ContentPath::Shorthand {
+            root: ContentRoot::User,
+            relative: placed.get(&relative.replace('\\', "/"))?.clone(),
+        })
+    });
     if saved.channels.len() != 2 {
         return None;
     }
@@ -842,7 +1088,7 @@ pub(super) fn export(
         cache.load(&selected, &crate::sample_cache::reader(files));
         for (item, index) in channels.iter_mut().zip(sources) {
             let ch = &song.channels[index];
-            if let Some(bytes) = snapshot(ch, from, span.1 as u32) {
+            if let Some((bytes, used)) = snapshot(ch, (from, span.1 as u32), files) {
                 let path = format!("channel-{index}.flm");
                 item["snapshot"] = json!(path);
                 item["instrument"] = json!(
@@ -853,6 +1099,14 @@ pub(super) fn export(
                         .unwrap_or(&ch.name)
                 );
                 samples.push((path, bytes));
+                if let Some(used) = &used {
+                    item["samples"] = json!(used.iter().map(|(path, _)| path).collect::<Vec<_>>());
+                }
+                for (path, bytes) in used.into_iter().flatten() {
+                    if !samples.iter().any(|(p, _)| *p == path) {
+                        samples.push((path, bytes));
+                    }
+                }
                 if let Some(bytes) = preview(&selected, &cache, index) {
                     let path = format!("preview-{index}.wav");
                     item["preview"] = json!(path);
@@ -897,11 +1151,15 @@ impl HoneydewApp {
             let files = i.raw.dropped_files.iter().filter(ours);
             files.filter_map(|f| f.bytes.clone()).collect()
         });
+        let dropped = dropped.into_iter().map(|b| b.to_vec());
         #[cfg(desktop)]
-        let dropped = (dropped.into_iter().map(|b| b.to_vec())).chain(self.cloud.beats.drain(..));
-        #[cfg(desktop)]
-        let dropped: Vec<_> = dropped.collect();
-        for bytes in dropped {
+        let dropped = dropped.chain(self.cloud.beats.drain(..));
+        let dropped: Vec<Vec<u8>> = dropped.collect();
+        let held = match self.files.song_here() {
+            true => std::mem::take(&mut self.beats_held),
+            false => Vec::new(),
+        };
+        for bytes in held.into_iter().chain(dropped) {
             let read = crate::zip::read(&bytes, MAX_BYTES).map_err(|e| e.to_string());
             let beat = read.and_then(|entries| {
                 let json = entries.iter().find(|e| e.path == "beat.json");
@@ -910,7 +1168,19 @@ impl HoneydewApp {
                 Ok((beat, entries))
             });
             match beat {
-                Ok((beat, entries)) => self.take_beat(&beat, &entries, tick),
+                Ok((beat, _)) if beat.into && !self.files.song_here() => {
+                    self.beats_held.push(bytes);
+                }
+                Ok((beat, entries)) => {
+                    let done = self.take_beat(&beat, &entries, tick);
+                    if let Err(why) = &done {
+                        self.files.flash(why.clone());
+                    }
+                    if beat.reply != 0 && beat.mode != "export" {
+                        let state = json!({ "reply": beat.reply, "failed": done.err() });
+                        self.tell_beats(&state, &[]);
+                    }
+                }
                 Err(err) => self.files.flash(format!("No se pudo leer el beat: {err}")),
             }
             ctx.request_repaint();
@@ -961,7 +1231,12 @@ impl HoneydewApp {
         self.audio.send(AudioCommand::Seek(listen.back));
     }
 
-    fn take_beat(&mut self, beat: &Beat, entries: &[crate::zip::Entry], tick: u64) {
+    fn take_beat(
+        &mut self,
+        beat: &Beat,
+        entries: &[crate::zip::Entry],
+        tick: u64,
+    ) -> Result<(), String> {
         match beat.mode.as_str() {
             "export" => {
                 let span = (beat.at, beat.bars);
@@ -969,10 +1244,17 @@ impl HoneydewApp {
                 let song = song.as_ref().unwrap_or(&self.song);
                 let (mut state, samples) = export(song, &self.files, span, beat.sound);
                 state["reply"] = json!(beat.reply);
-                return self.tell_beats(&state, &samples);
+                self.tell_beats(&state, &samples);
+                return Ok(());
             }
-            "listen" => return self.listen(beat, tick),
-            "hush" => return self.hush(),
+            "listen" => {
+                self.listen(beat, tick);
+                return Ok(());
+            }
+            "hush" => {
+                self.hush();
+                return Ok(());
+            }
             _ => self.hush(),
         }
         match beat.mode.as_str() {
@@ -983,14 +1265,14 @@ impl HoneydewApp {
                     self.stop_beat();
                     self.song_edited(SongEdit::Final, tick);
                 }
-                return;
+                return Ok(());
             }
             "keep" => {
                 if self.trial.take().is_some() {
                     self.stop_beat();
                     self.song_edited(SongEdit::Final, tick);
                 }
-                return;
+                return Ok(());
             }
             _ => {}
         }
@@ -1003,26 +1285,30 @@ impl HoneydewApp {
         let mut song = (*before).clone();
         let Some(channel) = insert(&mut song, beat, &self.files) else {
             self.trial = trying.then_some(Trial { before, selected });
-            return self.files.flash("La canción ya no acepta más canales");
+            return Err("La canción ya no acepta más canales".into());
         };
         if beat.layers.len() > 63 {
-            return self.files.flash("Demasiados canales");
+            return Err("Demasiados canales".into());
         }
         for part in &beat.layers {
             if part.replace
                 || !part.layers.is_empty()
                 || insert(&mut song, part, &self.files).is_none()
             {
-                return self.files.flash("No se pudo insertar el beat completo");
+                return Err("La canción no tiene lugar para todo el beat".into());
             }
         }
         let mut missing = std::collections::BTreeSet::new();
         let indices = std::iter::once(channel)
             .chain(song.channels.len() - beat.layers.len()..song.channels.len());
         for (idx, part) in indices.zip(std::iter::once(beat).chain(&beat.layers)) {
-            if restore(&mut song, idx, part, entries).is_none() {
+            if play_cut(&mut song, idx, part, entries, &mut self.files) {
+                continue;
+            }
+            let placed = place_samples(&mut self.files, part, entries);
+            if restore(&mut song, idx, part, entries, &placed).is_none() {
                 self.trial = trying.then_some(Trial { before, selected });
-                return self.files.flash("No se pudo recuperar el rack del beat");
+                return Err("No se pudo recuperar el rack del beat".into());
             }
             for m in &song.channels[idx].rack.modules {
                 if let Some(p) = m.file.plugin.as_deref()
@@ -1054,7 +1340,7 @@ impl HoneydewApp {
         if !trying {
             self.song_edited(SongEdit::Final, tick);
             self.nav.view = crate::ui::views::View::ChannelRack;
-            return;
+            return Ok(());
         }
         self.trial = Some(Trial { before, selected });
         self.song_edited(SongEdit::Audition, tick);
@@ -1067,6 +1353,7 @@ impl HoneydewApp {
             self.main_screen.playing = true;
             self.audio.send(AudioCommand::Play);
         }
+        Ok(())
     }
 
     fn stop_beat(&mut self) {
@@ -1083,6 +1370,114 @@ impl HoneydewApp {
 mod snapshot_tests {
     use super::*;
 
+    fn memory() -> ProjectFiles {
+        ProjectFiles::with_provider(Box::new(crate::project_files::mem::MemFiles::default()))
+    }
+
+    fn wav(hz: f32, secs: f32) -> Vec<u8> {
+        let tone: Vec<f32> = (0..(44100.0 * secs) as usize)
+            .map(|i| (i as f32 / 44100.0 * hz * std::f32::consts::TAU).sin() * 0.5)
+            .collect();
+        honeydew_audio::wav_writer::float32_wav(44100, &[tone.clone(), tone])
+    }
+
+    fn loudest(wav: &[u8]) -> f32 {
+        let sound = honeydew_audio::sample::decode(wav).unwrap();
+        sound.left.iter().fold(0f32, |m, s| m.max(s.abs()))
+    }
+
+    /// A sampler's rack as a song that has its sample keeps it, and the files that go with it.
+    fn sampler() -> (Vec<u8>, Vec<(String, Vec<u8>)>) {
+        let mut files = memory();
+        let path = ContentPath::Shorthand {
+            root: ContentRoot::User,
+            relative: "Unzipped songs/mar/Conga.wav".into(),
+        };
+        let at = (files.user_dir().unwrap()).join("Unzipped songs/mar/Conga.wav");
+        files.write_user_file(&at, wav(220.0, 0.5)).unwrap();
+        let mut song = Song::default();
+        song.add_channel(ChannelKind::Synth(SynthKind::MiniSynth));
+        crate::project_files::load_sample(&mut song, 1, &path, &at, 60, &files);
+        let (rack, samples) = snapshot(&song.channels[1], (0, 4 * PPQ), &files).unwrap();
+        (rack, samples.unwrap())
+    }
+
+    /// In another's song, or another user's, a sampler of a beat still has its sample.
+    #[test]
+    fn the_samples_of_a_rack_go_with_it() {
+        let (rack, samples) = sampler();
+        assert_eq!(samples.len(), 1);
+        assert_eq!(beat_files(&rack), ["Unzipped songs/mar/Conga.wav"]);
+        let json = r#"{"mode":"new","snapshot":"rack-preview","tempo":120,"bars":1,"notes":[[0,4,60,0.8]]}"#;
+        assert!(render_rack(json, &rack, None).is_none(), "nothing to play");
+        let entry = |path: &str, data: &[u8]| crate::zip::Entry {
+            path: path.into(),
+            data: data.to_vec(),
+        };
+        let own = [entry(&samples[0].0, &samples[0].1)];
+        assert!(loudest(&render_sampled(json, &rack, None, &own).unwrap()) > 0.05);
+
+        // In a song that has none of it.
+        let mut files = memory();
+        let beat: Beat = serde_json::from_value(json!({
+            "mode": "new", "name": "Conga", "bars": 1, "len": 1, "bpm": 120,
+            "notes": [[0, 4, 60, 0.8]], "snapshot": "rack-abc123.flm",
+            "samples": { "Unzipped songs/mar/Conga.wav": "samples/1" },
+        }))
+        .unwrap();
+        let entries = [
+            entry("rack-abc123.flm", &rack),
+            entry("samples/1", &samples[0].1),
+        ];
+        let mut song = Song::default();
+        let index = insert(&mut song, &beat, &files).unwrap();
+        let placed = place_samples(&mut files, &beat, &entries);
+        restore(&mut song, index, &beat, &entries, &placed).unwrap();
+        let read = crate::sample_cache::reader(&files);
+        assert!(lacks(&song.channels[index], &read).is_empty());
+        // Where the song has it already, it is not written again.
+        let at = files
+            .user_dir()
+            .unwrap()
+            .join("Unzipped songs/mar/Conga.wav");
+        drop(read);
+        files.write_user_file(&at, samples[0].1.clone()).unwrap();
+        assert!(place_samples(&mut files, &beat, &entries).is_empty());
+    }
+
+    /// A beat kept before its samples were plays them cut from its audio, on the same key.
+    #[test]
+    fn a_beat_without_its_samples_plays_its_audio() {
+        let (rack, samples) = sampler();
+        let json = r#"{"mode":"new","snapshot":"rack-preview","tempo":120,"bars":1,"notes":[[0,1,62,0.8],[4,4,62,0.8]]}"#;
+        let own = [crate::zip::Entry {
+            path: samples[0].0.clone(),
+            data: samples[0].1.clone(),
+        }];
+        let audio = render_sampled(json, &rack, None, &own).unwrap();
+        let entry = |path: &str, data: &[u8]| crate::zip::Entry {
+            path: path.into(),
+            data: data.to_vec(),
+        };
+        let entries = [entry("rack-abc123.flm", &rack), entry("cut.wav", &audio)];
+        let beat: Beat = serde_json::from_value(json!({
+            "mode": "new", "name": "Conga", "bars": 1, "len": 1, "bpm": 120,
+            "notes": [[0, 1, 62, 0.8], [4, 4, 62, 0.8]], "snapshot": "rack-abc123.flm", "cut": "cut.wav",
+        }))
+        .unwrap();
+        let mut files = memory();
+        let mut song = Song::default();
+        song.tempo_bpm = 120.0;
+        let index = insert(&mut song, &beat, &files).unwrap();
+        assert!(play_cut(&mut song, index, &beat, &entries, &mut files));
+        song.play_loop = Some((0, 4 * PPQ));
+        let mut cache = crate::sample_cache::SampleCache::default();
+        let read = crate::sample_cache::reader(&files);
+        crate::panels::cstm::load_dw_program(&mut song.channels[index].rack.modules[0], &read);
+        cache.load(&song, &read);
+        assert!(loudest(&preview(&song, &cache, index).unwrap()) > 0.05);
+    }
+
     /// A beat whose plugin does not run here is never silent: it plays the user's copy, else a sound of ours.
     #[test]
     fn a_missing_plugin_plays_its_copy_or_a_stand_in() {
@@ -1098,7 +1493,9 @@ mod snapshot_tests {
             ..Default::default()
         };
         ch.rack.modules[0].file.plugin = Some(Box::new(plugin));
-        let rack = snapshot(ch, 0, 4 * PPQ).unwrap();
+        let rack = snapshot(ch, (0, 4 * PPQ), &ProjectFiles::default())
+            .unwrap()
+            .0;
         assert_eq!(beat_plugin(&rack), ["Purity", "Warm Pad"]);
         let beat = r#"{"mode":"new","snapshot":"rack-preview","tempo":120,"bars":1,"notes":[[0,8,60,0.8]]}"#;
         assert!(render_rack(beat, &rack, None).is_none());
@@ -1184,7 +1581,9 @@ mod snapshot_tests {
         song.add_channel(ChannelKind::Synth(SynthKind::MiniSynth));
         let ch = &mut song.channels[1];
         ch.params.0[0] = 0.42;
-        let bytes = snapshot(ch, 0, 8 * PPQ).unwrap();
+        let bytes = snapshot(ch, (0, 8 * PPQ), &ProjectFiles::default())
+            .unwrap()
+            .0;
         ch.params.0[0] = 0.9;
         ch.lanes[0].add_clip(0, 8.0);
         let beat: Beat =
@@ -1193,8 +1592,8 @@ mod snapshot_tests {
             path: "rack-test.flm".into(),
             data: bytes,
         }];
-        assert!(restore(&mut song, 1, &beat, &[]).is_none());
-        restore(&mut song, 1, &beat, &entries).unwrap();
+        assert!(restore(&mut song, 1, &beat, &[], &Default::default()).is_none());
+        restore(&mut song, 1, &beat, &entries, &Default::default()).unwrap();
         assert!((song.channels[1].params.0[0] - 0.42).abs() < 0.001);
         assert_eq!(song.channels[1].lanes[0].clips.len(), 1);
     }

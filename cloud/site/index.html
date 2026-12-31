@@ -2062,6 +2062,9 @@
         say({ plugin: { name, source, fresh, files: packed } });
       },
       newSong: async (name, file) => say({ song: name, beat: await encode(file) }),
+      // Whether this app puts a beat in a song it is told of.
+      into: params.has("into"),
+      putBeat: async (song, file) => say({ into: song.id, beat: await encode(file) }),
       show: (tab) => (state.tab === tab ? ["requests", "plugins"].includes(tab) && load() : openTab(tab)),
       quiet: () => { ycBeats.stop(); ycPlugins.stop(); },
       // What `src/app/beats.rs` (`export`) says the song plays; `files`: its samples, [path, base64].

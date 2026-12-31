@@ -616,15 +616,7 @@
           return;
         }
         // A beat the library's Beats sent here.
-        const sent = readOnly ? null : await ycBeats.handed(songId);
-        if (sent) {
-          setStatus("Bajando el beat…");
-          await editorReady();
-          dropFile(sent.file);
-          sent.done();
-          setStatus("Beat listo ✓");
-          return;
-        }
+        if (await putBeat()) return;
         if (started) setStatus(readOnly ? "Solo lectura" : "Nueva canción");
         return;
       }
@@ -658,13 +650,31 @@
       await editorReady();
       dropFile(file);
       songOpen = true;
-      if (copy) return queue({ name: copy.name, bytes, sounds: copy.sounds });
+      if (copy) queue({ name: copy.name, bytes, sounds: copy.sounds });
+      if ((await putBeat(true)) || copy) return;
       if (lost.length) return setStatus(`Faltan ${lost.length} sonidos: ${lost.length === 1 ? "no está" : "no están"} en tu Drive. Vuelven con la nube.`, true);
       setStatus(readOnly ? "Solo lectura" : away ? "Abierta de tu Drive ✓" : "Guardado en la nube ✓");
     } catch (err) {
       toldFull(true);
       setStatus(`No se abrió: ${err.message}. Tu canción sigue guardada: recarga la página`, true);
     }
+  }
+
+  // A beat the library's Beats sent to this song (`into`: one that has something, whose file was just dropped). What
+  // fails is said and the beat stays, for a reload to try again; the song is as it was.
+  async function putBeat(into = false) {
+    const sent = readOnly ? null : await ycBeats.handed(songId, into);
+    if (!sent) return false;
+    try {
+      setStatus(`Poniendo «${sent.name}»…`);
+      await editorReady();
+      await sent.drop(dropFile);
+      sent.done();
+      setStatus("Beat listo ✓");
+    } catch (err) {
+      setStatus(`El beat no entró: ${err.message}. Tu canción está igual; recarga para intentarlo otra vez`, true);
+    }
+    return true;
   }
 
   // What the song is and how to read its project: from the cloud, else from the user's Drive, else this browser's copy.

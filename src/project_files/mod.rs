@@ -90,6 +90,7 @@ mod flp;
 pub(crate) use flp::load_sample;
 pub use flp::{LOCATE, LOCATE_TAG};
 mod archive;
+pub(crate) use archive::relink;
 pub mod export;
 pub use archive::{
     ARCHIVE_FAILED, DECOMPRESS_FAILED, IMPORT_FAILED, IMPORT_TAG, NOTHING_KNOWN, UNZIPPED_FOLDER,
@@ -1605,6 +1606,11 @@ impl ProjectFiles {
     /// A song is open: what waited for it goes on ([`CLOUD_INTO`]).
     fn opened_song(&mut self) {
         (self.opened_one, self.use_waits) = (true, false);
+    }
+
+    /// Whether a song was opened since the start.
+    pub(crate) fn song_here(&self) -> bool {
+        self.opened_one
     }
 
     fn read_song(&mut self, path: PathBuf, bytes: Vec<u8>) -> Option<Song> {

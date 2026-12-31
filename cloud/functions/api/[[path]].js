@@ -104,6 +104,7 @@ async function route(request, env, path, user, later) {
   }
   if (head === "drive-songs" && !id && method === "POST") return driveSongs(request, env, user);
   if (head === "library" && method === "GET") return library(request, env, user);
+  if (head === "pick" && method === "GET") return songsToPick(env, user);
   if (head === "folders") {
     if (!id && method === "POST") return createFolder(request, env, user);
     if (id && method === "PATCH") return updateFolder(request, env, user, id);
@@ -172,6 +173,7 @@ async function route(request, env, path, user, later) {
     if (id === "copies" && sub && method === "DELETE") return deleteBeatCopy(env, user, sub);
     if (id === "learn" && method === "PUT") return setBeatLearn(request, env, user);
     if (id === "stars" && !sub && method === "PUT") return setBeatStars(request, env, user);
+    if (id === "found" && method === "POST") return foundSounds(request, env, user);
     if (id === "used" && method === "POST") return beatUsed(request, env, user);
     if (id && !sub && method === "PUT") return putBeat(request, env, user, id);
     if (id && sub === "remove" && method === "POST") return removeBeat(request, env, user, id, true);
@@ -350,6 +352,17 @@ async function writableFolder(env, user, folderId) {
 }
 
 // ---- Library ----
+
+// The songs something can be put in: the user's own and those shared with them to edit, the last changed first.
+async function songsToPick(env, user) {
+  const { results } = await env.DB.prepare(
+    `SELECT songs.id, songs.name, songs.updated, folders.name AS folder, NULL AS owner FROM songs LEFT JOIN folders ON folders.id = songs.folder_id WHERE songs.owner_id = ?1
+     UNION ALL
+     SELECT songs.id, songs.name, songs.updated, NULL, users.username FROM shares JOIN songs ON songs.id = shares.item_id JOIN users ON users.id = songs.owner_id
+     WHERE shares.item_type = 'song' AND shares.user_id = ?1 AND shares.can_edit = 1 ORDER BY 3 DESC LIMIT 500`,
+  ).bind(user.id).all();
+  return json({ songs: results });
+}
 
 async function library(request, env, user) {
   const url = new URL(request.url);
@@ -1894,7 +1907,7 @@ async function deleteSound(env, user, id) {
 const CAN = { add: 1, change: 2, remove: 4, sounds: 8 };
 const OWNER = 15;
 
-const MAX_BEAT = 200_000; // characters of JSON
+const MAX_BEAT = 400_000; // characters of JSON
 const MAX_BEATS = 2000;
 const BEAT_ID = /^[A-Za-z0-9_-]{1,60}$/;
 const beatId = (id) => (BEAT_ID.test(id) ? id : fail(400, "Beat no válido"));
@@ -1926,6 +1939,8 @@ function cleanBeat(b, stored = null, nested = false) {
     out.preview = sound(source.preview);
     if (out.preview && source.previewBars) out.previewBars = num(source.previewBars,1,bars,bars);
     out.instrument = text(source.instrument, 120);
+    // The samples that the rack plays, by the path it has for each.
+    if (Array.isArray(source.samples)) out.samples = source.samples.slice(0, 800).filter((s) => typeof s?.path === "string" && s.path && s.path.length <= 500 && /^[0-9a-f]{64}$/.test(s.hash)).map(({ path, hash }) => ({ path, hash }));
     if (!out.snapshot) fail(400, "Rack no válido");
   }
   if (Array.isArray(b.notes)) {
@@ -1966,6 +1981,7 @@ function guestBeat(json, can) {
       delete s.snapshot;
       delete s.preview;
       delete s.instrument;
+      delete s.samples;
       s.kept = true;
     }
     if (!s.sound) continue;
@@ -1983,6 +1999,18 @@ async function beatAccess(env, user, owner, page) {
   ).bind(String(owner), String(page), user.id).first();
   if (!row) fail(403, "Esa página ya no está compartida contigo");
   return { owner: row.owner_id, can: row.can, own: false };
+}
+
+// Where the user's own songs have the sounds of these paths: a beat's rack kept before its samples were names them by
+// the path they had in the song.
+async function foundSounds(request, env, user) {
+  const { paths } = await body(request);
+  if (!Array.isArray(paths) || paths.length > 800 || !paths.every((p) => typeof p === "string" && p.length <= 500)) fail(400, "Datos no válidos");
+  const { results } = await env.DB.prepare(
+    `SELECT path, song_sounds.hash, MAX(songs.updated) FROM songs JOIN song_sounds ON song_sounds.song_id = songs.id JOIN blobs ON blobs.hash = song_sounds.hash AND blobs.ready = 1
+     WHERE songs.owner_id = ? AND path IN (SELECT value FROM json_each(?)) GROUP BY path`,
+  ).bind(user.id, JSON.stringify(paths)).all();
+  return json({ sounds: results.map(({ path, hash }) => ({ path, hash })) });
 }
 
 async function beatLibrary(env, user) {

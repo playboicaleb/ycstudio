@@ -737,11 +737,11 @@ test("rack survives doubling length and editing, including fractional timing and
   const page = { matches: false, addEventListener() {} };
   const source = readFileSync(join(here, "site/beats.js"), "utf8")
     .replace("return { mount,", "return { S,resize,playbackKey,touched,gather, mount,")
-    .replace("let ctx = null;", "let ctx = {decodeAudioData:async()=>({})};");
+    .replace("let ctx = null;", "let ctx = {decodeAudioData:async()=>({numberOfChannels:1,getChannelData:()=>[1]})};");
   const calls = [];
   const bindings = { render_beat(json) { calls.push(JSON.parse(json)); return new Uint8Array(4); } };
   const api = new Function("document", "matchMedia", "ycLib", "globalThis", source + ";return globalThis.ycBeats")(
-    page, () => page, { getBlob: async () => new Uint8Array() }, { wasmBindings: bindings });
+    page, () => page, { getBlob: async () => new Uint8Array(), each: (list, n, fn) => Promise.all(list.map(fn)) }, { wasmBindings: bindings });
   const b = api.fromSong({ name:"test", notes:[[0,.125,60,.4]], expression:[[23,true]] },123.45);
   b.snapshot = {hash:"rack"};
   b.preview = {hash:"audio"};
@@ -924,4 +924,22 @@ test("the pass opens one's own Drive and nothing else, and can be made with the 
   assert.equal((await stranger("GET", "library")).status, 401);
   await ok(await call("POST", "logout"));
   assert.equal(call.jar.has("yc_drive"), false);
+});
+
+test("beats: a rack's samples are kept with it, and an old one's are found in the user's songs only", async () => {
+  const [ana, bob] = [await signUp("ana"), await signUp("beto")];
+  const hash = sha("conga");
+  await ok(await ana("PUT", `blobs/${hash}`, new TextEncoder().encode("conga")));
+  const id = await makeSong(ana, "Mar", "uno", [{ path: "Unzipped songs/mar/Conga.wav", hash }]);
+  const paths = ["Unzipped songs/mar/Conga.wav", "otro.wav"];
+  assert.deepEqual((await ok(await ana("POST", "beats/found", { paths }))).sounds, [{ path: paths[0], hash }]);
+  assert.deepEqual((await ok(await bob("POST", "beats/found", { paths }))).sounds, []);
+  const rack = { hash, name: "rack.flm" };
+  const beat = { name: "Mar", genre: "Trap", bpm: 100, bars: 1, notes: [[0, 1, 60, 1]], snapshot: rack, samples: [{ path: paths[0], hash }, { path: "x", hash: "no" }] };
+  await ok(await ana("PUT", "beats/mar", { page: "beats", beat }));
+  const mine = (await ok(await ana("GET", "beats"))).libraries[0].beats.find((b) => b.id === "mar");
+  assert.deepEqual(mine.data.samples, [{ path: paths[0], hash }]);
+  // Where a beat can go: one's own songs, and those shared to edit.
+  assert.deepEqual((await ok(await ana("GET", "pick"))).songs.map((s) => [s.id, s.owner]), [[id, null]]);
+  assert.deepEqual((await ok(await bob("GET", "pick"))).songs, []);
 });

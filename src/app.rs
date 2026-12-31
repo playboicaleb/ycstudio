@@ -331,6 +331,8 @@ pub struct HoneydewApp {
     /// When the song's plugins last looked for their maps ([`crate::plugins::maps::link`]).
     /// The beat being tried on the song (`app/beats.rs`).
     trial: Option<beats::Trial>,
+    /// Beats for the song that the page is still opening.
+    beats_held: Vec<Vec<u8>>,
     listen: Option<beats::Listen>,
     maps_looked: f64,
     /// When a plugin was first missing, while its notice waits for the cloud library's copies.
@@ -384,6 +386,7 @@ impl Default for HoneydewApp {
             #[cfg(desktop)]
             mappings: Vec::new(),
             trial: None,
+            beats_held: Vec::new(),
             listen: None,
             maps_looked: f64::NEG_INFINITY,
             noticed_at: None,

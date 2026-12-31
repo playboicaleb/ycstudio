@@ -256,14 +256,21 @@ globalThis.ycBeats = (() => {
         output = ctx.destination;
       }
     });
-    await Promise.all([resume, start]);
+    // iOS may never answer either of them after a call or another app's sound: what is running then is what counts.
+    const soon = (promise, ms) => Promise.race([promise, new Promise((ok) => setTimeout(ok, ms))]);
+    await soon(resume, 2500);
+    if ((await soon(start?.then(() => "ok"), 1500)) !== "ok" && activeMedia && media === activeMedia) {
+      activeMedia.srcObject = null;
+      media = null;
+      output = ctx.destination;
+    }
     if (ctx.state !== "running") throw new Error("El audio sigue suspendido. Toca reproducir otra vez.");
   }
   function voiceEnded(v) {
     if (!player.live.delete(v)) return;
     if (!player.beat && !player.live.size) media?.pause();
   }
-  const player = { beat: null, timer: 0, seq: 0, on: null, ready: new Map(), queue: [], live: new Set(), hat: [] };
+  const player = { beat: null, timer: 0, seq: 0, on: null, ready: new Map(), queue: [], live: new Set(), hat: [], long: new Map() };
   let engine;
   async function studioEngine() {
     if (globalThis.wasmBindings?.render_beat) return globalThis.wasmBindings;
@@ -323,38 +330,103 @@ globalThis.ycBeats = (() => {
     // A copy that does not read, or has none of these keys, gives nothing.
     return mod.render_beat_with(named, rack, files.map((f) => f.path), files.map((f) => f.bytes)) ?? mod.render_beat_with(named, rack, [], []);
   }
+  // The samples a saved rack plays, which it names by their path in the folder of who kept it: { path: hash }, and those
+  // that are nowhere. A beat from before they were kept with it (`samples`) has them looked for in the user's songs.
+  const rackFiles = new Map(); // by its rack's hash
+  function samplesOf(part) {
+    const key = part.snapshot.hash;
+    if (part.samples) return Promise.resolve({ have: new Map(part.samples.map((s) => [s.path, s.hash])), lost: [] });
+    if (!rackFiles.has(key)) {
+      const looked = (async () => {
+        const [mod, bytes] = await Promise.all([studioEngine(), ycLib.getBlob(key)]);
+        const paths = mod.beat_files?.(bytes) ?? [];
+        const { sounds } = paths.length ? await api("beats/found", "POST", { paths }) : { sounds: [] };
+        const have = new Map(sounds.map((s) => [s.path, s.hash]));
+        return { have, lost: paths.filter((p) => !have.has(p)) };
+      })();
+      rackFiles.set(key, looked);
+      looked.catch(() => rackFiles.delete(key));
+    }
+    return rackFiles.get(key);
+  }
   const standsFor = (part) => (part.snapshot && stood.get(part.snapshot.hash)?.says) || "";
   async function rackAudio(b) {
     const key = playbackKey(b);
     if (renders.get(b)?.key === key) return renders.get(b).audio;
     const json = JSON.stringify({mode:"new", snapshot:"rack-preview", tempo:b.bpm, bars:b.bars,
       notes:b.notes.map(n => n.slice(0,4)), expression:expression(b.notes)});
-    const [mod, bytes] = await Promise.all([studioEngine(), ycLib.getBlob(b.snapshot.hash)]);
-    let wav = mod.render_beat(json, bytes);
+    const [mod, bytes, { have }] = await Promise.all([studioEngine(), ycLib.getBlob(b.snapshot.hash), samplesOf(b)]);
+    const sounds = await ycLib.each([...have.values()], 4, (hash) => ycLib.getBlob(hash));
+    let wav = sounds.length && mod.render_beat_sampled ? mod.render_beat_sampled(json, bytes, [...have.keys()], sounds) : mod.render_beat(json, bytes);
     if (!wav?.length) wav = await instead(mod, json, bytes, b);
     if (!wav?.length) throw Error("Este rack no se pudo tocar aquí. Se conserva al guardar.");
     const audio = await ctx.decodeAudioData(wav.slice().buffer);
     if (key === playbackKey(b)) renders.set(b, {key,audio});
     return audio;
   }
-  async function gather(beat) {
-    if (beat.snapshot && melody(beat) && !beat.preview) {
-      return beat.notes.length ? new Map([[beat, await rackAudio(beat)]]) : new Map();
+  // Whether there is anything to hear in it.
+  const heard = new WeakMap();
+  function sounds(audio) {
+    if (!heard.has(audio)) {
+      const sides = Array.from({ length: audio.numberOfChannels }, (_, i) => audio.getChannelData(i));
+      heard.set(audio, sides.some((side) => { for (let i = 0; i < side.length; i += 7) if (Math.abs(side[i]) > 0.0005) return true; return false; }));
     }
+    return heard.get(audio);
+  }
+  // What `part` plays with, by key. A track's audio that does not come, or is silent, is made again from its rack; and
+  // when that fails too, its notes play a sound like it: a track of the beat is never silent without a word.
+  async function gather(part) {
     const ready = new Map();
-    const alike = isHit(beat) && !beat.sound; // a drum whose own sound is not shown to this user
-    const wanted = alike && !beat.preview ? [[null, guess(beat.name)]] : beat.preview ? [[beat.preview, "Kick"]] : melody(beat) ? (beat.sound ? [[beat.sound, "Kick"]] : []) : beat.rows.filter((r) => r.steps.some(Boolean)).map((r) => [r.sound, builtinOf(r)]);
-    await Promise.all(wanted.map(async ([s, b]) => ready.set(soundKey(s, b), await buffer(s, b))));
+    if (part.preview || (part.snapshot && melody(part))) {
+      if (melody(part) && !part.notes.length) return ready;
+      let why;
+      try {
+        const audio = part.preview && (await buffer(part.preview, "Kick"));
+        if (audio && (sounds(audio) || !part.snapshot)) return ready.set(part.preview.hash, audio);
+      } catch (err) {
+        why = err;
+      }
+      try {
+        if (part.snapshot && melody(part)) {
+          const audio = await rackAudio(part);
+          if (sounds(audio)) return ready.set(part.preview?.hash ?? part, audio);
+        }
+      } catch (err) {
+        why ??= err;
+      }
+      ready.poor = why ?? new Error("Ese sonido ya no está");
+    }
+    const alike = isHit(part) && !part.sound; // a drum whose own sound is not shown to this user
+    const wanted = alike ? [[null, guess(part.name)]] : melody(part) ? (part.sound ? [[part.sound, "Kick"]] : []) : part.rows.filter((r) => r.steps.some(Boolean)).map((r) => [r.sound, builtinOf(r)]);
+    await Promise.all(wanted.map(async ([s, b]) => {
+      const key = soundKey(s, b);
+      try {
+        ready.set(key, await buffer(s, b));
+      } catch (err) {
+        if (!s) throw err;
+        ready.poor = err;
+        ready.set(key, await buffer(null, guess(`${s.name} ${b}`)));
+      }
+    }));
     return ready;
   }
-  function voice(buf, at, gain, rate = 1, stop = 0) {
+  // The sounds of every track; those that could not be had are told of, once.
+  async function gatherAll(beat) {
+    const list = parts(beat);
+    const got = await Promise.all(list.map(gather));
+    const ready = new Map(got.flatMap((sounds) => [...sounds]));
+    const poor = list.filter((_, i) => got[i].poor);
+    if (poor.length) toast(`Suena uno parecido en ${poor.slice(0, 3).map((p) => p.part || p.name).join(", ")}${poor.length > 3 ? "…" : ""}: ${/Load failed|Failed to fetch/.test(got[list.indexOf(poor[0])].poor.message) ? "se cortó la conexión" : got[list.indexOf(poor[0])].poor.message}`, 4500);
+    return ready;
+  }
+  function voice(buf, at, gain, rate = 1, stop = 0, from = 0) {
     const src = ctx.createBufferSource();
     src.buffer = buf;
     src.playbackRate.value = rate;
     const amp = ctx.createGain();
     amp.gain.value = gain;
     src.connect(amp).connect(output);
-    src.start(at);
+    src.start(at, from);
     if (stop) {
       amp.gain.setValueAtTime(gain, stop);
       amp.gain.linearRampToValueAtTime(0, stop + 0.03);
@@ -408,8 +480,7 @@ globalThis.ycBeats = (() => {
     player.beat = beat;
     player.on = on;
     try {
-      const [, ready, ...extra] = await Promise.all([wake(), gather(beat), ...(beat.layers ?? []).map(gather)]);
-      for (const sounds of extra) for (const [key, value] of sounds) ready.set(key, value);
+      const [, ready] = await Promise.all([wake(), gatherAll(beat)]);
       if (seq !== player.seq) return;
       player.ready = ready;
     } catch (err) {
@@ -424,7 +495,9 @@ globalThis.ycBeats = (() => {
     const fill = () => {
       const b = player.beat;
       const len = 60 / b.bpm / 4;
+      let late0 = false; // steps were jumped over: a track's long audio goes on from where it would be
       if (at < ctx.currentTime - len) {
+        late0 = true;
         const skipped = Math.ceil((ctx.currentTime - at) / len);
         at += skipped * len;
         step += skipped;
@@ -435,9 +508,14 @@ globalThis.ycBeats = (() => {
         if (part.preview || (part.snapshot && melody(part))) {
           const audio = ready.get(part.preview?.hash ?? part);
           const loop = (part.preview && part.previewBars ? part.previewBars : b.bars) * 16;
-          const plays = s === 0 || (s % loop === 0 && part.notes?.some((n) => n[0] >= s && n[0] < s + loop));
-          if (plays && audio) voice(audio, at, 1);
-          continue;
+          const first = s - (s % loop);
+          const plays = first === 0 || part.notes?.some((n) => n[0] >= first && n[0] < first + loop);
+          if (audio) {
+            const old = player.long.get(part);
+            if (late0 && old) { try { old.src.stop(); } catch {} }
+            if (plays && (s === first || late0)) player.long.set(part, voice(audio, at, 1, 1, 0, ((s - first) * len) % audio.duration));
+            continue;
+          }
         }
         const late = s % 2 ? part.swing * 0.5 * len : 0;
         if (melody(part)) {
@@ -460,6 +538,7 @@ globalThis.ycBeats = (() => {
         player.queue.push([at, s]);
         at += len;
         step++;
+        late0 = false;
       }
     };
     fill();
@@ -482,6 +561,7 @@ globalThis.ycBeats = (() => {
       } catch {}
     }
     player.live.clear();
+    player.long.clear();
     player.hat = [];
     const on = player.on;
     player.on = null;
@@ -494,8 +574,8 @@ globalThis.ycBeats = (() => {
     if (!player.beat) return;
     player.beat = beat;
     try {
-      const ready = await Promise.all(parts(beat).map(gather));
-      if (player.beat === beat) for (const sounds of ready) for (const [k, v] of sounds) player.ready.set(k, v);
+      const ready = await gatherAll(beat);
+      if (player.beat === beat) for (const [k, v] of ready) player.ready.set(k, v);
     } catch (err) {
       failed(err);
     }
@@ -1138,7 +1218,7 @@ globalThis.ycBeats = (() => {
   function closeRack() {
     stop();
     S.rack = null;
-    document.querySelector(".bt-rack.bt-over:not(.bt-keep)")?.remove();
+    document.querySelector(".bt-rack.bt-over:not(.bt-keep, .bt-put)")?.remove();
     document.body.classList.remove("bt-lock");
   }
   // Before leaving a changed beat.
@@ -1195,7 +1275,7 @@ globalThis.ycBeats = (() => {
     if (at) beat.layers.splice(at - 1, 1);
     else {
       const next = beat.layers.shift();
-      const own = ["rows", "notes", "hit", "sound", "root", "tip", "kept", "snapshot", "preview", "previewBars", "instrument", "swing"];
+      const own = ["rows", "notes", "hit", "sound", "root", "tip", "kept", "snapshot", "samples", "preview", "previewBars", "instrument", "swing"];
       for (const k of own) delete beat[k];
       for (const k of own) if (next[k] !== undefined) beat[k] = next[k];
       beat.part = next.name;
@@ -1213,10 +1293,10 @@ globalThis.ycBeats = (() => {
     const { beat, edit, place, group } = rack;
     let box = host.querySelector(".bt-right");
     if (!wide.matches) {
-      box = document.querySelector(".bt-rack.bt-over:not(.bt-keep)") ?? shell("bt-rack bt-over");
+      box = document.querySelector(".bt-rack.bt-over:not(.bt-keep, .bt-put)") ?? shell("bt-rack bt-over");
       if (!box.isConnected) document.body.append(box);
       document.body.classList.add("bt-lock");
-    } else document.querySelector(".bt-rack.bt-over:not(.bt-keep)")?.remove();
+    } else document.querySelector(".bt-rack.bt-over:not(.bt-keep, .bt-put)")?.remove();
     const top = box.querySelector(".bt-body")?.scrollTop ?? 0;
     const head = el("div", "bt-head");
     if (!wide.matches) head.append(el("button", "bt-round", "✕", () => guard(() => { closeRack(); render(); })));
@@ -1251,7 +1331,7 @@ globalThis.ycBeats = (() => {
       primary(foot, "Guardar en la página", async () => { await saveBeat(false); toast("Listo, ya lo ven todos ✓"); });
     } else {
       primary(foot, place.copies ? "Guardar" : "Guardar mi copia", async () => { await saveCopy(); toast("Guardado en Mis copias ✓"); }, "gray");
-      primary(foot, "Importar al Studio", toStudio);
+      primary(foot, "Poner en una canción", async () => putSheet(beat, rack.row));
     }
     box.replaceChildren(head, body, foot);
     body.scrollTop = top;
@@ -1323,7 +1403,7 @@ globalThis.ycBeats = (() => {
     return [from, from + count * 16];
   }
   function playhead(step) {
-    const box = document.querySelector(".bt-right, .bt-rack.bt-over:not(.bt-keep)");
+    const box = document.querySelector(".bt-right, .bt-rack.bt-over:not(.bt-keep, .bt-put)");
     if (step < 0) document.querySelector(".bt-play.big")?.classList.remove("on");
     if (!S.rack || !box) return;
     // Playing on, the phone follows the bar.
@@ -2122,6 +2202,18 @@ globalThis.ycBeats = (() => {
     if (beat.snapshot) {
       json.snapshot = "rack-" + beat.snapshot.hash + ".flm";
       files.set(json.snapshot, ycLib.getBlob(beat.snapshot.hash));
+      // A kit's own sounds go by its rows.
+      const { have, lost } = melody(beat) ? await samplesOf(beat) : { have: new Map(), lost: [] };
+      json.samples = {};
+      for (const [path, hash] of have) {
+        json.samples[path] = `samples/${hash}`;
+        files.set(json.samples[path], ycLib.getBlob(hash));
+      }
+      if (lost.length && beat.preview) {
+        json.cut = `cut-${beat.preview.hash}.wav`;
+        json.bpm = beat.bpm ?? options.bpm;
+        files.set(json.cut, ycLib.getBlob(beat.preview.hash));
+      }
     }
     if (melody(beat)) Object.assign(json, { notes: beat.notes.map(n => n.slice(0,4)), expression: expression(beat.notes), file: await keep(beat.sound), root: beat.root });
     else
@@ -2142,35 +2234,130 @@ globalThis.ycBeats = (() => {
       json.layers = [];
       for (const layer of beat.layers) json.layers.push({...await channel(layer), replace:false});
     }
+    // One that fails is told of by the loop below, not as an error of nobody's.
+    for (const bytes of files.values()) bytes.catch(() => {});
     const entries = [{ path: "beat.json", bytes: new TextEncoder().encode(JSON.stringify(json)) }];
     for (const [path, bytes] of files) entries.push({ path, bytes: await bytes });
     return new File([ycLib.writeZip(entries)], "beat.ycbeat", { type: "application/octet-stream" });
   }
-  const HANDOVER = "ycBeat";
-  async function toStudio() {
-    const { rack } = S;
-    const { beat, row } = rack;
-    if (!linesOf(beat).length) throw new Error("Está vacío: agrega un sonido primero");
-    const len = Math.max(8, beat.bars);
-    // The Mac app makes the song itself.
-    if (globalThis.ycPane) {
-      stop();
-      await ycPane.newSong(beat.name, await pack(beat, { mode: "new", tempo: beat.bpm, at: 0, len }));
-      return void api("beats/used", "POST", { beat, source: row.id }).catch(() => {});
+  // ---- Into a song, from the library ----
+  // Which song, from what bar, for how long, and whether its drums give way: one screen, here and over the song.
+  const LONG = [[4, "4 compases"], [8, "8 compases"], [16, "16 compases"], [0, "Toda la canción"]];
+  // Where a beat goes: { from, len, replace }, on `at`; `drums`: whether to ask about those that the song has.
+  function placeFields(at, beat, drums, change) {
+    const out = [el("p", "bt-label", "¿Dónde?")];
+    const where = el("div", "bt-from");
+    const move = (by) => { at.from = Math.max(0, Math.min(9998, at.from + by)); change(); };
+    const minus = el("button", "", "−", () => move(-1));
+    const plus = el("button", "", "+", () => move(1));
+    minus.setAttribute("aria-label", "Un compás antes");
+    plus.setAttribute("aria-label", "Un compás después");
+    where.append(el("span", "", "Empieza en el compás"), minus, el("b", "", String(at.from + 1)), plus);
+    // One that is longer than what is asked goes in whole.
+    const bars = beat?.bars ?? 1;
+    if (at.len && at.len < bars) at.len = bars;
+    const long = LONG.some(([n]) => n === at.len) ? LONG : [[at.len, plural(at.len, "compás", "compases")], ...LONG];
+    out.push(where, pills(long.filter(([n]) => !n || n >= bars), at.len, (n) => { at.len = n; change(); }));
+    if (drums && beat && !tune(beat)) {
+      out.push(el("p", "bt-label", "Si la canción ya tiene drums ahí"), pills([[false, "Sumar"], [true, "Reemplazar"]], at.replace, (v) => { at.replace = v; change(); }));
     }
-    const { song } = await api("songs", "POST", { name: beat.name, folder: null });
-    sessionStorage.setItem(HANDOVER, JSON.stringify({ song: song.id, beat }));
-    api("beats/used", "POST", { beat, source: row.id }).catch(() => {});
-    rack.dirty = false;
-    stop();
-    location.href = `studio.html?song=${enc(song.id)}`;
+    return out;
   }
-  // The beat the library sent to the new song `id`, once.
-  async function handed(id) {
+  const HANDOVER = "ycBeat";
+  const untitled = () => {
+    const d = new Date();
+    return `Sin título ${d.toLocaleDateString("es", { day: "numeric", month: "short" }).replace(".", "")} ${d.toLocaleTimeString("es", { hour: "numeric", minute: "2-digit" })}`;
+  };
+  // Puts `beat` in the song `song` ({ id, name }; null: a new one) and goes there.
+  async function putIn(song, beat, source, at) {
+    const options = { mode: "new", at: at.from, len: at.len || (song ? 0 : Math.max(8, beat.bars)), replace: Boolean(song && at.replace && !tune(beat)), ...(song ? {} : { tempo: beat.bpm }) };
+    const used = () => api("beats/used", "POST", { beat, source }).catch(() => {});
+    stop();
+    // The Mac app opens the song itself.
+    if (globalThis.ycPane) {
+      const file = await pack(beat, options);
+      await (song ? ycPane.putBeat(song, file) : ycPane.newSong(untitled(), file));
+      return void used();
+    }
+    const id = song?.id ?? (await api("songs", "POST", { name: untitled(), folder: null })).song.id;
+    sessionStorage.setItem(HANDOVER, JSON.stringify({ song: id, beat, options }));
+    used();
+    if (S.rack) S.rack.dirty = false;
+    location.href = `studio.html?song=${enc(id)}`;
+  }
+  async function putSheet(beat, row) {
+    if (!linesOf(beat).length) throw new Error("Está vacío: agrega un sonido primero");
+    const others = !globalThis.ycPane || ycPane.into;
+    const { songs } = others ? await api("pick") : { songs: [] };
+    let pick = songs[0]?.id ?? "new";
+    let find = "";
+    let all = false;
+    const at = { from: 0, len: Math.max(8, beat.bars), replace: false };
+    const bg = shell("bt-rack bt-over bt-put");
+    document.body.append(bg);
+    const close = () => {
+      if (player.beat === beat) stop();
+      bg.remove();
+    };
+    const head = el("div", "bt-head");
+    head.append(el("button", "bt-back", "‹", close), el("h2", "", "Poner en una canción"));
+    head.firstChild.setAttribute("aria-label", "Volver");
+    const what = el("div", "bt-pick");
+    const text = el("div");
+    text.append(el("b", "", beat.name), el("small", "", `${beat.bpm} BPM · ${plural(beat.bars, "compás", "compases")}`));
+    what.append(playButton(() => beat), text, mini(beat));
+    const search = el("input", "bt-field");
+    search.placeholder = "Buscar canción";
+    search.type = "search";
+    search.addEventListener("input", () => { find = search.value.trim().toLowerCase(); draw(); });
+    const list = el("div", "bt-songs");
+    const where = el("div");
+    const foot = el("div", "bt-foot");
+    const body = el("div", "bt-body");
+    const when = (t) => new Date(t).toLocaleDateString("es", { day: "numeric", month: "short" });
+    const line = (id, name, sub, letter) => {
+      const b = el("button", `bt-pick bt-song ${pick === id ? "on" : ""}`, null, () => { pick = id; draw(); });
+      b.setAttribute("role", "radio");
+      b.setAttribute("aria-checked", String(pick === id));
+      const words = el("div");
+      words.append(el("b", "", name), el("small", "", sub));
+      b.append(el("i", "bt-letter", letter), words, el("i", "bt-check round", pick === id ? "✓" : ""));
+      return b;
+    };
+    const draw = () => {
+      const found = songs.filter((s) => !find || `${s.name} ${s.folder ?? ""} ${s.owner ?? ""}`.toLowerCase().includes(find));
+      const shows = all || find ? found : found.slice(0, 3);
+      const rows = shows.map((s) => line(s.id, s.name, [s.owner && `de @${s.owner}`, s.folder, when(s.updated)].filter(Boolean).join(" · "), s.name.trim()[0]?.toUpperCase() ?? "♪"));
+      if (!find) rows.unshift(line("new", "Canción nueva", `A ${beat.bpm} BPM, el tempo del beat`, "+"));
+      if (found.length > shows.length) rows.push(el("button", "bt-item", `Ver las ${found.length} canciones`, () => { all = true; draw(); }));
+      if (!rows.length) rows.push(el("p", "bt-dim", "No hay una canción con ese nombre."));
+      list.replaceChildren(...rows);
+      const song = songs.find((s) => s.id === pick);
+      where.replaceChildren(...(song ? placeFields(at, beat, true, draw) : []));
+      foot.replaceChildren();
+      const go = primary(foot, song ? `Poner en ${song.name}` : "Hacer una canción con este beat", async () => {
+        go.textContent = "Preparando…";
+        try {
+          await putIn(song, beat, row.id, at);
+          if (globalThis.ycPane) close();
+        } catch (err) {
+          go.textContent = "Intentar otra vez";
+          throw err;
+        }
+      });
+      if (song) foot.append(el("p", "bt-dim bt-safe", at.replace ? "Solo se quitan los drums de esos compases." : "Lo que ya tienes en la canción no se toca."));
+    };
+    draw();
+    body.append(what, el("p", "bt-label", "¿En cuál canción?"));
+    if (songs.length > 3) body.append(search);
+    body.append(list, where);
+    bg.append(head, body, foot);
+  }
+  // The beat the library sent to the song `id`, once: `into` a song that has something, which opens first.
+  async function handed(id, into = false) {
     const sent = JSON.parse(sessionStorage.getItem(HANDOVER) ?? "null");
     if (sent?.song !== id) return null;
-    const file = await pack(sent.beat, { mode: "new", tempo: sent.beat.bpm, at: 0, len: Math.max(8, sent.beat.bars) });
-    return { file, done: () => sessionStorage.removeItem(HANDOVER) };
+    return { name: sent.beat.name, done: () => sessionStorage.removeItem(HANDOVER), drop: (drop) => deliver(drop, sent.beat, { ...sent.options, into }) };
   }
 
   // ---- Over the song ----
@@ -2194,6 +2381,26 @@ globalThis.ycBeats = (() => {
       asking--;
     });
   }
+  // Hands `beat` to the editor, and waits until it says that it took it. An app from before it did says nothing.
+  async function deliver(drop, beat, options) {
+    asking++;
+    const reply = ++asked;
+    try {
+      const file = await pack(beat, { ...options, reply });
+      await new Promise((ok, no) => {
+        const timer = setTimeout(ok, options.into ? 60000 : 8000);
+        answers.set(reply, ({ song }) => {
+          clearTimeout(timer);
+          if (song.failed) no(new Error(song.failed));
+          else ok();
+        });
+        drop(file);
+      });
+    } finally {
+      answers.delete(reply);
+      asking--;
+    }
+  }
   function studio({ state, files, drop }) {
     const song = JSON.parse(state);
     if (song.reply) return void answers.get(song.reply)?.({ song, files });
@@ -2207,6 +2414,7 @@ globalThis.ycBeats = (() => {
     });
   }
 
+  // The beats over the song: one tapped is heard in it, at its tempo, from the bar picked, and `Poner` leaves it there.
   async function trySheet(song, drop) {
     try {
       await fetchPlaces();
@@ -2216,94 +2424,116 @@ globalThis.ycBeats = (() => {
     let place = S.place;
     let genre = genresOf(place)[0] ?? null;
     let on = null; // { group, index }
-    let len = 8;
-    const lengths = [4, 8, 16];
-    let from = song.bar;
-    let replace = Boolean(song.drums);
-    let trying = false;
+    let state = ""; // of it: "wait" while it comes, "on" once it plays, "bad" when it could not
+    let why = "";
+    let find = "";
+    let where = false; // whether the bars show
+    const at = { from: song.bar, len: 8, replace: false };
     let turn = 0;
-    const cancel = async () => {
+    let coming = Promise.resolve();
+    let tried = false; // the song has one on trial
+    const cancel = () => {
       turn++;
-      if (trying) drop(command("cancel"));
-      trying = false;
+      if (tried) drop(command("cancel"));
+      tried = false;
     };
-    const start = async () => {
+    const start = () => {
       const mine = ++turn;
       const beat = shown(on.group[on.index], false);
-      // A long one goes in whole.
-      if (len && len < beat.bars) len = beat.bars;
-      if (len && !lengths.includes(len)) lengths.push(len);
-      try {
-        const file = await pack(beat, { mode: "try", at: from, len, replace: replace && !tune(beat) });
-        if (mine !== turn) return;
-        drop(file);
-        trying = true;
-      } catch (err) {
-        if (mine === turn) on = null;
-        failed(err);
-      }
+      if (at.len && at.len < beat.bars) at.len = beat.bars;
+      state = "wait";
       draw();
+      coming = coming.then(async () => {
+        if (mine !== turn) return;
+        try {
+          tried = true;
+          await deliver(drop, beat, { mode: "try", at: at.from, len: at.len, replace: at.replace && !tune(beat) });
+          if (mine !== turn) return;
+          state = "on";
+        } catch (err) {
+          if (mine !== turn) return;
+          [state, why] = ["bad", /Load failed|Failed to fetch/.test(err.message) ? "Se cortó la conexión" : err.message];
+        }
+        draw();
+      });
     };
     const bg = shell("bt-bg bt-clear");
     const box = el("div", "bt-sheet bt-try");
     bg.append(box);
     document.body.append(bg);
-    const close = async (keep) => {
-      if (!keep) await cancel();
+    const close = (keep) => {
+      if (!keep) cancel();
       bg.remove();
     };
     bg.addEventListener("click", (e) => e.target === bg && close(false));
-    const draw = () => {
-      const scroll = box.querySelector(".bt-list")?.scrollTop ?? 0;
-      const head = el("div", "bt-tryhead");
-      head.append(el("h2", "", "Beats"), el("span", "bt-dim", `Al tempo de tu canción, ${Math.round(song.bpm)}`), el("button", "bt-round", "✕", () => close(false)));
-      const parts = [head];
-      if (places.length > 1) parts.push(pills(places.map((p) => [p, placeName(p)]), place, (p) => { place = p; genre = genresOf(p)[0] ?? null; draw(); }, "thin"));
-      const gs = genresOf(place);
-      if (gs.length) parts.push(pills(gs.map((g) => [g, g]), genre, (g) => { genre = g; draw(); }));
-      const list = el("div", "bt-list");
-      for (const group of groupsOf(place, genre)) {
-        const active = on?.group.some((r) => r.id === group[0].id);
+    const search = el("input", "bt-field");
+    search.placeholder = "Buscar beat";
+    search.type = "search";
+    search.addEventListener("input", () => { find = search.value.trim().toLowerCase(); fill(); });
+    const list = el("div", "bt-list");
+    const top = el("div");
+    const foot = el("div", "bt-tryfoot");
+    function fill() {
+      const scroll = list.scrollTop;
+      list.replaceChildren();
+      const groups = find
+        ? places.flatMap((p) => groupsOf(p, null)).filter((g) => `${shown(g[0], false).name} ${shown(g[0], false).genre}`.toLowerCase().includes(find))
+        : groupsOf(place, genre);
+      for (const group of groups) {
+        const active = on?.group[0] === group[0] || on?.group.some((r) => r.id === group[0].id);
         const index = active ? on.index : 0;
         const b = shown(group[index], false);
         const line = el("div", `bt-pick bt-tryrow ${active ? "on" : ""}`);
-        const button = el("button", `bt-play ${active ? "on" : ""}`);
-        button.setAttribute("aria-label", "Probar");
+        const button = el("button", `bt-play ${active && state !== "bad" ? "on" : ""} ${active && state === "wait" ? "wait" : ""}`);
+        button.setAttribute("aria-label", active ? `Quitar ${b.name}` : `Oír ${b.name}`);
         const text = el("div");
-        text.append(el("b", "", b.name), el("small", "", group.length > 1 ? `Beat ${index + 1} de ${group.length}` : `Hecho a ${b.bpm} BPM`));
+        const says = !active ? (group.length > 1 ? plural(group.length, "beat", "beats") : `Hecho a ${b.bpm} BPM`) : state === "wait" ? "Preparando…" : state === "bad" ? why : "Sonando en tu canción";
+        text.append(el("b", "", b.name), el("small", active && state === "bad" ? "bt-bad" : "", says));
         line.append(button, text, mini(b));
-        line.addEventListener("click", async () => {
-          if (active) {
+        line.addEventListener("click", () => {
+          if (active && state !== "bad") {
             on = null;
-            draw();
-            return cancel();
+            cancel();
+            return draw();
           }
-          on = { group, index: 0 };
-          draw();
+          on = { group, index };
           start();
         });
         list.append(line);
         if (active) {
-          if (group.length > 1) list.append(pills(group.map((r, i) => [i, `Beat ${i + 1}`]), index, (i) => { on.index = i; draw(); start(); }, "thin"));
+          if (group.length > 1) list.append(pills(group.map((r, i) => [i, `Beat ${i + 1}`]), index, (i) => { on.index = i; start(); }, "thin"));
           // Half or double time counts as the same tempo.
           const ratio = song.bpm / b.bpm;
           if (Math.min(...[0.5, 1, 2].map((r) => Math.abs(Math.log2(ratio / r)))) > 0.25) list.append(el("p", "bt-note", `Este se hizo a ${b.bpm} BPM y tu canción va a ${Math.round(song.bpm)}: puede sonar distinto.`));
-          for (const r of parts(b).flatMap((p) => p.rows ?? [p])) if (r.tip) list.append(el("p", "bt-note", `💡 ${r.name}: ${r.tip.text}`));
         }
       }
-      if (!list.children.length) list.append(el("p", "bt-dim", "Aquí no hay nada todavía."));
-      const where = el("div", "bt-from");
-      const move = (by) => {
-        from = Math.max(0, from + by);
-        draw();
-        if (on) start();
-      };
-      where.append(el("span", "", "Empieza en el compás"), el("button", "", "−", () => move(-1)), el("b", "", String(from + 1)), el("button", "", "+", () => move(1)));
-      parts.push(list, where, pills([...lengths.map((n) => [n, plural(n, "compás", "compases")]), [0, "Toda"]], len, (n) => { len = n; draw(); if (on) start(); }));
-      if (song.drums) parts.push(el("p", "bt-label", "Tu canción ya tiene drums"), pills([[true, "Reemplazar"], [false, "Sumar"]], replace, (v) => { replace = v; draw(); if (on) start(); }));
-      box.replaceChildren(...parts);
-      const put = primary(box, "Poner en la canción", async () => {
-        if (!on || !trying) return toast("Escoge uno primero");
+      if (!list.children.length) list.append(el("p", "bt-dim bt-pad", find ? "No hay un beat con ese nombre." : "Aquí no hay nada todavía."));
+      list.scrollTop = scroll;
+    }
+    const draw = () => {
+      if (!bg.isConnected) return;
+      const head = el("div", "bt-tryhead");
+      head.append(el("h2", "", "Beats"), el("span", "bt-dim", `Al tempo de tu canción, ${Math.round(song.bpm)}`), el("button", "bt-round", "✕", () => close(false)));
+      head.lastChild.setAttribute("aria-label", "Cerrar");
+      top.replaceChildren(head);
+      if (places.length > 1) top.append(pills(places.map((p) => [p, placeName(p)]), place, (p) => { place = p; genre = genresOf(p)[0] ?? null; draw(); }, "thin"));
+      const gs = genresOf(place);
+      if (gs.length) top.append(pills(gs.map((g) => [g, g]), genre, (g) => { genre = g; draw(); }));
+      fill();
+      const beat = on && shown(on.group[on.index], false);
+      foot.replaceChildren();
+      if (beat) {
+        const says = `Desde el compás ${at.from + 1}, ${at.len ? plural(at.len, "compás", "compases") : "toda la canción"}${tune(beat) || !song.drums ? "" : at.replace ? ", en vez de tus drums" : ", sumado a tus drums"}`;
+        const more = el("button", "bt-where", null, () => { where = !where; draw(); });
+        more.setAttribute("aria-expanded", String(where));
+        more.append(el("span", "", says), el("b", "", where ? "Listo" : "Cambiar"));
+        foot.append(more);
+        if (where) foot.append(...placeFields(at, beat, Boolean(song.drums), start).slice(1));
+      }
+      const put = primary(foot, "Poner en la canción", async () => {
+        if (!on) return toast("Toca un beat primero");
+        await coming;
+        if (state !== "on") throw new Error(why || "Ese beat no entró. Tócalo otra vez.");
         const row = on.group[on.index];
         turn++;
         drop(command("keep"));
@@ -2311,9 +2541,9 @@ globalThis.ycBeats = (() => {
         api("beats/used", "POST", { beat: shown(row, false), source: row.id }).catch(() => {});
         toast("Listo ✓ Lo puedes editar en el rack");
       });
-      put.classList.toggle("off", !on);
-      list.scrollTop = scroll;
+      put.classList.toggle("off", !on || state === "bad");
     };
+    box.append(top, search, list, foot);
     draw();
   }
 
@@ -2334,7 +2564,7 @@ globalThis.ycBeats = (() => {
   const DRUM = /kick|snare|clap|\bsnaps?\b|\brim|\bhats?\b|hi-?hat|\b(hh|oh|ch|sd|bd)\b|perc|crash|\bride\b|cymbal|\btoms?\b|shaker|conga|bongo|tambo/i;
   function fromSong(ch, bpm, bars = 2) {
     const beat = { name: ch.name, genre: "", type: "estilo", bpm, swing: ch.swing ?? 0, bars, open: false, order: Date.now(), label: "" };
-    if (ch.snapshot) Object.assign(beat, {snapshotFile: ch.snapshot, previewFile: ch.preview, instrument: ch.instrument});
+    if (ch.snapshot) Object.assign(beat, {snapshotFile: ch.snapshot, previewFile: ch.preview, instrument: ch.instrument, sampleFiles: ch.samples});
     if (ch.notes) {
       const notes = ch.notes.map((n, i) => (ch.expression?.[i] ? [...n, ch.expression[i][0], +ch.expression[i][1]] : n));
       // The editor says when it is a sample on a single key; one that slides or changes key is told by its name.
@@ -2630,6 +2860,14 @@ globalThis.ycBeats = (() => {
           if (!file(path)) throw new Error(`No se recibió ${path}`);
           part[key] = await keepSound(path, file(path).bytes);
         }
+        // Its rack's samples, without which it is silent in any other song.
+        const needs = part.sampleFiles;
+        delete part.sampleFiles;
+        if (needs && part.snapshot) {
+          const list = await Promise.all(needs.filter(file).map(async (path) => ({ path, bytes: file(path).bytes, hash: await ycLib.sha256(file(path).bytes) })));
+          if (list.length) await ycLib.uploadBlobs(list, (d, t) => d < t && toast(`Subiendo ${Math.floor((100 * d) / t)}%`, 700));
+          part.samples = list.map(({ path, hash }) => ({ path, hash }));
+        }
         for (const r of part.rows ?? []) {
           if (r.file && file(r.file)) r.sound = await keepSound(plainName(r.file.split("/").pop()), file(r.file).bytes);
           delete r.file;
@@ -2780,6 +3018,14 @@ globalThis.ycBeats = (() => {
   .bt-pick > div { flex: 1; min-width: 0; } .bt-pick b, .bt-pick small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .bt-pick .bt-mini { width: 34%; max-width: 150px; flex: none; } .bt .bt-pick .bt-text { padding: 2px 0; }
   .bt-pick.on { box-shadow: inset 0 0 0 1.5px var(--pink); }
+  .bt-put .bt-body { padding-bottom: 12px; } .bt-safe { text-align: center; margin: 0; flex-basis: 100%; } .bt-put .bt-foot { flex-wrap: wrap; }
+  .bt-songs { display: grid; gap: 2px; } .bt .bt-songs .bt-pick { margin: 0; background: transparent; min-height: 60px; } .bt .bt-songs .bt-pick.on { background: var(--card); box-shadow: none; }
+  .bt-letter { width: 42px; height: 42px; border-radius: 11px; flex: none; display: grid; place-items: center; font-style: normal; font-weight: 800; font-size: 18px; background: linear-gradient(140deg, #2f6f8f, #3a3f6d); }
+  .bt-check.round { border-radius: 50%; font-style: normal; font-size: 14px; } .bt-pick.on .bt-check.round { background: var(--pink); border-color: var(--pink); color: #fff; }
+  .bt-bad { color: #ff9a9a !important; white-space: normal !important; }
+  .bt-play.wait::before { width: 14px; height: 14px; left: 11px; top: 11px; border: 2px solid #fff; border-right-color: transparent; border-radius: 50%; background: none; animation: bt-turn .8s linear infinite; } @keyframes bt-turn { to { transform: rotate(360deg); } }
+  .bt .bt-where { display: flex; width: 100%; gap: 10px; align-items: center; padding: 10px 2px 2px; font-size: 14px; color: var(--dim); } .bt-where span { flex: 1; } .bt-where b { color: #fff; }
+  .bt-try .bt-list { flex: 1; min-height: 120px; } .bt-try > .bt-field { flex: none; } .bt-tryfoot { flex: none; }
   .bt-check { width: 24px; height: 24px; border-radius: 7px; border: 2px solid #4a505c; display: grid; place-items: center; font: 900 13px/1 system-ui; flex: none; } .on > .bt-check { background: var(--pink); border-color: var(--pink); }
   .bt-note { background: #2b3039; border-radius: 10px; padding: 9px 12px; margin: 0 0 8px; font-size: 14px; }
   .bt-from { display: flex; align-items: center; gap: 12px; color: var(--dim); font-size: 14px; padding: 6px 0 2px; flex: none; } .bt-from span { flex: 1; } .bt-from b { color: #fff; min-width: 20px; text-align: center; } .bt .bt-from button { width: 34px; height: 34px; border-radius: 50%; background: #2d323b; color: #fff; text-align: center; font-size: 18px; }

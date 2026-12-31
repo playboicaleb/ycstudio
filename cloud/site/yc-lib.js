@@ -172,7 +172,7 @@ const ycLib = (() => {
   }
 
   async function getBlob(hash) {
-    const { size, parts } = await (await api(`blobs/${hash}/info`)).json();
+    const { size, parts } = await (await retry(() => api(`blobs/${hash}/info`))).json();
     if (parts === 1) return new Uint8Array(await (await retry(() => api(`blobs/${hash}`))).arrayBuffer());
     const out = new Uint8Array(size);
     await each([...Array(parts).keys()], 4, async (idx) => {
