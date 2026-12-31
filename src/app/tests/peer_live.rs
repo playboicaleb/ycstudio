@@ -471,3 +471,313 @@ fn presence_is_in_song_terms_and_shows_the_others_through_this_view() {
         "{level} {name:?} {value:?}"
     );
 }
+
+/// Two studios in one room (`live/session.rs`), and a relay between them as `cloud/live-relay` is.
+mod together {
+    use super::*;
+    use crate::app::live::session::{Event as Told, Task, delta, frame, lock, patch, unframe};
+    use serde_json::json;
+
+    struct Room {
+        rigs: [Rig; 2],
+        ready: [bool; 2],
+        rev: u64,
+        /// Messages the relay holds back while true, to have both change at once.
+        slow: bool,
+        held: Vec<(usize, Vec<u8>)>,
+        notices: Vec<String>,
+        tasks: Vec<(usize, Task)>,
+    }
+
+    impl Room {
+        fn tell(&mut self, to: usize, event: Told) {
+            lock(&self.rigs[to].app.session.wire())
+                .events
+                .push_back(event);
+        }
+        fn send(&mut self, to: usize, head: serde_json::Value, body: &[u8]) {
+            self.tell(to, Told::Message(frame(&head, body)));
+        }
+        fn enter(&mut self, who: usize) {
+            let (name, device) = (["caleb", "sanfo"][who].into(), "iPhone".into());
+            let client = who.to_string();
+            self.tell(
+                who,
+                Told::Start {
+                    client,
+                    name,
+                    device,
+                },
+            );
+            self.tell(who, Told::Opened);
+        }
+        fn here(&mut self) {
+            let guest = |i: usize| json!({"id": i + 1, "name": (["caleb", "sanfo"][i]), "device": "iPhone", "color": "#ffd84d"});
+            let here: Vec<_> = (0..2).filter(|i| self.ready[*i]).map(guest).collect();
+            for to in 0..2 {
+                self.send(to, json!({"t": "here", "here": here, "coming": 0}), &[]);
+            }
+        }
+        fn heard(&mut self, from: usize, message: Vec<u8>) {
+            let (mut head, body) = unframe(&message).unwrap();
+            let other = 1 - from;
+            match head["t"].as_str().unwrap() {
+                "hello" => {
+                    let state = self.ready[other];
+                    self.ready[from] = !state;
+                    let hi = json!({"t": "hi", "id": from + 1, "session": "abcdef0123456789", "rev": self.rev, "state": state});
+                    self.send(from, hi, &[]);
+                    if state {
+                        let want = json!({"t": "want", "to": from + 1, "rev": self.rev});
+                        self.send(other, want, &[]);
+                    }
+                }
+                "ready" => {
+                    self.ready[from] = true;
+                    self.here();
+                }
+                "op" if head["base"] == self.rev => {
+                    self.rev += 1;
+                    self.send(
+                        from,
+                        json!({"t": "ack", "n": head["n"], "rev": self.rev}),
+                        &[],
+                    );
+                    let op =
+                        json!({"t": "op", "rev": self.rev, "by": from + 1, "about": head["about"]});
+                    self.send(other, op, body);
+                }
+                "op" => self.send(from, json!({"t": "no", "n": head["n"]}), &[]),
+                "bye" => {
+                    self.ready[from] = false;
+                    self.send(from, json!({"t": "bye", "alone": !self.ready[other]}), &[]);
+                    self.here();
+                }
+                "again" => {
+                    let want = json!({"t": "want", "to": from + 1, "rev": self.rev});
+                    self.send(other, want, &[]);
+                }
+                _ => {
+                    head["by"] = json!(from + 1);
+                    self.send(other, head, body);
+                }
+            }
+        }
+        /// Frames until nothing is on its way.
+        fn run(&mut self) {
+            for _ in 0..12 {
+                for i in 0..2 {
+                    self.rigs[i].frame(vec![]);
+                    let wire = self.rigs[i].app.session.wire();
+                    let mut wire = lock(&wire);
+                    self.held.extend(wire.out.drain(..).map(|m| (i, m)));
+                    self.notices.append(&mut wire.notices);
+                    self.tasks.extend(wire.tasks.drain(..).map(|t| (i, t)));
+                }
+                if !self.slow {
+                    for (from, message) in std::mem::take(&mut self.held) {
+                        self.heard(from, message);
+                    }
+                }
+            }
+        }
+        fn both(&self) -> [&Song; 2] {
+            [&self.rigs[0].app.song, &self.rigs[1].app.song]
+        }
+        fn same(&self) {
+            let [a, b] = self.both().map(|s| checkpoint::encode(s).unwrap());
+            assert!(a == b, "the songs differ");
+        }
+        fn edit(&mut self, who: usize, change: impl FnOnce(&mut Song)) {
+            change(&mut self.rigs[who].app.song);
+            self.rigs[who].app.song_edited(SongEdit::Final, 0);
+        }
+        fn status(&self, who: usize) -> crate::app::live::session::Status {
+            let wire = (self.rigs[who].app.session.wire.clone()).unwrap();
+            lock(&wire).status.clone()
+        }
+    }
+
+    fn room() -> Room {
+        let mut room = Room {
+            rigs: [Rig::with_synth(), Rig::with_synth()],
+            ready: [false; 2],
+            rev: 0,
+            slow: false,
+            held: vec![],
+            notices: vec![],
+            tasks: vec![],
+        };
+        room.enter(0);
+        room.run();
+        // Changed since the other's copy of it was saved.
+        room.edit(0, |song| song.channels[1].name = "Coro".into());
+        room.enter(1);
+        room.run();
+        room
+    }
+
+    #[test]
+    fn changes_go_both_ways_and_undo_takes_back_only_ones_own() {
+        let mut room = room();
+        assert_eq!(room.both()[1].channels[1].name, "Coro");
+        assert!(room.status(0).saves && !room.status(1).saves && room.status(1).settled);
+        room.edit(1, |song| song.tempo_bpm = 99.0);
+        room.run();
+        room.edit(0, |song| song.channels[1].name = "Voz".into());
+        room.run();
+        room.same();
+        assert_eq!(room.both()[1].channels[1].name, "Voz");
+        assert_eq!(room.both()[0].tempo_bpm, 99.0);
+        assert!(room.notices.contains(&"@sanfo puso el tempo en 99".into()));
+        assert!(room.notices.contains(&"@caleb cambió «Voz»".into()));
+        let old = room.both()[1].tempo_bpm;
+        assert!(room.rigs[1].app.session_step(false));
+        room.run();
+        room.same();
+        assert_ne!(room.both()[0].tempo_bpm, old);
+        assert_eq!(room.both()[0].channels[1].name, "Voz");
+        room.rigs[1].app.session_step(true);
+        room.run();
+        assert_eq!(room.both()[0].tempo_bpm, 99.0);
+        room.same();
+    }
+
+    #[test]
+    fn changes_made_at_once_both_stay_unless_they_are_of_one_thing() {
+        let mut room = room();
+        room.slow = true;
+        room.edit(0, |song| song.tempo_bpm = 101.0);
+        room.edit(1, |song| song.channels[1].name = "Bajo".into());
+        room.run();
+        room.slow = false;
+        room.run();
+        room.same();
+        assert_eq!(room.both()[0].channels[1].name, "Bajo");
+        assert_eq!(room.both()[1].tempo_bpm, 101.0);
+        room.slow = true;
+        room.edit(0, |song| song.tempo_bpm = 90.0);
+        room.edit(1, |song| song.tempo_bpm = 80.0);
+        room.run();
+        room.slow = false;
+        room.run();
+        room.same();
+        assert_eq!(room.both()[1].tempo_bpm, 90.0);
+        assert!(room.notices.iter().any(|n| n.contains("a la vez")));
+    }
+
+    #[test]
+    fn who_comes_back_brings_what_they_did_meanwhile() {
+        let mut room = room();
+        room.tell(1, Told::Closed);
+        room.ready[1] = false;
+        room.run();
+        room.edit(1, |song| song.channels[1].name = "Sin red".into());
+        room.edit(0, |song| song.tempo_bpm = 77.0);
+        room.run();
+        room.tell(1, Told::Opened);
+        room.run();
+        room.same();
+        assert_eq!(room.both()[0].channels[1].name, "Sin red");
+        assert_eq!(room.both()[1].tempo_bpm, 77.0);
+    }
+
+    #[test]
+    fn the_last_one_out_is_told_so_and_undo_is_its_own_again() {
+        let mut room = room();
+        room.tell(0, Told::Leave);
+        room.run();
+        assert_eq!(room.status(0).alone, Some(false));
+        assert!(room.status(1).saves, "who stays saves from now on");
+        assert!(!room.rigs[1].app.session_step(false));
+        room.tell(1, Told::Leave);
+        room.run();
+        assert_eq!(room.status(1).alone, Some(true));
+    }
+
+    #[test]
+    fn a_sound_of_ones_own_goes_by_its_bytes_to_the_others() {
+        use crate::sample_cache::tests::wav;
+        let mut room = room();
+        let id = "My Samples/Kick.wav";
+        room.rigs[0].app.live_write_asset(id, wav(&[1, 2, 3]));
+        // The other has another file with that name.
+        room.rigs[1].app.live_write_asset(id, wav(&[7]));
+        room.rigs[0].app.add_default_drums(0);
+        room.edit(0, |song| {
+            let slots = &mut song.channels[2].drum_kit.as_mut().unwrap().slots;
+            slots[0].file.path = Some(crate::flm::chunk::ContentPath::Shorthand {
+                root: crate::flm::chunk::ContentRoot::User,
+                relative: id.into(),
+            });
+        });
+        room.run();
+        room.same();
+        let (new, ..) = room.rigs[1].app.live_assets()[0].clone();
+        assert!(
+            new.starts_with("En vivo/") && new.ends_with("/Kick.wav"),
+            "{new}"
+        );
+        assert_eq!(
+            room.tasks,
+            [(
+                0,
+                Task::Share {
+                    id: new.clone(),
+                    bytes: wav(&[1, 2, 3])
+                }
+            )]
+        );
+        room.tasks.clear();
+        let hash = "abc".to_owned();
+        room.tell(
+            0,
+            Told::Shared {
+                id: new.clone(),
+                hash: hash.clone(),
+            },
+        );
+        room.run();
+        assert_eq!(
+            room.tasks,
+            [(
+                1,
+                Task::Fetch {
+                    id: new.clone(),
+                    hash
+                }
+            )]
+        );
+        room.tell(
+            1,
+            Told::Arrived {
+                id: new.clone(),
+                bytes: wav(&[1, 2, 3]),
+            },
+        );
+        room.run();
+        assert!(room.rigs[1].app.live_assets()[0].2);
+        assert_eq!(room.rigs[1].app.live_read_asset(id), Some(wav(&[7])));
+    }
+
+    #[test]
+    fn a_difference_rebuilds_the_new_bytes() {
+        let old: Vec<u8> = (0..9000u32).flat_map(|i| (i * i).to_le_bytes()).collect();
+        let mut new = old.clone();
+        new.splice(20_000..20_040, *b"other");
+        new.splice(300..300, [9; 77]);
+        new.truncate(35_000);
+        for (a, b) in [
+            (&old, &new),
+            (&new, &old),
+            (&old, &old),
+            (&vec![], &new),
+            (&new, &vec![]),
+        ] {
+            let d = delta(a, b);
+            assert_eq!(patch(a, &d).as_ref(), Some(b));
+        }
+        assert!(delta(&old, &new).len() < 400);
+        assert_eq!(patch(&new, &delta(&old, &new)), None);
+    }
+}

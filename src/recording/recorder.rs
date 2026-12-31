@@ -101,7 +101,7 @@ pub struct Recorder {
     running: Vec<Option<usize>>,
     takes: Vec<Take>,
     dir: PathBuf,
-    title: String,
+    pub(crate) title: String,
     /// The engine's tempo at the last poll.
     tempo: f64,
     /// The most frames a take holds: what the sample decoder takes (`MAX_FRAMES`).

@@ -775,7 +775,6 @@ impl PianoRoll {
         // The playhead line's slot: over the notes, under their handles, the marquee and the floating row.
         let line_slot = grid_painter.add(egui::Shape::Noop);
         self.paint_selection(&grid_painter, &g, events, cx);
-        #[cfg(any(target_arch = "wasm32", test))]
         crate::app::live::piano_roll(
             ui,
             cx,
@@ -936,7 +935,6 @@ impl PianoRoll {
 
     /// Another person's change came into the song: the selection follows its notes ([`crate::app::live::follow`]), and
     /// the change is no outside change that drops it.
-    #[cfg(any(target_arch = "wasm32", test))]
     pub(crate) fn follow(&mut self, song: &Song) {
         let events = self.clip(song).map_or(&[][..], |c| &c.events);
         self.selected = crate::app::live::follow(&self.seen, &self.selected, events, Event::pos);

@@ -523,6 +523,8 @@ pub struct ProjectFiles {
     recent_touched: bool,
     /// When the recent state takes the changes not written yet, if any ([`Self::keep_recent`]).
     recent_due: Option<f64>,
+    /// The recent state is written now, settled or not: the user leaves the song.
+    pub save_now: bool,
     /// The samples the last FLP open could not find, for `Locate samples…`.
     missing: Vec<flp::Missing>,
     /// The account's sounds, on the desktop ([`cloud_missing`]).
@@ -664,6 +666,7 @@ impl ProjectFiles {
             autosave: None,
             recent_touched: false,
             recent_due: None,
+            save_now: false,
             missing: Vec::new(),
             cloud_list: Vec::new(),
             sought: u64::MAX,
@@ -1110,6 +1113,7 @@ impl ProjectFiles {
         {
             self.recent_due = Some(now + AUTOSAVE_SECS);
         }
+        let leaving = leaving | std::mem::take(&mut self.save_now);
         let due = self.recent_due?;
         #[cfg(not(target_arch = "wasm32"))]
         let busy = self.autosave.as_ref().is_some_and(|w| !w.is_finished());

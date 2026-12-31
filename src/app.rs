@@ -65,8 +65,7 @@ mod cloud;
 // YC Studio's own updates on the Mac, from the `mac-latest` release.
 #[cfg(target_os = "macos")]
 mod mac_update;
-// Live editing in a Playground session (web only).
-#[cfg(any(target_arch = "wasm32", test))]
+// Live editing: a Playground session's (web only), and the studios that have one cloud song open.
 pub(crate) mod live;
 // Audio files dropped on the app.
 mod file_drop;
@@ -226,6 +225,8 @@ pub struct HoneydewApp {
     files: ProjectFiles,
     /// Undo / redo: the song after each completed edit.
     history: History,
+    /// The others with this song open.
+    session: live::session::Session,
     /// A param edit's undo step is open until no pointer is down.
     param_gesture: bool,
     /// A sample-row slider's ongoing edit waits for its release, or the pointer's lift once its row went.
@@ -402,6 +403,7 @@ impl Default for HoneydewApp {
             discord: Default::default(),
             files: ProjectFiles::default(),
             history: History::new(&Song::default()),
+            session: Default::default(),
             shown: View::Playlist,
             param_gesture: false,
             row_drag: false,
@@ -911,7 +913,9 @@ impl HoneydewApp {
     /// (no edit), and the audio gets it as an edit's. An active drag is cancelled, or its next frame would apply its
     /// edit again. It sets the song-changed flag.
     fn step(&mut self, ctx: &egui::Context, step: Step, tick: u64) {
-        #[cfg(any(target_arch = "wasm32", test))]
+        if self.session_step(matches!(step, Step::Redo)) {
+            return;
+        }
         if live::undo(matches!(step, Step::Redo)) {
             return;
         }
@@ -1816,7 +1820,11 @@ impl HoneydewApp {
             true => latency(self.latency),
             false => 0,
         };
-        Some(Recorder::new(tap, &self.song, &sources, dir, skip))
+        let mut recorder = Recorder::new(tap, &self.song, &sources, dir, skip);
+        if let Some(who) = self.session.take_tag() {
+            recorder.title = format!("{} {who}", recorder.title);
+        }
+        Some(recorder)
     }
 
     /// A recording's file error, shown once per recording as `Failed to save file` with the error under it. What was
@@ -3054,7 +3062,6 @@ impl HoneydewApp {
             self.rack_follows(ctx);
         }
         // After every edit of the frame.
-        #[cfg(any(target_arch = "wasm32", test))]
         self.live_frame(ctx, tick);
         // The focus cursor, over everything.
         focus::end_frame(ctx, &self.theme);

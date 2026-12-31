@@ -716,7 +716,6 @@ impl MainScreen {
         {
             actions.nav = Some(nav);
         }
-        #[cfg(any(target_arch = "wasm32", test))]
         crate::app::live::playlist(
             ui,
             &cx,

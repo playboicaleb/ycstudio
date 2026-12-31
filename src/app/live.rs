@@ -3,6 +3,8 @@
 //! unsent work, and is no step of the native undo history. While connected, Undo and Redo go to the session, which
 //! reverts only this person's operations.
 
+pub(crate) mod session;
+
 use super::*;
 use crate::collaboration::{Conflict, checkpoint, keep_local, merge, shared};
 use crate::flm::chunk::{ContentPath, ContentRoot};
@@ -65,6 +67,7 @@ thread_local! {
     static LIVE: std::cell::RefCell<Live> = std::cell::RefCell::default();
 }
 
+#[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
 pub(crate) fn connect() {
     LIVE.with_borrow_mut(|live| {
         (live.connected, live.seen, live.shared) = (true, None, None);
@@ -72,6 +75,7 @@ pub(crate) fn connect() {
 }
 
 /// Ends the session's hold on Undo; changes still waiting fail.
+#[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
 pub(crate) fn disconnect() {
     let waiting = LIVE.with_borrow_mut(|live| {
         live.connected = false;
@@ -87,6 +91,7 @@ pub(crate) fn disconnect() {
     }
 }
 
+#[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
 pub(crate) fn queue(base: Option<Vec<u8>>, edited: Vec<u8>, done: Done) {
     let done = LIVE.with_borrow_mut(|live| {
         if !live.connected {
@@ -266,6 +271,7 @@ impl HoneydewApp {
             live.changes += 1;
             true
         });
+        self.session_frame(ctx, tick, quiet);
         #[cfg(target_arch = "wasm32")]
         if changed {
             web::changed();
@@ -1473,6 +1479,90 @@ pub(crate) mod web {
         }
     }
 
+    /// The page's side of the session ([`super::session`]) as `globalThis.ycSession` (`cloud/site/live.js`):
+    /// `tell(kind, a, b, c)` for each event, `take()` → `{ out: [bytes], tasks: [{ id, hash?, bytes? }], notices: [text],
+    /// status: json }`: what there is to do since the last call, once a frame.
+    fn attach_session(
+        wire: std::sync::Arc<std::sync::Mutex<super::session::Wire>>,
+    ) -> Result<(), JsValue> {
+        use super::session::{Event, Task, lock};
+        let page = Object::new();
+        let there = wire.clone();
+        let tell = move |kind: String, a: JsValue, b: JsValue, c: JsValue| {
+            let text = |v: &JsValue| v.as_string().unwrap_or_default();
+            let bytes = |v: &JsValue| Uint8Array::new(v).to_vec();
+            let event = match kind.as_str() {
+                "start" => Event::Start {
+                    client: text(&a),
+                    name: text(&b),
+                    device: text(&c),
+                },
+                "opened" => Event::Opened,
+                "message" => Event::Message(bytes(&a)),
+                "closed" => Event::Closed,
+                "saved" => Event::Saved,
+                "shared" => Event::Shared {
+                    id: text(&a),
+                    hash: text(&b),
+                },
+                "arrived" => Event::Arrived {
+                    id: text(&a),
+                    bytes: bytes(&b),
+                },
+                "leave" => Event::Leave,
+                _ => Event::End,
+            };
+            let mut wire = lock(&there);
+            wire.events.push_back(event);
+            if let Some(ctx) = &wire.ctx {
+                ctx.request_repaint();
+            }
+        };
+        Reflect::set(
+            &page,
+            &"tell".into(),
+            &Closure::<dyn Fn(_, _, _, _)>::new(tell).into_js_value(),
+        )?;
+        let take = move || -> Result<Object, JsValue> {
+            let (out, tasks, notices, status) = {
+                let mut wire = lock(&wire);
+                (
+                    std::mem::take(&mut wire.out),
+                    std::mem::take(&mut wire.tasks),
+                    std::mem::take(&mut wire.notices),
+                    serde_json::to_string(&wire.status).unwrap_or_default(),
+                )
+            };
+            let answer = Object::new();
+            let out: Array = out.iter().map(|m| Uint8Array::from(m.as_slice())).collect();
+            Reflect::set(&answer, &"out".into(), &out)?;
+            let list = Array::new();
+            for task in tasks {
+                let one = Object::new();
+                let (id, key, value) = match task {
+                    Task::Share { id, bytes } => {
+                        (id, "bytes", Uint8Array::from(bytes.as_slice()).into())
+                    }
+                    Task::Fetch { id, hash } => (id, "hash", JsValue::from(hash)),
+                };
+                Reflect::set(&one, &"id".into(), &id.into())?;
+                Reflect::set(&one, &key.into(), &value)?;
+                list.push(&one);
+            }
+            Reflect::set(&answer, &"tasks".into(), &list)?;
+            let notices: Array = notices.into_iter().map(JsValue::from).collect();
+            Reflect::set(&answer, &"notices".into(), &notices)?;
+            Reflect::set(&answer, &"status".into(), &status.into())?;
+            Ok(answer)
+        };
+        Reflect::set(
+            &page,
+            &"take".into(),
+            &Closure::<dyn Fn() -> _>::new(take).into_js_value(),
+        )?;
+        Reflect::set(&global(), &"ycSession".into(), &page).map(drop)
+    }
+
     /// Offers the adapter as `globalThis.playgroundLiveAdapter`, and to `globalThis.playgroundLive.attach` when the
     /// shell is already there. A page without the shell never connects.
     pub(crate) fn attach(runner: &eframe::WebRunner) -> Result<(), JsValue> {
@@ -1630,6 +1720,9 @@ pub(crate) mod web {
             "showPresence",
             Closure::<dyn Fn(_) -> _>::new(show_presence).into_js_value(),
         )?;
+        if let Some(mut app) = runner.app_mut::<HoneydewApp>() {
+            attach_session(app.session.wire())?;
+        }
         let global = global();
         Reflect::set(&global, &"playgroundLiveAdapter".into(), &adapter)?;
         let attach = Reflect::get(&global, &"playgroundLive".into())

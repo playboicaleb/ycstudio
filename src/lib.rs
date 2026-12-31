@@ -7,7 +7,6 @@ pub mod app;
 pub mod audio_bridge;
 pub mod audio_engine;
 pub mod audio_link;
-#[cfg(any(target_arch = "wasm32", test))]
 pub mod collaboration;
 pub mod content;
 pub mod flm;
