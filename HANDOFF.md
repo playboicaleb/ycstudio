@@ -256,6 +256,13 @@ Songs in the user's Drive too (2026-12-28): `cloud/functions/_songs.js`, `api/aw
    from a track's audio to its rack to its notes, and says so (`gather`). The Mac's page asks with `?into=1` (`beat_for`
    in `src/app/cloud/pane.rs`), not tried on a Mac.
 
+- **C4, the bin and C9 (on `bugs-2`)**: `cloud/functions/_trash.js`. What is deleted (songs, folders, kits, sounds, plugins,
+  beats, beat pages) goes to the table `trash` for 30 days: rows change owner to the user `nobody`, a beat is kept whole.
+  Papelera: @usuario > Papelera. A beat's ⋯: put in a song, rename, duplicate, share, delete. `DELETE plugins/whole
+  {source}` puts a whole plugin in the bin. A beat (or page) that is accepted gives its sounds to the friend ("Beats de
+  @x" in Sonidos), and a `keep-` job copies the files to their own Drive (`drive_copies`, read when the first is away).
+  **Before publishing: apply the new tables of `cloud/schema.sql` (`trash`, `voice_presets`, `drive_copies`) to the live D1.**
+
 ## Task details
 
 ### 5. "Canción desde un beat"

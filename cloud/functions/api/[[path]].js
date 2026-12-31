@@ -4,6 +4,7 @@
 
 import * as google from "../_google.js";
 import * as inDrive from "../_songs.js";
+import * as bin from "../_trash.js";
 
 const SESSION_DAYS = 60;
 const CHUNK = 1_000_000; // bytes per song_chunks row, under D1's 2 MB per row
@@ -103,7 +104,10 @@ async function route(request, env, path, user, later) {
     if (id && !sub && method === "DELETE") return deleteDriveImport(env, user, id);
   }
   if (head === "drive-songs" && !id && method === "POST") return driveSongs(request, env, user);
-  if (head === "library" && method === "GET") return library(request, env, user);
+  if (head === "library" && method === "GET") {
+    later(bin.outOfTime(env, user.id).catch(() => {})); // a database without the bin yet
+    return library(request, env, user);
+  }
   if (head === "pick" && method === "GET") return songsToPick(env, user);
   if (head === "folders") {
     if (!id && method === "POST") return createFolder(request, env, user);
@@ -146,6 +150,7 @@ async function route(request, env, path, user, later) {
     if (!id && method === "GET") return pluginLibrary(env, user);
     if (!id && method === "POST") return createPlugin(request, env, user);
     if (!id && method === "DELETE") return deletePluginPreset(request, env, user);
+    if (id === "whole" && method === "DELETE") return deletePlugin(request, env, user);
     if (id === "stars" && !sub && method === "PUT") return setPluginStar(request, env, user);
     if (id === "skipped" && !sub && method === "GET") return skippedPresets(request, env, user);
     if (id === "skipped" && !sub && method === "POST") return addSkipped(request, env, user);
@@ -178,11 +183,18 @@ async function route(request, env, path, user, later) {
     if (id && !sub && method === "PUT") return putBeat(request, env, user, id);
     if (id && sub === "remove" && method === "POST") return removeBeat(request, env, user, id, true);
     if (id && sub === "restore" && method === "POST") return removeBeat(request, env, user, id, false);
+    if (id && sub === "share" && method === "POST") return shareBeat(request, env, user, id);
+    if (id && sub === "name" && method === "PUT") return renameBeat(request, env, user, id);
     if (id && sub === "history" && method === "GET") return beatHistory(env, user, id);
+  }
+  if (head === "trash") {
+    if (!id && method === "GET") return json({ items: await bin.inBin(env, user.id) });
+    if (id && method === "POST") return json((await bin.bringBack(env, user.id, id)) ?? fail(404, "Eso ya no está en la Papelera"));
+    if (method === "DELETE") return json(await bin.empty(env, user.id, id));
   }
   if (head === "requests") {
     if (!id && method === "GET") return listRequests(env, user);
-    if (id && method === "POST") return acceptRequest(env, user, id);
+    if (id && method === "POST") return acceptRequest(env, user, id, later);
     if (id && method === "DELETE") return dropRequest(env, user, id);
   }
   if (head === "shares") {
@@ -465,20 +477,8 @@ async function updateFolder(request, env, user, id) {
 }
 
 async function deleteFolder(env, user, id) {
-  await ownFolder(env, user, id);
-  // Shares of what is inside go too (songs, folders and chunks cascade).
-  const ids = [id];
-  for (let i = 0; i < ids.length && ids.length < 5000; i++) {
-    const kids = await env.DB.prepare("SELECT id FROM folders WHERE parent_id = ?").bind(ids[i]).all();
-    ids.push(...kids.results.map((k) => k.id));
-  }
-  for (const folderId of ids) {
-    await env.DB.batch([
-      env.DB.prepare("DELETE FROM shares WHERE item_type = 'song' AND item_id IN (SELECT id FROM songs WHERE folder_id = ?)").bind(folderId),
-      env.DB.prepare("DELETE FROM shares WHERE item_type = 'folder' AND item_id = ?").bind(folderId),
-    ]);
-  }
-  await env.DB.prepare("DELETE FROM folders WHERE id = ?").bind(id).run();
+  const folder = await ownFolder(env, user, id);
+  await bin.throwAway(env, user.id, "folder", [id], folder.name);
   return json({ ok: true });
 }
 
@@ -526,10 +526,7 @@ async function updateSong(request, env, user, id) {
 async function deleteSong(env, user, id) {
   const song = await readableSong(env, user, id);
   if (song.access !== "own") fail(403, "Solo quien la creó puede borrarla");
-  await env.DB.batch([
-    env.DB.prepare("DELETE FROM shares WHERE item_type = 'song' AND item_id = ?").bind(id),
-    env.DB.prepare("DELETE FROM songs WHERE id = ?").bind(id),
-  ]);
+  await bin.throwAway(env, user.id, "song", [id], song.name);
   return json({ ok: true });
 }
 
@@ -770,6 +767,7 @@ async function requestedName(env, r) {
     const page = await env.DB.prepare("SELECT data FROM beat_pages WHERE owner_id = ? AND id = ?").bind(r.from_id, r.item_id).first();
     return page ? JSON.parse(page.data).name : r.item_id === "beats" ? "Beats" : null;
   }
+  if (r.item_type === "beat") return (await sharedBeat(env, r.from_id, r.item_id))?.name ?? null;
   const row = await env.DB.prepare(`SELECT name FROM ${SHARED_TABLES[r.item_type]} WHERE id = ? AND owner_id = ?`).bind(r.item_id, r.from_id).first();
   return row?.name ?? null;
 }
@@ -785,10 +783,19 @@ async function listRequests(env, user) {
   return json({ requests: named.filter((r) => r.name !== null) });
 }
 
-async function acceptRequest(env, user, id) {
+async function acceptRequest(env, user, id, later) {
   const r = await env.DB.prepare("SELECT * FROM share_requests WHERE id = ? AND to_id = ?").bind(id, user.id).first();
   if (!r) fail(404, "Esa solicitud ya no está");
   const gone = (await requestedName(env, r)) === null;
+  if (!gone && r.item_type === "beat") {
+    const beat = await sharedBeat(env, r.from_id, r.item_id);
+    // Theirs from now on, whatever becomes of the one it was.
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO beat_copies (user_id, id, data, updated) VALUES (?, ?, ?, ?)").bind(user.id, newId(), JSON.stringify({ ...beat, open: false }), now()),
+      env.DB.prepare("DELETE FROM share_requests WHERE id = ?").bind(id),
+    ]);
+    return json({ ok: true, sounds: await giveSounds(env, user, r.from_id, [beat], later) });
+  }
   await env.DB.batch([
     ...(gone
       ? []
@@ -803,7 +810,65 @@ async function acceptRequest(env, user, id) {
     env.DB.prepare("DELETE FROM share_requests WHERE id = ?").bind(id),
   ]);
   if (gone) fail(404, "Ya no existe lo que te compartieron");
-  return json({ ok: true });
+  if (r.item_type !== "beat_page") return json({ ok: true });
+  const { results } = await env.DB.prepare("SELECT data FROM beats WHERE owner_id = ? AND page = ? AND data IS NOT NULL AND removed IS NULL").bind(r.from_id, r.item_id).all();
+  const beats = results.map((b) => guestBeat(b.data, r.can));
+  return json({ ok: true, sounds: await giveSounds(env, user, r.from_id, beats, later) });
+}
+
+// The sounds of beats that `user` accepted, in a folder of their library, and their files in their own Drive when they
+// have one: they go on playing with the other's Drive away. Answers how many are new to them.
+async function giveSounds(env, user, from, beats, later) {
+  const named = new Map();
+  const files = new Set();
+  for (const beat of beats) for (const part of [beat, ...(beat.layers ?? [])]) {
+    for (const s of [part.sound, ...(part.rows ?? []).map((r) => r.sound)]) if (s) named.set(s.hash, s.name);
+    for (const s of part.samples ?? []) if (!named.has(s.hash)) named.set(s.hash, s.path.split("/").pop());
+    for (const s of [part.snapshot, part.preview]) if (s) files.add(s.hash);
+  }
+  if (!named.size && !files.size) return 0;
+  const { username } = await env.DB.prepare("SELECT username FROM users WHERE id = ?").bind(from).first();
+  const name = `Beats de @${username}`;
+  const list = JSON.stringify([...named].map(([hash, name]) => ({ hash, name })));
+  const NEW = `FROM json_each(?1) j JOIN blobs ON blobs.hash = j.value ->> 'hash' AND ready = 1
+    WHERE NOT EXISTS (SELECT 1 FROM sounds WHERE sounds.hash = blobs.hash AND sounds.owner_id = ?2)`;
+  const { n } = await env.DB.prepare(`SELECT COUNT(*) AS n ${NEW}`).bind(list, user.id).first();
+  if (n) {
+    const was = await env.DB.prepare("SELECT id FROM sound_folders WHERE owner_id = ? AND parent_id IS NULL AND name = ?").bind(user.id, name).first();
+    const folder = was?.id ?? newId();
+    await env.DB.batch([
+      ...(was ? [] : [env.DB.prepare("INSERT INTO sound_folders (id, owner_id, name, created, updated) VALUES (?1, ?2, ?3, ?4, ?4)").bind(folder, user.id, name, now())]),
+      env.DB.prepare(
+        `INSERT INTO sounds (id, owner_id, folder_id, name, hash, size, created, updated)
+         SELECT lower(hex(randomblob(16))), ?2, ?3, j.value ->> 'name', blobs.hash, blobs.size, ?4, ?4 ${NEW}`,
+      ).bind(list, user.id, folder, now()),
+    ]);
+  }
+  later(keepFiles(env, user.id, [...named.keys(), ...files]).catch((err) => console.error(err)));
+  return n;
+}
+
+// Copies to the user's Drive the files of `hashes` that are in someone else's: a job like an import's, one item a part.
+const KEEP = "keep-";
+async function keepFiles(env, userId, hashes) {
+  if (!(await storesInDrive(env, userId))) return;
+  const id = KEEP + userId;
+  const PARTS_LEFT = `FROM json_each(?1) j JOIN drive_chunks c ON c.hash = j.value WHERE c.user_id != ?2
+    AND NOT EXISTS (SELECT 1 FROM drive_copies k WHERE k.hash = c.hash AND k.idx = c.idx AND k.user_id = ?2)
+    AND NOT EXISTS (SELECT 1 FROM drive_import_items i WHERE i.import_id = ?3 AND i.drive_id = c.hash AND i.part = c.idx AND i.status = 0)`;
+  // What is left of the one before goes on with this one.
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM drive_imports WHERE id = ? AND state != 'running'").bind(id),
+    env.DB.prepare("INSERT OR IGNORE INTO drive_imports (id, owner_id, token, name, total, created) VALUES (?, ?, ?, 'Guardar los sonidos en tu Drive', 0, ?)").bind(
+      id, userId, bytesToHex(crypto.getRandomValues(new Uint8Array(32))), now(),
+    ),
+    env.DB.prepare(
+      `INSERT INTO drive_import_items (import_id, idx, drive_id, folder_id, name, part)
+       SELECT ?3, row_number() OVER (ORDER BY c.hash, c.idx) + (SELECT coalesce(max(idx), -1) FROM drive_import_items WHERE import_id = ?3), c.hash, '', '', c.idx ${PARTS_LEFT}`,
+    ).bind(JSON.stringify(hashes), userId, id),
+    env.DB.prepare("UPDATE drive_imports SET total = (SELECT count(*) FROM drive_import_items WHERE import_id = ?1) WHERE id = ?1").bind(id),
+    env.DB.prepare("DELETE FROM drive_imports WHERE id = ? AND total = 0").bind(id),
+  ]);
 }
 
 // Said no to, or taken back by who asked.
@@ -962,7 +1027,8 @@ async function driveStep(request, env, user, id) {
   const moves = id.startsWith(MOVE);
   const tidies = id.startsWith(TIDY);
   const sweeps = id.startsWith(SWEEP);
-  if (!moves && !tidies && !sweeps && !drive && claimed.meta?.size_after > STORE_LIMIT) {
+  const keeps = id.startsWith(KEEP);
+  if (!keeps && !moves && !tidies && !sweeps && !drive && claimed.meta?.size_after > STORE_LIMIT) {
     await env.DB.batch([
       env.DB.prepare("UPDATE drive_imports SET state = 'full' WHERE id = ?").bind(id),
       env.DB.prepare("UPDATE drive_import_items SET lease = 0 WHERE import_id = ? AND idx = ?").bind(...mine),
@@ -1013,6 +1079,15 @@ async function driveStep(request, env, user, id) {
     const row = await google.account(env, job.owner_id);
     if (!row || !(await google.deletePart(env, row, file).catch(() => false))) return again();
     await env.DB.batch(end(1));
+    return reply();
+  }
+
+  if (keeps) {
+    const part = [item.drive_id, item.part];
+    const bytes = drive && (await readPart(env, ...part).then((b) => new Response(b).arrayBuffer()).catch(() => null));
+    const file = bytes && (await google.putPart(env, drive, ...part, new Uint8Array(bytes)).catch(() => null));
+    if (!file) return again();
+    await env.DB.batch([env.DB.prepare("INSERT OR REPLACE INTO drive_copies (hash, idx, user_id, file_id) VALUES (?, ?, ?, ?)").bind(...part, job.owner_id, file), ...end(1)]);
     return reply();
   }
 
@@ -1210,7 +1285,7 @@ const SWEEP = "sweep-";
 // The blob ?1 is in no library, song or beat, a beat's history and copies too.
 const UNUSED = `NOT EXISTS (SELECT 1 FROM sounds WHERE hash = ?1) AND NOT EXISTS (SELECT 1 FROM song_sounds WHERE hash = ?1)
   AND NOT EXISTS (SELECT 1 FROM beats WHERE instr(data, ?1) OR instr(draft, ?1)) AND NOT EXISTS (SELECT 1 FROM beat_history WHERE instr(data, ?1))
-  AND NOT EXISTS (SELECT 1 FROM beat_copies WHERE instr(data, ?1)) AND NOT EXISTS (SELECT 1 FROM beat_stars WHERE instr(key, ?1))`;
+  AND NOT EXISTS (SELECT 1 FROM trash WHERE instr(data, ?1)) AND NOT EXISTS (SELECT 1 FROM beat_copies WHERE instr(data, ?1)) AND NOT EXISTS (SELECT 1 FROM beat_stars WHERE instr(key, ?1))`;
 
 async function tidyDrive(env, user) {
   if (!google.configured(env)) return;
@@ -1264,7 +1339,15 @@ async function readPart(env, hash, idx) {
   if (kept) return new Uint8Array(kept.data);
   const part = await env.DB.prepare("SELECT user_id, file_id FROM drive_chunks WHERE hash = ? AND idx = ?").bind(hash, idx).first();
   if (!part) fail(404, "No existe");
-  const res = await google.getPart(env, part).catch(() => fail(503, "Google Drive está ocupado. Inténtalo en unos segundos."));
+  let busy = false;
+  const from = (p) => google.getPart(env, p).catch(() => ((busy = true), null));
+  let res = await from(part);
+  if (!res) {
+    // Who took it with a beat has it too.
+    const { results } = await env.DB.prepare("SELECT user_id, file_id FROM drive_copies WHERE hash = ? AND idx = ? LIMIT 3").bind(hash, idx).all().catch(() => ({ results: [] }));
+    for (const copy of results) if ((res = await from(copy))) break;
+  }
+  if (!res && busy) fail(503, "Google Drive está ocupado. Inténtalo en unos segundos.");
   if (!res) fail(404, "Este sonido está en un Google Drive que ya no está conectado, o fue borrado de ahí");
   return res.body;
 }
@@ -1714,6 +1797,15 @@ async function deletePluginPreset(request, env, user) {
   return id ? deleteSoundFolder(env, user, id) : json({ ok: true });
 }
 
+// A whole plugin, with every preset and map of it that is the user's own.
+async function deletePlugin(request, env, user) {
+  const { source } = await body(request);
+  const { results } = await env.DB.prepare("SELECT folder_id FROM plugins JOIN sound_folders f ON f.id = folder_id WHERE f.owner_id = ? AND source = ?").bind(user.id, String(source ?? "")).all();
+  if (!results.length) fail(404, "Ese plugin ya no está");
+  await bin.throwAway(env, user.id, "plugin", results.map((p) => p.folder_id), String(source));
+  return json({ ok: true, presets: results.length });
+}
+
 // A favourite preset, the user's own or one shared with them.
 async function setPluginStar(request, env, user) {
   const { id, on } = await body(request);
@@ -1843,19 +1935,9 @@ async function updateSoundFolder(request, env, user, id) {
 }
 
 async function deleteSoundFolder(env, user, id) {
-  await ownSoundFolder(env, user, id);
-  const ids = [id];
-  for (let i = 0; i < ids.length && ids.length < 5000; i++) {
-    const kids = await env.DB.prepare("SELECT id FROM sound_folders WHERE parent_id = ?").bind(ids[i]).all();
-    ids.push(...kids.results.map((k) => k.id));
-  }
-  for (const folderId of ids) {
-    await env.DB.batch([
-      env.DB.prepare("DELETE FROM shares WHERE item_type = 'sound' AND item_id IN (SELECT id FROM sounds WHERE folder_id = ?)").bind(folderId),
-      env.DB.prepare("DELETE FROM shares WHERE item_type = 'sound_folder' AND item_id = ?").bind(folderId),
-    ]);
-  }
-  await env.DB.prepare("DELETE FROM sound_folders WHERE id = ?").bind(id).run();
+  const folder = await ownSoundFolder(env, user, id);
+  const plugin = await env.DB.prepare("SELECT source FROM plugins WHERE folder_id = ?").bind(id).first();
+  await bin.throwAway(env, user.id, plugin ? "plugin" : "sound_folder", [id], plugin ? `${plugin.source}: ${folder.name}` : folder.name);
   return json({ ok: true });
 }
 
@@ -1893,11 +1975,8 @@ async function updateSound(request, env, user, id) {
 }
 
 async function deleteSound(env, user, id) {
-  await ownSound(env, user, id);
-  await env.DB.batch([
-    env.DB.prepare("DELETE FROM shares WHERE item_type = 'sound' AND item_id = ?").bind(id),
-    env.DB.prepare("DELETE FROM sounds WHERE id = ?").bind(id),
-  ]);
+  const sound = await ownSound(env, user, id);
+  await bin.throwAway(env, user.id, "sound", [id], sound.name);
   return json({ ok: true });
 }
 
@@ -2112,20 +2191,44 @@ async function putBeat(request, env, user, id) {
   return json({ ok: true });
 }
 
-// Removed, a beat only stops showing; restored, it is as it was.
+// Removed, a beat goes to its owner's bin; one that comes with the page leaves a mark, which `remove` false clears.
 async function removeBeat(request, env, user, id, remove) {
   beatId(id);
   const { owner, page } = await body(request);
   const at = await beatAccess(env, user, owner, beatId(page));
   if (!(at.can & CAN.remove)) fail(403, "No puedes quitar beats de esta página");
-  const was = await env.DB.prepare("SELECT page FROM beats WHERE owner_id = ? AND id = ?").bind(at.owner, id).first();
+  const was = await env.DB.prepare("SELECT * FROM beats WHERE owner_id = ? AND id = ?").bind(at.owner, id).first();
   if (was ? was.page !== page : !id.startsWith("base-") || page !== "beats") fail(404, "Ese beat no está en la página");
+  if (remove && (was?.data || was?.draft)) {
+    await bin.throwBeat(env, at.owner, was, user.username);
+    return json({ ok: true });
+  }
   await env.DB.prepare(
     `INSERT INTO beats (owner_id, id, page, removed, by, updated) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
      ON CONFLICT (owner_id, id) DO UPDATE SET removed = ?4, by = ?5, updated = ?6`,
   )
     .bind(at.owner, id, page, remove ? now() : null, user.username, now())
     .run();
+  return json({ ok: true });
+}
+// Its name alone, on what everyone sees and on the owner's draft.
+async function renameBeat(request, env, user, id) {
+  beatId(id);
+  const { owner, page, name: asked } = await body(request);
+  const name = cleanName(asked, 60);
+  if (page === "copies") {
+    const copy = await env.DB.prepare("SELECT data FROM beat_copies WHERE user_id = ? AND id = ?").bind(user.id, id).first();
+    if (!copy) fail(404, "Ese beat ya no está");
+    await env.DB.prepare("UPDATE beat_copies SET data = ? WHERE user_id = ? AND id = ?").bind(JSON.stringify({ ...JSON.parse(copy.data), name }), user.id, id).run();
+    return json({ ok: true });
+  }
+  const at = await beatAccess(env, user, owner, beatId(page));
+  if (!(at.can & CAN.change)) fail(403, "No puedes cambiar los beats de esta página");
+  const was = await env.DB.prepare("SELECT data, draft FROM beats WHERE owner_id = ? AND id = ? AND page = ? AND removed IS NULL").bind(at.owner, id, page).first();
+  if (!was?.data && !was?.draft) fail(404, "Ese beat ya no está");
+  const named = (json) => json && JSON.stringify({ ...JSON.parse(json), name });
+  await env.DB.prepare("UPDATE beats SET data = ?, draft = ?, by = ?, updated = ? WHERE owner_id = ? AND id = ?")
+    .bind(named(was.data), at.own ? named(was.draft) : was.draft, user.username, now(), at.owner, id).run();
   return json({ ok: true });
 }
 
@@ -2150,14 +2253,28 @@ async function putBeatPage(request, env, user, id) {
 }
 
 async function deleteBeatPage(env, user, id) {
-  const used = await env.DB.prepare("SELECT 1 FROM beats WHERE owner_id = ? AND page = ?").bind(user.id, id).first();
-  if (used) fail(409, "Solo se borra una página vacía: esta guarda beats, también los quitados");
-  await env.DB.batch([
-    env.DB.prepare("DELETE FROM beat_pages WHERE owner_id = ? AND id = ?").bind(user.id, id),
-    env.DB.prepare("DELETE FROM beat_shares WHERE owner_id = ? AND page = ?").bind(user.id, id),
-    env.DB.prepare("DELETE FROM share_requests WHERE from_id = ? AND item_type = 'beat_page' AND item_id = ?").bind(user.id, id),
-  ]);
+  const page = await env.DB.prepare("SELECT id, data FROM beat_pages WHERE owner_id = ? AND id = ?").bind(user.id, id).first();
+  if (!page || id === "beats") fail(404, "Esa página no se puede borrar");
+  await bin.throwPage(env, user.id, page);
   return json({ ok: true });
+}
+
+// One beat, with its sounds: who accepts it gets a copy of their own. `page` is "copies" for one of the user's copies.
+async function shareBeat(request, env, user, id) {
+  beatId(id);
+  const { page, username } = await body(request);
+  const item = page === "copies" ? `copies/${id}` : id;
+  if (!(await sharedBeat(env, user.id, item))) fail(404, "Publica el beat antes de compartirlo");
+  const other = await env.DB.prepare("SELECT id FROM users WHERE username = ?").bind(String(username ?? "").trim().replace(/^@/, "")).first();
+  if (!other) fail(404, "Ese usuario no existe");
+  if (other.id === user.id) fail(400, "Ya es tuyo");
+  await requestShare(env, user, other.id, "beat", item, 0);
+  return json({ ok: true, waiting: true }, 201);
+}
+async function sharedBeat(env, owner, item) {
+  const [id, copy] = item.startsWith("copies/") ? [item.slice(7), true] : [item, false];
+  const row = await (copy ? env.DB.prepare("SELECT data FROM beat_copies WHERE user_id = ? AND id = ?") : env.DB.prepare("SELECT data FROM beats WHERE owner_id = ? AND id = ? AND removed IS NULL")).bind(owner, id).first();
+  return row?.data ? JSON.parse(row.data) : null;
 }
 
 async function shareBeatPage(request, env, user) {
@@ -2202,7 +2319,8 @@ async function putBeatCopy(request, env, user, id) {
 }
 
 async function deleteBeatCopy(env, user, id) {
-  await env.DB.prepare("DELETE FROM beat_copies WHERE user_id = ? AND id = ?").bind(user.id, id).run();
+  const copy = await env.DB.prepare("SELECT id, data FROM beat_copies WHERE user_id = ? AND id = ?").bind(user.id, id).first();
+  if (copy) await bin.throwCopy(env, user.id, copy);
   return json({ ok: true });
 }
 

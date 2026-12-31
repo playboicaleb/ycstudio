@@ -14,7 +14,7 @@ const here = new URL(".", import.meta.url).pathname;
 const dir = mkdtempSync(join(tmpdir(), "yc-api-"));
 mkdirSync(join(dir, "api"));
 writeFileSync(join(dir, "package.json"), '{"type":"module"}');
-for (const file of ["_google.js", "_songs.js"]) copyFileSync(join(here, "functions", file), join(dir, file));
+for (const file of ["_google.js", "_songs.js", "_trash.js"]) copyFileSync(join(here, "functions", file), join(dir, file));
 copyFileSync(join(here, "functions/api/[[path]].js"), join(dir, "api/path.js"));
 const { onRequest } = await import(pathToFileURL(join(dir, "api/path.js")));
 
@@ -656,8 +656,9 @@ test("beats: a page's owner says who sees it and what they may do", async () => 
   await ok(await bob("POST", "beats/base-trap/remove", { ...theirs, page: "beats" }));
   assert.equal(await status(bob("POST", "beats/mio/remove", { ...theirs, page: "beats" })), 404);
   mine = (await get(ana)).libraries[0];
-  assert.ok(of(mine, "tk").removed && of(mine, "tk").by === "beats_bob" && of(mine, "base-trap").removed && of(mine, "otro").data);
-  await ok(await ana("POST", "beats/tk/restore", { page: "beats" }));
+  assert.ok(!of(mine, "tk") && of(mine, "base-trap").removed && of(mine, "otro").data);
+  assert.deepEqual((await ok(await bob("GET", "trash"))).items, []);
+  await ok(await ana("POST", `trash/${(await ok(await ana("GET", "trash"))).items.find((i) => i.kind === "beat").id}`));
   mine = (await get(ana)).libraries[0];
   assert.deepEqual([of(mine, "tk").removed, of(mine, "tk").data.rows[0].sound.hash], [undefined, hash]);
 
@@ -687,7 +688,7 @@ test("beats: a page's owner says who sees it and what they may do", async () => 
 
   await ok(await ana("DELETE", "beats/shares", { page: "beats", username: "beats_bob" }));
   assert.equal((await get(bob)).libraries.length, 1);
-  assert.equal(await status(ana("DELETE", "beats/pages/mis")), 409);
+  await ok(await ana("DELETE", "beats/pages/mis"));
 });
 
 test("everything shared waits for a yes", async () => {
@@ -942,4 +943,127 @@ test("beats: a rack's samples are kept with it, and an old one's are found in th
   // Where a beat can go: one's own songs, and those shared to edit.
   assert.deepEqual((await ok(await ana("GET", "pick"))).songs.map((s) => [s.id, s.owner]), [[id, null]]);
   assert.deepEqual((await ok(await bob("GET", "pick"))).songs, []);
+});
+
+test("the bin keeps what was deleted for 30 days, where it was and with whom", async () => {
+  const [ana, bob] = [await signUp("ana"), await signUp("beto")];
+  const db = env.DB.db;
+  const n = (sql, ...a) => Object.values(db.prepare(sql).get(...a))[0];
+  const items = async (call = ana) => (await ok(await call("GET", "trash"))).items;
+  const lib = async (call, q = "") => ok(await call("GET", `library${q}`));
+  const hash = sha("x");
+  await ok(await ana("PUT", `blobs/${hash}`, new TextEncoder().encode("x")));
+  const { folder } = await ok(await ana("POST", "folders", { name: "Viejas" }));
+  const inner = (await ok(await ana("POST", "folders", { name: "Dentro", parent: folder.id }))).folder;
+  const id = await makeSong(ana, "Mar", "uno", [{ path: "a.wav", hash }]);
+  await ok(await ana("PATCH", `songs/${id}`, { folder: inner.id }));
+  await ok(await ana("POST", "shares", { type: "song", id, username: "beto", edit: true }));
+  await ok(await bob("POST", `requests/${(await ok(await bob("GET", "requests"))).requests[0].id}`));
+  assert.equal((await bob("GET", `songs/${id}`)).status, 200);
+  // The song, and then the folder it was in.
+  await ok(await ana("DELETE", `songs/${id}`));
+  assert.equal((await ana("GET", `songs/${id}`)).status, 404);
+  assert.equal((await bob("GET", `songs/${id}`)).status, 404);
+  assert.deepEqual((await items()).map((i) => [i.kind, i.name, i.days]), [["song", "Mar", 30]]);
+  assert.deepEqual(await items(bob), []);
+  assert.equal((await bob("POST", `trash/${(await items())[0].id}`)).status, 404);
+  await ok(await ana("POST", `trash/${(await items())[0].id}`));
+  assert.equal((await ok(await ana("GET", `songs/${id}`))).song.folder_id, inner.id);
+  assert.equal((await bob("GET", `songs/${id}`)).status, 200, "still shared");
+  assert.equal(await fileOf(ana, id), "uno");
+  await ok(await ana("DELETE", `folders/${folder.id}`));
+  assert.equal((await lib(ana)).folders.length, 0);
+  assert.equal((await ana("GET", `songs/${id}`)).status, 404);
+  assert.equal((await ok(await ana("GET", "pick"))).songs.length, 0);
+  await ok(await ana("POST", `trash/${(await items())[0].id}`));
+  assert.equal((await lib(ana, `?folder=${inner.id}`)).songs[0].id, id);
+  assert.equal((await bob("GET", `songs/${id}`)).status, 200);
+  // Beats: a name, one gone and back, one that comes with the page, and a whole page.
+  const beat = { name: "Tay", genre: "Trap", bpm: 130, bars: 1, rows: [{ name: "Kick", steps: [3], sound: { hash, name: "k.wav" } }] };
+  const names = async () => (await ok(await ana("GET", "beats"))).libraries[0].beats.filter((b) => b.data && !b.removed).map((b) => b.data.name);
+  await ok(await ana("PUT", "beats/pages/mis", { name: "Mis drums", kind: "steps" }));
+  await ok(await ana("PUT", "beats/uno", { page: "mis", beat }));
+  await ok(await ana("PUT", "beats/uno/name", { page: "mis", name: "Tay Keith" }));
+  assert.deepEqual(await names(), ["Tay Keith"]);
+  assert.equal((await bob("PUT", "beats/uno/name", { page: "mis", owner: "ana", name: "No" })).status, 403);
+  await ok(await ana("POST", "beats/uno/remove", { page: "mis" }));
+  assert.deepEqual(await names(), []);
+  await ok(await ana("PUT", "beats/base-trap", { page: "beats", beat: { ...beat, name: "Mío" } }));
+  await ok(await ana("POST", "beats/base-trap/remove", { page: "beats" }));
+  assert.ok((await ok(await ana("GET", "beats"))).libraries[0].beats.find((b) => b.id === "base-trap").removed);
+  for (const it of await items()) await ok(await ana("POST", `trash/${it.id}`));
+  assert.deepEqual((await names()).sort(), ["Mío", "Tay Keith"]);
+  await ok(await ana("DELETE", "beats/pages/mis"));
+  assert.deepEqual(await names(), ["Mío"]);
+  assert.equal((await items())[0].beats, 1);
+  await ok(await ana("POST", `trash/${(await items())[0].id}`));
+  assert.deepEqual((await names()).sort(), ["Mío", "Tay Keith"]);
+  // A plugin with all its presets, and nobody else's of the same name.
+  for (const [call, name] of [[ana, "Piano"], [ana, "Pad"], [bob, "Suyo"]]) {
+    await ok(await call("PUT", `blobs/${sha(name)}`, new TextEncoder().encode(name)));
+    await ok(await call("POST", "plugins", { source: "Purity", name, files: [{ path: `${name}.sfz`, hash: sha(name) }] }));
+  }
+  const presets = async (call) => (await ok(await call("GET", "plugins"))).plugins.map((p) => p.name).sort();
+  await ok(await ana("DELETE", "plugins/whole", { source: "Purity" }));
+  assert.deepEqual([await presets(ana), await presets(bob)], [[], ["Suyo"]]);
+  assert.deepEqual((await items())[0].name, "Purity");
+  await ok(await ana("POST", `trash/${(await items())[0].id}`));
+  assert.deepEqual(await presets(ana), ["Pad", "Piano"]);
+  await ok(await ana("DELETE", "plugins/whole", { source: "Purity" }));
+  await ok(await ana("DELETE", `songs/${id}`));
+  // After 30 days it is gone, by itself.
+  db.prepare("UPDATE trash SET created = created - 31 * 86400000 WHERE kind = 'song'").run();
+  assert.deepEqual((await items()).map((i) => i.name), ["Purity"]);
+  assert.equal(n("SELECT COUNT(*) FROM songs"), 0);
+  assert.deepEqual(await ok(await ana("DELETE", "trash")), { gone: 1, more: false });
+  assert.equal(n("SELECT COUNT(*) FROM plugins"), 1);
+  assert.equal(n("SELECT COUNT(*) FROM sound_folders"), 1);
+});
+
+test("a beat that is accepted brings its sounds, to the friend's own Drive too", async () => {
+  const [ana, bob, eva] = [await signUp("ana"), await signUp("beto"), await signUp("eva")];
+  await connect(ana);
+  const up = async (text) => { await ok(await ana("PUT", `blobs/${sha(text)}`, new TextEncoder().encode(text))); return sha(text); };
+  const [kick, rack, pre, sample] = [await up("kick"), await up("rack"), await up("pre"), await up("sample")];
+  await connect(bob);
+  const beat = { name: "Frente", genre: "Trap", bpm: 130, bars: 1, rows: [{ name: "Kick", steps: [3], sound: { hash: kick, name: "k.wav" } }],
+    layers: [{ name: "Piano", bars: 1, bpm: 130, notes: [[0, 1, 60, 1]], snapshot: { hash: rack, name: "r" }, preview: { hash: pre, name: "p" }, samples: [{ path: "Kits/Piano C4.wav", hash: sample }] }] };
+  await ok(await ana("PUT", "beats/uno", { page: "beats", beat }));
+  assert.equal((await bob("POST", "beats/uno/share", { page: "beats", username: "eva" })).status, 404, "not theirs to share");
+  const send = async (to) => ok(await ana("POST", "beats/uno/share", { page: "beats", username: to }));
+  const accept = async (call) => {
+    const [r] = (await ok(await call("GET", "requests"))).requests;
+    return { ...r, ...(await ok(await call("POST", `requests/${r.id}`))) };
+  };
+  await send("@beto");
+  const got = await accept(bob);
+  assert.deepEqual([got.type, got.name, got.from, got.sounds], ["beat", "Frente", "ana", 2]);
+  const [folder] = (await ok(await bob("GET", "sounds"))).folders;
+  assert.equal(folder.name, "Beats de @ana");
+  assert.deepEqual((await ok(await bob("GET", `sounds?folder=${folder.id}`))).sounds.map((s) => s.name).sort(), ["Piano C4.wav", "k.wav"]);
+  const [copy] = (await ok(await bob("GET", "beats"))).copies;
+  assert.deepEqual([copy.rows[0].sound.hash, copy.layers[0].samples[0].hash], [kick, sample]);
+  // Twice, it does not repeat the sounds.
+  await send("beto");
+  assert.equal((await accept(bob)).sounds, 0);
+  const jobs = async () => (await ok(await bob("GET", "drive-imports"))).imports;
+  assert.equal((await jobs())[0].total, 4);
+  for (let i = 0; i < 4; i++) await ok(await bob("POST", `drive-imports/${(await jobs())[0].id}/step`));
+  assert.equal(env.DB.db.prepare("SELECT count(*) n FROM drive_copies").get().n, 4);
+  // Ana's files gone, bob still hears it; so does who took it from him.
+  for (const { file_id } of env.DB.db.prepare("SELECT file_id FROM drive_chunks").all()) google.files.delete(file_id);
+  await ok(await ana("POST", "beats/uno/remove", { page: "beats" }));
+  assert.equal(await (await bob("GET", `blobs/${kick}`)).text(), "kick");
+  await ok(await bob("POST", `beats/${copy.id}/share`, { page: "copies", username: "eva" }));
+  assert.equal((await accept(eva)).sounds, 2);
+  assert.equal(await (await eva("GET", `blobs/${sample}`)).text(), "sample");
+  // A page brings the sounds its owner opened, and no others.
+  const other = await up("snare");
+  await ok(await ana("PUT", "beats/pages/mis", { name: "Mis", kind: "steps" }));
+  await ok(await ana("PUT", "beats/dos", { page: "mis", beat: { ...beat, layers: [], rows: [{ name: "S", steps: [3], sound: { hash: other, name: "s.wav" } }] } }));
+  for (const can of [0, 8]) {
+    await ok(await ana("POST", "beats/shares", { page: "mis", username: "eva", can }));
+    assert.equal((await accept(eva)).sounds, can ? 1 : 0);
+    await ok(await eva("DELETE", "beats/shares", { page: "mis", owner: "ana" }));
+  }
 });

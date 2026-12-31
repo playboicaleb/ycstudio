@@ -234,7 +234,7 @@ CREATE TABLE IF NOT EXISTS share_requests (
   id TEXT PRIMARY KEY,
   from_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   to_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  item_type TEXT NOT NULL, -- those of `shares`, or 'beat_page'
+  item_type TEXT NOT NULL, -- those of `shares`, 'beat_page' or 'beat'
   item_id TEXT NOT NULL,
   can INTEGER NOT NULL DEFAULT 0, -- `can_edit` or `can` of the row it becomes
   created INTEGER NOT NULL,
@@ -313,3 +313,35 @@ CREATE TABLE IF NOT EXISTS beat_stars (
   created INTEGER NOT NULL,
   PRIMARY KEY (user_id, key)
 );
+
+-- The bin ("Papelera", functions/_trash.js): what a user deleted, for 30 days. (Added 2026-12-31.)
+CREATE TABLE IF NOT EXISTS trash (
+  id TEXT PRIMARY KEY,
+  owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL, -- song, folder, sound, sound_folder, plugin, beat, page or voice
+  name TEXT NOT NULL,
+  data TEXT NOT NULL, -- JSON: where it was and who it was shared with, or the thing itself
+  created INTEGER NOT NULL -- when it was deleted
+);
+CREATE INDEX IF NOT EXISTS trash_owner ON trash(owner_id, created);
+-- The user's voice presets: the effects of a vocal track with their settings. (Added 2026-12-31.)
+CREATE TABLE IF NOT EXISTS voice_presets (
+  id TEXT PRIMARY KEY,
+  owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  data TEXT NOT NULL,
+  created INTEGER NOT NULL,
+  updated INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS voice_presets_owner ON voice_presets(owner_id);
+
+-- Parts of files kept in someone else's Drive that this user has in theirs too: they came with a beat they accepted.
+-- (Added 2026-12-31.)
+CREATE TABLE IF NOT EXISTS drive_copies (
+  hash TEXT NOT NULL REFERENCES blobs(hash) ON DELETE CASCADE,
+  idx INTEGER NOT NULL,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  file_id TEXT NOT NULL,
+  PRIMARY KEY (hash, idx, user_id)
+);
+CREATE INDEX IF NOT EXISTS drive_copies_user ON drive_copies(user_id);

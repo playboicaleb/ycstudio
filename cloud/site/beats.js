@@ -942,19 +942,13 @@ globalThis.ycBeats = (() => {
       flipStar(key);
       render();
     };
-    top.append(text, star, playButton(() => b));
+    const more = el("button", "bt-dots", "⋯", (e) => { e.stopPropagation(); beatMenu(S.place, group); });
+    more.setAttribute("aria-label", `Opciones de ${b.name}`);
+    top.append(text, ...(large ? [star] : []), playButton(() => b), ...(large ? [more] : []));
     const tags = el("div", "bt-tags");
     tags.append(el("i", b.type, TYPES[b.type]));
     if (group.some((r) => r.draft)) tags.append(el("i", "draft", "Borrador"));
-    const twin = el("button", "bt-twin", "Duplicar");
-    twin.addEventListener("click", async (e) => {
-      e.stopPropagation();
-      if (twin.disabled) return;
-      twin.disabled = true;
-      await duplicate(S.place, group.map((r) => [r, shown(r), shown(r) === r.draft])).catch(failed);
-      twin.disabled = false;
-    });
-    tags.append(twin);
+    if (!large) tags.append(star, more); // the name has the room above
     box.append(top, mini(b, large ? 2 : 1), tags);
     return box;
   }
@@ -1025,17 +1019,18 @@ globalThis.ycBeats = (() => {
         act("🎚  Nuevo género", newGenre);
         act("✏️  Cambiar el nombre", () => ask("Nombre de la página", place.page.name, async (name) => { await savePage(place.page, { name, genres: genresOf(place) }); await reload(); }));
         if (place.page.id !== "beats")
-          act("Borrar página", async () => {
-            try {
+          act("Borrar página", () => sheet(`¿Borrar «${place.page.name}» y sus beats?`, (sh, done) => {
+            sh.append(el("p", "bt-dim", "Lo puedes recuperar por 30 días en la Papelera."));
+            primary(sh, "Borrar", async () => {
               await api(`beats/pages/${place.page.id}`, "DELETE");
+              done();
               S.place = null;
               S.genre = null;
               delete localStorage.ycBeatPlace;
               await reload();
-            } catch (err) {
-              failed(err);
-            }
-          }, "danger");
+            });
+            item(sh, "Cancelar", done);
+          }), "danger");
       } else if (!place.copies)
         act("Dejar de ver esta página", async () => {
           try {
@@ -1101,13 +1096,14 @@ globalThis.ycBeats = (() => {
           line.append(el("i", can & bit ? "on" : ""));
           toggles.append(line);
         }
-        toggles.append(el("p", "bt-dim", "Si quita algo, a ti te sigue quedando guardado: lo vuelves a poner con el +."));
+        toggles.append(el("p", "bt-dim", "Si quita algo, queda 30 días en tu Papelera."));
       };
       draw();
       box.append(list, input, toggles);
       primary(box, "Compartir", async () => {
         const username = input.value.trim().replace(/^@/, "");
         if (!username) return input.focus();
+        if (can & 8) await complete(place, place.beats.filter((r) => !r.base));
         const { waiting } = await api("beats/shares", "POST", { page: place.page.id, username, can });
         close();
         toast(waiting ? `Le llegó a @${username} en Solicitudes ✓` : "Permisos guardados ✓");
@@ -1178,6 +1174,77 @@ globalThis.ycBeats = (() => {
   }
   // Another of each of `list` ([row, beat as it is shown, whether that is a draft]) on the same page, or in the
   // user's copies when they may not add there.
+  // What is done to a beat, or to the several under one name, without opening it.
+  function beatMenu(place, group) {
+    const b = shown(group[0]);
+    sheet(b.name, (box, close) => {
+      const act = (label, fn, cls) => item(box, label, async () => { close(); try { await fn(); } catch (err) { failed(err); } }, cls);
+      act("Poner en una canción", () => putSheet(clone(b), group[0]));
+      if (place.copies || may(place, "change")) act("Cambiar el nombre", () => renameSheet(place, group));
+      act("Duplicar", () => duplicate(place, group.map((r) => [r, shown(r), shown(r) === r.draft])));
+      if (place.own && sharable(group).length) act("Compartir", () => giveSheet(place, group)).append(el("small", "", "Tu amigo recibe también los sonidos"));
+      if (place.copies || may(place, "remove")) act("Borrar", () => deleteSheet(place, group), "danger").append(el("small", "", keptWords(place, group)));
+      item(box, "Cancelar", close);
+    });
+  }
+  function renameSheet(place, group) {
+    ask("Cambiar el nombre", shown(group[0]).name, async (name) => {
+      const to = { ...ownerOf(place), page: place.page.id };
+      for (const r of group) {
+        if (r.base) await api(`beats/${r.id}`, "PUT", { ...to, beat: { ...shown(r), name } });
+        else await api(`beats/${r.id}/name`, "PUT", { ...to, name });
+      }
+      if (S.rack && group.some((r) => r.id === S.rack.row.id)) S.rack.beat.name = name;
+      await reload();
+    });
+  }
+  // One that comes with the page is brought back with the +; a guest's removal goes to the owner's bin.
+  const keptWords = (place, group) => (group.every((r) => r.base) ? "Lo vuelves a poner con el +" : place.own ? "Lo puedes recuperar por 30 días" : `@${place.owner} lo puede recuperar por 30 días`);
+  function deleteSheet(place, group) {
+    sheet(`¿Borrar «${shown(group[0]).name}»${group.length > 1 ? ` y sus ${group.length} beats` : ""}?`, (box, close) => {
+      box.append(el("p", "bt-dim", `${keptWords(place, group)}.`));
+      primary(box, "Borrar", async () => {
+        for (const r of group) {
+          if (place.copies) await api(`beats/copies/${r.id}`, "DELETE");
+          else await api(`beats/${r.id}/remove`, "POST", { ...ownerOf(place), page: place.page.id });
+        }
+        close();
+        if (S.rack && group.some((r) => r.id === S.rack.row.id)) closeRack();
+        await reload();
+      });
+      item(box, "Cancelar", close);
+    });
+  }
+  // Those that come with the page everyone has.
+  const sharable = (group) => group.filter((r) => !r.base && r.data);
+  function giveSheet(place, group) {
+    ask(`Compartir «${shown(group[0]).name}»`, "", async (typed) => {
+      const username = typed.replace(/^@/, "");
+      await complete(place, sharable(group));
+      for (const r of sharable(group)) await api(`beats/${r.id}/share`, "POST", { page: place.page.id, username });
+      toast(`Le llegó a @${username} en Solicitudes ✓`, 4000);
+    }, { hint: "Usuario, por ejemplo lilsanfo", label: "Compartir" });
+  }
+  // Racks kept before their samples were get them from the user's songs, so that they sound wherever they go.
+  async function complete(place, rows) {
+    for (const r of rows) {
+      const old = parts(r.data ?? {}).filter((p) => p.snapshot && !p.samples);
+      if (!old.length || r.draft) continue;
+      try {
+        let found = 0;
+        for (const p of old) {
+          const { have, lost } = await samplesOf(p);
+          if (!lost.length) p.samples = [...have].map(([path, hash]) => ({ path, hash }));
+          found += have.size;
+        }
+        if (!found) continue;
+        if (place.copies) await api(`beats/copies/${r.id}`, "PUT", { beat: r.data });
+        else await api(`beats/${r.id}`, "PUT", { page: place.page.id, beat: r.data });
+      } catch (err) {
+        console.error(err); // it still goes, with its audio
+      }
+    }
+  }
   async function duplicate(place, list) {
     place = places.find((p) => p.key === place.key) ?? place; // an open rack holds the page as it was then
     const base = list[0][1].name.replace(/ \(copia( \d+)?\)$/, "").slice(0, 48);
@@ -1304,18 +1371,7 @@ globalThis.ycBeats = (() => {
     head.append(el("h2", "", rack.open !== null ? partName(beat, rack.open) : beat.name));
     if (may(place, "change") || rack.row.fresh) head.append(editorButton());
     if (place.copies || (may(place,"remove") && !rack.row.fresh)) {
-      head.append(el("button", "bt-dots word", place.copies ? "Borrar" : "Quitar", () =>
-        sheet(place.copies ? "¿Borrar esta copia?" : "¿Quitar este beat?", (sh, close) => {
-          if (!place.copies) sh.append(el("p", "bt-dim", "Lo vuelves a poner cuando quieras con el +."));
-          primary(sh, place.copies ? "Borrar" : "Quitar", async () => {
-            if (place.copies) await api(`beats/copies/${rack.row.id}`, "DELETE");
-            else await api(`beats/${rack.row.id}/remove`, "POST", { ...ownerOf(place), page: place.page.id });
-            close();
-            closeRack();
-            await reload();
-          });
-          item(sh, "Cancelar", close);
-        })));
+      head.append(el("button", "bt-dots word", "Borrar", () => deleteSheet(place, [rack.row])));
     }
     head.append(el("button", "bt-dots", "⋯", rackMenu));
     const body = el("div", "bt-body");
@@ -2062,14 +2118,9 @@ globalThis.ycBeats = (() => {
       if (edit) act("💾  Guardar mi copia", async () => { await saveCopy(); toast("Guardado en Mis copias ✓"); });
       if (edit && !row.fresh && place.own) act("🕘  Versiones anteriores", () => historySheet(row));
       if (place.own && !place.copies && row.draft && row.data) act("Botar el borrador", async () => { rack.dirty = false; await api(`beats/${row.id}`, "PUT", { page: place.page.id, beat: row.data }); await afterSave(row.id); });
-      if (place.copies) act("Borrar esta copia", async () => { await api(`beats/copies/${row.id}`, "DELETE"); closeRack(); await reload(); }, "danger");
-      else if (may(place, "remove") && !row.fresh)
-        act("Quitar de la página", async () => {
-          await api(`beats/${row.id}/remove`, "POST", { ...ownerOf(place), page: place.page.id });
-          closeRack();
-          toast(place.own ? "Quitado. Sigue en tu nube: está en el + ✓" : "Quitado de la página ✓", 4000);
-          await reload();
-        }, "danger");
+      if (!row.fresh && (place.copies || may(place, "change"))) act("✏️  Cambiar el nombre", () => guard(() => renameSheet(place, [row])));
+      if (!row.fresh && place.own && sharable([row]).length) act("👥  Compartir", () => giveSheet(place, [row]));
+      if (!row.fresh && (place.copies || may(place, "remove"))) act("Borrar", () => deleteSheet(place, [row]), "danger");
       item(box, "Cerrar", close);
     });
   }
@@ -2927,6 +2978,7 @@ globalThis.ycBeats = (() => {
   .bt-stack { background: #262b34; box-shadow: inset 0 0 0 1px #4b5563; margin-bottom: 12px; }
   .bt-stack::before, .bt-stack::after { content: ""; position: absolute; left: 0; right: 0; bottom: -5px; height: 30px; border: 1px solid #4b5563; border-top: 0; border-radius: 0 0 16px 16px; pointer-events: none; }
   .bt-stack::after { bottom: -10px; opacity: .5; }
+  .bt-item small { display: block; font-size: 13px; color: var(--dim); font-weight: 400; margin-top: 2px; }
   .bt-top { display: flex; gap: 8px; align-items: flex-start; margin-bottom: 10px; }
   .bt-top > div { flex: 1; min-width: 0; } .bt-top b { font-size: 15px; }
   .bt-mini { display: block; width: 100%; }
@@ -2934,7 +2986,7 @@ globalThis.ycBeats = (() => {
   .bt-tags { display: flex; gap: 6px; margin-top: 10px; }
   .bt-tags i { font-style: normal; font-size: 12px; font-weight: 700; border-radius: 999px; padding: 4px 10px; background: #143733; color: #7ce9d3; }
   .bt-tags i.general { background: var(--pink); color: #fff; } .bt-tags i.replica { background: #4a2a12; color: #ffb27d; }
-  .bt-tags { align-items: center; flex-wrap: wrap; } .bt .bt-twin { margin-left: auto; background: #262a32; color: #c9d0db; border-radius: 999px; padding: 6px 12px; font-size: 13px; font-weight: 600; } .bt-twin:disabled { opacity: .5; }
+  .bt-tags { align-items: center; flex-wrap: wrap; } .bt-tags .bt-round { margin-left: auto; } .bt-card .bt-dots { min-width: 40px; min-height: 40px; }
   .bt-tags i.draft { background: #3a3f49; color: #dfe4ec; }
   .bt .bt-play { width: 36px; height: 36px; border-radius: 50%; background: #fff; flex: none; position: relative; }
   .bt-play::before { content: ""; position: absolute; left: 14px; top: 11px; border: 7px solid transparent; border-left: 11px solid #101114; border-right: 0; }

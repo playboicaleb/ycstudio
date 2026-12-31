@@ -124,6 +124,12 @@
   .progress .row { display: flex; justify-content: space-between; margin-top: 8px; font-size: 14px; color: var(--dim); }
   .progress .row b { color: var(--text); font-variant-numeric: tabular-nums; }
   .sheet .note.pad { padding: 8px 18px 0; margin: 0; }
+  .bin { position: fixed; inset: 0; z-index: 16; background: var(--bg); overflow-y: auto; padding: env(safe-area-inset-top) 0 calc(24px + env(safe-area-inset-bottom)); }
+  .bin > * { max-width: 720px; margin-inline: auto; } .bin button { touch-action: manipulation; }
+  .bin-head { display: flex; align-items: center; gap: 4px; padding: 10px 8px 4px; } .bin-head button { width: 44px; height: 44px; border: 0; background: none; font-size: 30px; line-height: 1; } .bin-head h1 { font-size: 20px; }
+  .bin-chips { display: flex; gap: 8px; overflow-x: auto; padding: 8px 18px; scrollbar-width: none; } .bin-chips button { flex: none; height: 44px; padding: 0 16px; border: 0; border-radius: 22px; background: #232730; font-weight: 600; font-size: 14px; } .bin-chips button.on { background: #f2f4f7; color: #0f1115; }
+  .bin-list { padding: 6px 18px; } .bin-row { display: flex; align-items: center; gap: 13px; min-height: 60px; padding: 5px 0; } .bin-row .cover { width: 48px; height: 48px; border-radius: 12px; font-size: 21px; } .bin-row .answer { min-height: 44px; padding: 0 15px; }
+  .bin-empty { display: block; margin: 18px auto 0; min-height: 48px; padding: 0 20px; border: 0; background: none; color: #ff6f88; font-weight: 700; font-size: 15px; }
   /* Plugins (plugins.js) */
   #plugins { max-width: 1160px; margin: auto; padding: 0 16px 20px; }
   #plugins h2, .yp h2 { font-size: 18px; margin: 26px 0 10px; }
@@ -441,7 +447,7 @@
   }
   const REQUESTS = {
     song: ["🎵", "la canción", "shared"], folder: ["📁", "la carpeta", "shared"], sound: ["🔊", "el sonido", "shared"],
-    sound_folder: ["🥁", "la carpeta de sonidos", "shared"], plugin: ["🎹", "el plugin", "plugins"], beat_page: ["🎚", "la página de beats", "beats"],
+    sound_folder: ["🥁", "la carpeta de sonidos", "shared"], plugin: ["🎹", "el plugin", "plugins"], beat_page: ["🎚", "la página de beats", "beats"], beat: ["🥁", "el beat", "beats"],
   };
   function requestRows({ requests }, list) {
     for (const r of requests) {
@@ -459,7 +465,7 @@
       const sub = document.createElement("div");
       sub.className = "sub";
       const edit = r.type === "beat_page" ? r.can & 7 : r.can;
-      sub.textContent = `@${r.from} te comparte ${what}${edit ? " y puedes cambiarla" : ""}`.replace(/(el sonido|el plugin) y puedes cambiarla/, "$1 y puedes cambiarlo");
+      sub.textContent = `@${r.from} te comparte ${what}${edit ? " y puedes cambiarla" : ""}`.replace(/(el sonido|el plugin|el beat) y puedes cambiarla/, "$1 y puedes cambiarlo");
       main.append(title, sub);
       const answer = (label, method, done, yes) => {
         const b = document.createElement("button");
@@ -468,8 +474,9 @@
         b.addEventListener("click", async () => {
           li.querySelectorAll("button").forEach((x) => (x.disabled = true));
           try {
-            await api(`requests/${enc(r.id)}`, { method });
-            toast(done);
+            const { sounds } = await api(`requests/${enc(r.id)}`, { method });
+            toast(sounds ? `${done}, y sus sonidos en Sonidos` : done, 4000);
+            if (yes) loadImports();
           } catch (err) {
             toast(err.message);
           }
@@ -502,7 +509,7 @@
     card.innerHTML = '<div class="head"><b></b><button type="button"></button></div><div class="progress"><div class="bar"><i></i></div><div class="row"><span></span><b></b></div></div>';
     const button = card.querySelector("button");
     let now = job;
-    const moves = /^(move|tidy|sweep)-/.test(job.id);
+    const moves = /^(move|tidy|sweep|keep)-/.test(job.id);
     const update = (next) => {
       // Answers may come out of order.
       if (next.state === now.state && next.done + next.skipped < now.done + now.skipped) return;
@@ -546,6 +553,7 @@
       finish();
       if (job.id.startsWith("tidy-")) return toast(now.skipped ? "Algunos archivos de tu Drive quedaron sin ordenar. Se intenta otra vez solo." : "Tu Drive está ordenado ✓", 5000);
       if (job.id.startsWith("sweep-")) return toast(now.skipped ? "Algunos archivos que nada usa no se pudieron borrar de tu Drive." : "Tu Drive quedó limpio ✓", 5000);
+      if (job.id.startsWith("keep-")) return toast(now.skipped ? "Algunos sonidos no se pudieron copiar a tu Drive." : "Los sonidos ya están en tu Drive ✓", 5000);
       if (moves) return toast(now.skipped ? "Una parte de tus sonidos no se pudo mover y sigue en YC Studio. Toca Mover otra vez." : "Tus sonidos están en tu Drive ✓", 6000);
       toast(`${now.name}: ${now.done} sonidos guardados ✓${now.skipped ? ` (${now.skipped} no se pudieron bajar)` : ""}`, 6000);
       if (state.kind === "sounds") load();
@@ -808,7 +816,7 @@
         });
         item(box, "Borrar", () => {
           close();
-          confirmSheet(`¿Borrar "${p.name}"? Las canciones que ya lo usan no cambian.`, "Borrar plugin", async () => {
+          confirmSheet(`¿Borrar "${p.name}"? Las canciones que ya lo usan no cambian. ${KEPT}`, "Borrar plugin", async () => {
             await api(`sound-folders/${enc(p.id)}`, { method: "DELETE" });
             load();
           });
@@ -1720,7 +1728,7 @@
       });
       if (mine) item(box, "Borrar", () => {
         close();
-        confirmSheet(`¿Borrar "${s.name}"? No se puede deshacer.`, "Borrar canción", async () => {
+        confirmSheet(`¿Borrar "${s.name}"? ${KEPT}`, "Borrar canción", async () => {
           await api(`songs/${enc(s.id)}`, { method: "DELETE" });
           load();
         });
@@ -1769,7 +1777,7 @@
         item(box, "Compartir", () => { close(); shareSheet("folder", f); });
         item(box, "Borrar", () => {
           close();
-          confirmSheet(`¿Borrar "${f.name}" y todo lo que tiene dentro? No se puede deshacer.`, "Borrar carpeta", async () => {
+          confirmSheet(`¿Borrar "${f.name}" y todo lo que tiene dentro? ${KEPT}`, "Borrar carpeta", async () => {
             await api(`folders/${enc(f.id)}`, { method: "DELETE" });
             load();
           });
@@ -1795,7 +1803,7 @@
         item(box, "Compartir", () => { close(); shareSheet("sound_folder", f); });
         item(box, "Borrar", () => {
           close();
-          confirmSheet(`¿Borrar "${f.name}" y todos sus sonidos? No se puede deshacer.`, "Borrar carpeta", async () => {
+          confirmSheet(`¿Borrar "${f.name}" y todos sus sonidos? ${KEPT}`, "Borrar carpeta", async () => {
             await api(`sound-folders/${enc(f.id)}`, { method: "DELETE" });
             load();
           });
@@ -1825,7 +1833,7 @@
       item(box, "Descargar", () => { close(); download(`api/blobs/${s.hash}`, s.name); });
       if (mine) item(box, "Borrar", () => {
         close();
-        confirmSheet(`¿Borrar "${s.name}"?`, "Borrar sonido", async () => {
+        confirmSheet(`¿Borrar "${s.name}"? ${KEPT}`, "Borrar sonido", async () => {
           await api(`sounds/${enc(s.id)}`, { method: "DELETE" });
           load();
         });
@@ -1949,6 +1957,7 @@
     sheet(`@${state.user.username}`, (box, close) => {
       if (state.away) return item(box, "Cerrar", close);
       item(box, "Google Drive", () => { close(); googleSheet(); });
+      item(box, "Papelera", () => { close(); openBin(); });
       item(box, "Cerrar sesión", async () => {
         await api("logout", { method: "POST" });
         location.href = "./";
@@ -1957,6 +1966,64 @@
     }),
   );
   addEventListener("pageshow", (e) => e.persisted && state.user && load());
+
+  // ---- The bin: what was deleted, for 30 days ----
+  const KEPT = "Lo puedes recuperar por 30 días en la Papelera.";
+  const BIN = {
+    song: ["Proyectos", "Proyecto", "♪"], folder: ["Proyectos", "Carpeta", "📁"], beat: ["Beats", "Beat", "▦"], page: ["Beats", "Página de beats", "▦"],
+    plugin: ["Plugins", "Plugin", "🎹"], voice: ["Plugins", "Preset", "🎤"], sound: ["Sonidos", "Sonido", "🔊"], sound_folder: ["Sonidos", "Carpeta de sonidos", "🥁"],
+  };
+  function openBin() {
+    const page = document.createElement("section");
+    page.className = "bin";
+    const el = (tag, cls, text, action) => {
+      const e = document.createElement(tag);
+      e.className = cls;
+      e.textContent = text ?? "";
+      if (action) e.addEventListener("click", action);
+      return e;
+    };
+    const head = el("div", "bin-head");
+    const back = el("button", "", "‹", () => { page.remove(); load(); });
+    back.setAttribute("aria-label", "Volver");
+    head.append(back, el("h1", "", "Papelera"));
+    const chips = el("div", "bin-chips");
+    const list = el("div", "bin-list");
+    page.append(head, chips, list);
+    document.body.append(page);
+    let items = null, only = "Todo";
+    const draw = () => {
+      chips.replaceChildren(...["Todo", "Proyectos", "Beats", "Plugins", "Sonidos"].map((c) => el("button", c === only ? "on" : "", c, () => { only = c; draw(); })));
+      const seen = items.filter((i) => only === "Todo" || BIN[i.kind][0] === only);
+      list.replaceChildren(...seen.map((i) => {
+        const row = el("div", "bin-row");
+        const text = el("div", "main");
+        text.append(el("div", "title", i.name), el("div", "sub", `${BIN[i.kind][1]}${i.beats ? ` con ${i.beats} ${i.beats === 1 ? "beat" : "beats"}` : ""} · ${i.days === 1 ? "queda 1 día" : `quedan ${i.days} días`}`));
+        const again = el("button", "answer", "Recuperar", async () => {
+          again.disabled = true;
+          try {
+            await api(`trash/${enc(i.id)}`, { method: "POST" });
+            items = items.filter((x) => x !== i);
+            draw();
+            toast(`${i.name}: recuperado ✓`);
+          } catch (err) {
+            again.disabled = false;
+            toast(err.message);
+          }
+        });
+        row.append(el("div", "cover folder", BIN[i.kind][2]), text, again);
+        return row;
+      }));
+      if (!seen.length) list.append(el("p", "empty", "Aquí no hay nada. Lo que borres se queda 30 días."));
+      if (items.length) list.append(el("button", "bin-empty", "Vaciar la papelera", () =>
+        confirmSheet("¿Vaciar la papelera? Esto sí es para siempre.", "Borrar todo para siempre", async () => {
+          while ((await api("trash", { method: "DELETE" })).more);
+          items = [];
+          draw();
+        })));
+    };
+    api("trash").then((d) => { items = d.items; draw(); }, (err) => { list.append(el("p", "empty", err.message)); });
+  }
 
   // ---- The user's own Drive as the store of their sounds ----
   const gigas = (n) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.round(n / 1e6)} MB`);
