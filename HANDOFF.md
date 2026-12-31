@@ -268,6 +268,11 @@ Songs in the user's Drive too (2026-12-28): `cloud/functions/_songs.js`, `api/aw
   offered after the app closed without leaving (C2d). New tables: `song_info`, `song_versions`, `pictures`, `user_info`.
 - **C2c, live editing (web, on `bugs-2`)**: `src/app/live/session.rs` is the engine (what changed goes as patches), the page's
   `ycLive` (`cloud/site/studio-bar.js`) carries it to the relay `cloud/live-relay/` (its own Worker: `deploy.sh`).
+- **C2c, live editing in the Mac app (on `bugs-2`)**: `src/app/cloud/room.rs` is the app's side of the same session: a
+  thread with the relay's socket (`YC_LIVE` at build time moves it), the song's own `Wire` for each room, sounds up and
+  down by the API. Who is here shows at the foot of the menu; the last one out leaves the version. Tried on Linux, app
+  and browser in one song against the local API and relay: changes both ways, named cursors, undo of only one's own,
+  and one version whoever leaves last. Not tried on a real Mac.
 - **B7/C10/C3, the studio's panels (on `bugs-2`)**: `cloud/site/panels.js` draws "Agregar pista", Plugins (tiles, categories,
   search over all, play with the track's own notes) and "Preset de voz"; `src/app/panels.rs` does what they ask (JSON). In the
   Mac app they open in the pane beside the song (`ycPane.panel`, `Said::act`), from the channel rack's buttons and "+"; only

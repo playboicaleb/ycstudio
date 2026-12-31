@@ -241,6 +241,7 @@ pub(crate) struct Session {
 
 impl Session {
     /// Where the platform leaves and takes what the session says.
+    #[cfg(any(target_arch = "wasm32", test))]
     pub fn wire(&mut self) -> Arc<Mutex<Wire>> {
         self.wire.get_or_insert_default().clone()
     }

@@ -5,6 +5,7 @@ mod api;
 mod bank;
 pub(super) use bank::Ask;
 mod pane;
+mod room;
 use super::capture::{Alike, Captured, Whose};
 use super::*;
 use crate::plugins::{self, PluginKind};
@@ -108,6 +109,8 @@ struct Polled {
     save_failed: bool,
     /// A save the user asked for is done.
     saved: bool,
+    /// Any save is done.
+    kept: bool,
     /// A recorded plugin that is in the account now.
     uploaded: Option<String>,
 }
@@ -158,6 +161,10 @@ pub(super) struct Cloud {
     leaving: Option<Action>,
     /// The song was left: once it is saved, this visit becomes a version of its cloud song.
     version_due: bool,
+    /// The room of the open song, with the others who have it open.
+    room: Option<room::Room>,
+    /// Somebody else has been in the open song since this app opened it: the cloud's copy may be one of theirs.
+    lived: bool,
     /// The version on its way, answered with the id of its song.
     versioning: Option<Receiver<String>>,
     /// The cloud is away, so the library is the user's Drive, which the page cannot show here.
@@ -582,6 +589,7 @@ impl Cloud {
                         self.unsaved_new = false;
                     }
                     polled.saved = explicit;
+                    polled.kept = true;
                     if explicit || self.status.starts_with("No se pudo guardar") {
                         let at = if in_drive { "tu Drive" } else { "la nube" };
                         self.status = format!("Guardado en {at}: {name}");
@@ -709,6 +717,9 @@ impl HoneydewApp {
             self.files
                 .flash(format!("«{name}» está listo en tu celular, en Plugins"));
         }
+        if polled.kept {
+            self.room_saved();
+        }
         if polled.saved {
             self.files.flash("Guardado en la nube");
         }
@@ -718,6 +729,7 @@ impl HoneydewApp {
         if self.cloud.ready.is_some() && self.cloud.leaving.is_none() {
             self.cloud.leaving = Some(Action::Open);
         }
+        self.room_frame(ctx);
         self.cloud_leave(ctx);
         self.cloud_autosave(ctx);
         self.leave_version(ctx);
@@ -728,6 +740,21 @@ impl HoneydewApp {
         if !self.cloud.home {
             self.imitating_ui(ctx);
             if matches!(self.nav.overlays.last(), Some(Overlay::MainMenu(_))) {
+                let others = self.others_here();
+                if !others.is_empty() {
+                    // The top of the menu has no room for names.
+                    egui::Area::new("cloud others here".into())
+                        .anchor(egui::Align2::RIGHT_BOTTOM, [-16., -16.])
+                        .order(egui::Order::Foreground)
+                        .show(ctx, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label("Contigo en esta canción:");
+                                for (name, color) in others {
+                                    ui.colored_label(color, format!("● {name}"));
+                                }
+                            });
+                        });
+                }
                 egui::Area::new("cloud library button".into())
                     // Left of the menu's close button.
                     .anchor(egui::Align2::RIGHT_TOP, [-60., 16.])
@@ -1573,6 +1600,7 @@ impl HoneydewApp {
                 // Only a song that opened whole saves back: a failed or partial open never overwrites the cloud's.
                 if complete {
                     self.cloud.bound = Some(meta);
+                    self.cloud.lived = false;
                     self.cloud.had_clips = has_clips(&self.song);
                 } else {
                     self.cloud.status =
@@ -1659,15 +1687,23 @@ impl HoneydewApp {
         if !self.cloud.version_due || self.cloud.saving.is_some() {
             return;
         }
+        let Some(stays) = self.leave_room(ctx) else {
+            return;
+        };
         if self.files.modified() && self.cloud.saves() && !self.cloud.failed {
             return self.cloud_save(ctx, false);
         }
         self.cloud.version_due = false;
+        self.cloud.room = None;
         let song = (self.cloud.bound.as_ref()).filter(|s| s.access != "read" && s.drive.is_none());
         if let Some(song) = song
             && !self.files.modified()
         {
             let id = song.id.clone();
+            // The last one to leave makes it.
+            if stays {
+                return self.cloud.show_project(&id);
+            }
             self.cloud.versioning = self.cloud.ask(ctx, move |api| {
                 if let Err(err) = api.keep_version(&id) {
                     eprintln!("version: {err}");
@@ -1699,6 +1735,7 @@ impl HoneydewApp {
         let cloud = &self.cloud;
         match self.files.modified() {
             _ if cloud.saving.is_some() => "Guardando…",
+            true if self.others_save() => "Guardado en la nube",
             true if cloud.saves() && cloud.failed => "No se pudo guardar",
             true if cloud.saves() => "Por guardar…",
             true => "Cambios sin guardar",
@@ -1718,6 +1755,9 @@ impl HoneydewApp {
                 title = format!("{title} · {part}");
             }
         }
+        for (name, _) in self.others_here() {
+            title += &format!(" · {name}");
+        }
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         if self.discord.live() {
             title += " · En vivo en Discord";
@@ -1730,7 +1770,8 @@ impl HoneydewApp {
 
     fn cloud_autosave(&mut self, ctx: &egui::Context) {
         let cloud = &self.cloud;
-        if cloud.saving.is_some() || !cloud.saves() || !self.files.modified() {
+        if cloud.saving.is_some() || !cloud.saves() || !self.files.modified() || self.others_save()
+        {
             return;
         }
         let waited = ctx.input(|i| i.time) - cloud.last_save;
@@ -1776,8 +1817,9 @@ impl HoneydewApp {
         self.files.saved();
         self.cloud.had_clips = clips;
         self.cloud.save_generation = self.cloud.generation;
+        let lived = self.lived();
         self.cloud.saving = Some(spawn(ctx, move || {
-            api.save(target, folder, name, bytes, sounds)
+            api.save(target, folder, name, bytes, sounds, lived.as_deref())
                 .map(|song| Reply::Saved(song, explicit))
         }));
     }

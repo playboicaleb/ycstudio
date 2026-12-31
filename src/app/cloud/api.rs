@@ -527,6 +527,23 @@ impl Api {
         Ok(bytes)
     }
 
+    /// The key of the room of those who have the song `id` open.
+    pub fn room(&self, id: &str) -> Result<String> {
+        #[derive(Deserialize)]
+        struct Found {
+            room: String,
+        }
+        let found: Found = send(self.client.get(format!("{BASE}/songs/{id}/room")))?.json()?;
+        Ok(found.room)
+    }
+
+    /// A file of a song edited together, in the cloud under the hash given back.
+    pub fn share_sound(&self, path: &str, bytes: Vec<u8>) -> Result<String> {
+        let sounds = Sounds::from([(path.to_owned(), bytes)]);
+        let sent = self.upload_sounds(&sounds)?;
+        Ok(sent.into_iter().next().ok_or("Sin sonido")?.hash)
+    }
+
     pub fn open(&self, id: &str) -> Result<(SongInfo, String, Vec<u8>)> {
         self.either(|| self.cloud_open(id), || self.drive_open(id))
     }
@@ -790,6 +807,8 @@ impl Api {
         Ok(())
     }
 
+    /// `lived`: others have had the song open too, and it is as of this change of theirs (`x-live`), or empty for one
+    /// made after they left. What they saved meanwhile is in it.
     pub fn save(
         &self,
         target: Option<SongInfo>,
@@ -797,12 +816,13 @@ impl Api {
         name: String,
         data: Vec<u8>,
         sounds: Sounds,
+        lived: Option<&str>,
     ) -> Result<SongInfo> {
         if data.is_empty() || data.len() > LIMIT {
             return Err("Tamaño de proyecto no válido".into());
         }
         self.either(
-            || self.cloud_save(target.clone(), &folder, &name, &data, &sounds),
+            || self.cloud_save(target.clone(), &folder, &name, &data, &sounds, lived),
             || self.drive_save(target.clone(), &folder, &name, &data, &sounds),
         )
     }
@@ -960,6 +980,7 @@ impl Api {
         name: &str,
         data: &[u8],
         sounds: &Sounds,
+        lived: Option<&str>,
     ) -> Result<SongInfo> {
         let mut manifest = self.upload_sounds(sounds)?;
         let song = if let Some(previous) = target {
@@ -971,9 +992,15 @@ impl Api {
                 Some(visit) => self.brought_in(&previous, visit)?,
                 None => self.song(&previous.id)?,
             };
+            if lived.is_some() {
+                // One of theirs may still be on its way here.
+                let others = (latest.sounds.iter()).filter(|s| !sounds.contains_key(&s.path));
+                manifest.extend(others.cloned());
+            }
+            let alone = previous.drive.is_none() && lived.is_none();
             if latest.access == "read"
-                || previous.drive.is_none() && latest.updated != previous.updated
-                || previous.drive.is_none() && latest.sounds != previous.sounds
+                || alone && latest.updated != previous.updated
+                || alone && latest.sounds != previous.sounds
             {
                 return Err(
                     "La canción cambió en la nube. Guarda una copia o vuelve a abrirla.".into(),
@@ -991,7 +1018,11 @@ impl Api {
             .song
         };
         let url = format!("{BASE}/songs/{}", song.id);
-        send(self.client.put(format!("{url}/file")).body(data.to_vec()))?;
+        let mut put = self.client.put(format!("{url}/file")).body(data.to_vec());
+        if let Some(live) = lived.filter(|l| !l.is_empty()) {
+            put = put.header("x-live", live);
+        }
+        send(put)?;
         send(
             self.client
                 .put(format!("{url}/sounds"))
@@ -1041,6 +1072,7 @@ mod tests {
             "Old Nav".into(),
             flm("uno"),
             sounds(&["a"]),
+            None,
         ))
         .unwrap();
         assert!(song.drive.is_none());
@@ -1063,10 +1095,26 @@ mod tests {
             "x".into(),
             flm("dos"),
             two.clone(),
+            None,
         ))
         .unwrap();
-        let saved = (again.save(Some(saved), String::new(), "x".into(), flm("tres"), two)).unwrap();
-        let fresh = again.save(None, String::new(), "Nueva".into(), flm("n"), Sounds::new());
+        let saved = (again.save(
+            Some(saved),
+            String::new(),
+            "x".into(),
+            flm("tres"),
+            two,
+            None,
+        ))
+        .unwrap();
+        let fresh = again.save(
+            None,
+            String::new(),
+            "Nueva".into(),
+            flm("n"),
+            Sounds::new(),
+            None,
+        );
         let fresh = fresh.unwrap();
         // Signed out: in by the browser.
         let page = |url: String| {
@@ -1085,6 +1133,7 @@ mod tests {
             "x".into(),
             flm("cuatro"),
             sounds(&["b"]),
+            None,
         ))
         .unwrap();
         assert!(saved.drive.is_none() && saved.sounds.len() == 1);

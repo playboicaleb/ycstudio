@@ -131,6 +131,8 @@ pub(crate) fn undo(redo: bool) -> bool {
     if connected {
         web::undo(redo);
     }
+    #[cfg(not(any(target_arch = "wasm32", test)))]
+    let _ = redo;
     connected
 }
 
@@ -220,6 +222,7 @@ impl HoneydewApp {
     }
 
     /// The canonical shared song, unless the last frame was busy: then the next quiet frame reports it again.
+    #[cfg(any(target_arch = "wasm32", test))]
     pub(crate) fn live_checkpoint(&self) -> Result<Vec<u8>, Conflict> {
         let busy = LIVE.with_borrow_mut(|live| {
             if live.busy {
