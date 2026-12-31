@@ -24,6 +24,17 @@ struct Said {
     into: Option<String>,
     /// A recorded preset for a song.
     plugin: Option<Preset>,
+    /// The cloud song with this id opens in the editor.
+    open: Option<String>,
+    /// What the library makes with a file of this Mac: `beat`.
+    create: Option<String>,
+    /// The cloud song with this id went back to an earlier version: what the editor has of it is the past.
+    restored: Option<String>,
+    /// A file to keep on this Mac: its name and its bytes in base64.
+    save: Option<(String, String)>,
+    /// The cloud does not answer.
+    #[serde(default)]
+    away: bool,
     /// The column over the song is done, with these last words for the user.
     closed: Option<String>,
 }
@@ -64,6 +75,20 @@ impl Cloud {
         cfg!(target_os = "macos") && self.pane.failed.is_none()
     }
 
+    /// Whether the page is the whole library here: only the user's Drive, with the cloud away, is the app's to show.
+    pub(super) fn whole_page(&self) -> bool {
+        self.in_page() && !self.page_away && self.api.as_ref().is_some_and(|api| !api.drive_only())
+    }
+
+    /// The page shows the song `id`, which was just left.
+    #[cfg_attr(not(target_os = "macos"), expect(unused_variables))]
+    pub(super) fn show_project(&mut self, id: &str) {
+        #[cfg(target_os = "macos")]
+        if self.whole_page() {
+            self.pane.waiting = Some(format!("ycPane.project({})", serde_json::Value::from(id)));
+        }
+    }
+
     /// The page lists the plugins again, if it is showing them.
     pub(super) fn list_page(&mut self) {
         #[cfg(target_os = "macos")]
@@ -97,6 +122,7 @@ fn tab_of(name: &str) -> Option<Tab> {
         "beats" => Some(Tab::Beats),
         "requests" => Some(Tab::Requests),
         "plugins" => Some(Tab::Plugins),
+        "mine" | "folders" | "sounds" | "shared" | "voice" => Some(Tab::Projects),
         _ => None,
     }
 }
@@ -106,7 +132,8 @@ fn name_of(tab: Tab) -> &'static str {
     match tab {
         Tab::Requests => "requests",
         Tab::Plugins => "plugins",
-        _ => "beats",
+        Tab::Beats => "beats",
+        _ => "mine",
     }
 }
 
@@ -194,7 +221,7 @@ impl HoneydewApp {
         if pane.page.is_none() {
             let (sent, heard) = channel();
             let wake = ctx.clone();
-            let query = format!("?tab={}&into=1", name_of(tab));
+            let query = format!("?tab={}&into=1&all=1", name_of(tab));
             let hear = move |message| {
                 let _ = sent.send(message);
                 wake.request_repaint();
@@ -227,7 +254,36 @@ impl HoneydewApp {
             if !opened && self.cloud.home && tab_of(name_of(self.cloud.tab)) == Some(self.cloud.tab)
             {
                 self.cloud.tab = tab;
+                if tab == Tab::Plugins && self.cloud.plugins.is_none() {
+                    // What only the Mac shows of them: its installed ones, the friends' requests.
+                    self.cloud.list(ctx, String::new());
+                }
             }
+        }
+        if said.away && !self.cloud.page_away {
+            self.cloud.page_away = true;
+            self.cloud.show_tab(ctx, Tab::Projects);
+        }
+        if let Some(id) = said.restored
+            && self.cloud.bound.as_ref().is_some_and(|song| song.id == id)
+        {
+            self.files.saved();
+            (self.cloud.bound, self.cloud.unsaved_new) = (None, false);
+        }
+        if let Some(id) = said.open {
+            match &self.cloud.bound {
+                // It is the one in the editor, with what it may not have saved yet.
+                Some(song) if song.id == id && song.drive.is_none() => self.cloud.home = false,
+                _ => self.cloud.open_song(ctx, id),
+            }
+            ctx.request_repaint();
+        }
+        if said.create.as_deref() == Some("beat") {
+            self.cloud.leaving = Some(Action::Beat);
+            self.cloud_leave(ctx);
+        }
+        if let Some((name, data)) = said.save {
+            self.keep_file(&name, &data);
         }
         if let Some(asked) = said.asked {
             self.cloud.asked = asked;
@@ -268,15 +324,20 @@ impl HoneydewApp {
             self.cloud.home = false;
             return;
         }
-        let Some(api) = self.cloud.api.clone() else {
+        self.cloud.beat_into = Some((id.clone(), beat));
+        self.cloud.open_song(ctx, id);
+    }
+
+    /// A file of the page goes where the user picks.
+    fn keep_file(&mut self, name: &str, data: &str) {
+        let Some(path) = rfd::FileDialog::new().set_file_name(name).save_file() else {
             return;
         };
-        self.cloud.beat_into = Some((id.clone(), beat));
-        self.cloud.start(ctx, move || {
-            api.open(&id)
-                .map(|(song, name, data)| Reply::Open(song, name, data))
-        });
-        self.cloud.status = "Abriendo…".into();
+        let kept = (STANDARD.decode(data).map_err(|err| err.to_string()))
+            .and_then(|data| std::fs::write(&path, data).map_err(|err| err.to_string()));
+        if let Err(why) = kept {
+            self.files.message = Some(vec!["No se pudo guardar el archivo".into(), why]);
+        }
     }
 
     /// `Usar en una canción` of a recorded preset: kept on this Mac, then in the open song or a new one.
@@ -312,7 +373,7 @@ mod tests {
     fn the_page_messages_are_read() {
         let said = |text: &str| serde_json::from_str::<Said>(text).unwrap();
         let tab = said(r#"{"tab":"requests"}"#).tab.unwrap();
-        assert!(tab_of(&tab) == Some(Tab::Requests) && tab_of("mine").is_none());
+        assert!(tab_of(&tab) == Some(Tab::Requests) && tab_of("mine") == Some(Tab::Projects));
         assert_eq!(said(r#"{"asked":2}"#).asked, Some(2));
         let new = said(r#"{"song":"Dark","beat":"QQ=="}"#);
         assert_eq!(
@@ -328,6 +389,11 @@ mod tests {
         assert!(used.fresh && used.name == "Warm" && used.source == "Hybrid 3");
         assert_eq!(used.files, [("Warm.sfz".to_owned(), "QQ==".to_owned())]);
         assert!(tab_of("plugins") == Some(Tab::Plugins));
+        let out = said(r#"{"open":"a","save":["a.mp3","QQ=="]}"#);
+        assert_eq!(out.open.as_deref(), Some("a"));
+        assert_eq!(out.save.unwrap().0, "a.mp3");
+        assert!(said(r#"{"away":true}"#).away && !new.away && new.restored.is_none());
+        assert!(new.create.is_none());
         assert_eq!(said(r#"{"closed":""}"#).closed.as_deref(), Some(""));
     }
 }

@@ -603,6 +603,10 @@ impl Api {
         if send(back).is_ok() {
             song = self.song(id)?;
         }
+        if song.size == 0 && song.access != "read" {
+            let name = song.name.clone();
+            return Ok((song, name, Vec::new()));
+        }
         if song.size == 0 || !matches!(song.ext.as_str(), "flm" | "zip" | "flp" | "mid") {
             return Err("Esta canción no contiene un proyecto compatible".into());
         }
@@ -784,6 +788,12 @@ impl Api {
             || self.cloud_save(target.clone(), &folder, &name, &data, &sounds),
             || self.drive_save(target.clone(), &folder, &name, &data, &sounds),
         )
+    }
+
+    /// What changed in the song `id` since its last version becomes one.
+    pub fn keep_version(&self, id: &str) -> Result<()> {
+        let url = format!("{BASE}/songs/{id}/versions");
+        send(self.client.post(url).json(&json!({}))).map(drop)
     }
 
     /// Has the cloud take in `song` as the Drive has it. It is another song when the cloud's changed since.

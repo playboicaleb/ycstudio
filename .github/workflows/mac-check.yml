@@ -1,0 +1,19 @@
+# Whether an unpublished branch still compiles for the Mac. It publishes nothing.
+name: Mac check
+on:
+  push:
+    branches: [bugs-2]
+    paths: ["**/*.rs", "**/Cargo.toml", "Cargo.lock", ".github/workflows/mac-check.yml"]
+permissions:
+  contents: read
+concurrency:
+  group: mac-check-${{ github.ref_name }}
+  cancel-in-progress: true
+jobs:
+  check:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check --target aarch64-apple-darwin --bins

@@ -87,8 +87,8 @@
   @media (max-width: 430px) { .tabs { gap: 0; justify-content: space-between; } .tab { font-size: min(15px, 3.8vw); } }
   .who { display: flex; align-items: center; gap: 12px; }
   /* In the Mac app: what is around the section is the app's, and over a song the sheets are all there is. */
-  .pane #app > header, .pane .tabs, .pane .toolbar, .pane #imports, .pane .dock, .pane-bar { display: none !important; }
-  .pane #app { padding-top: 0; }
+  .pane:not(.whole) #app > header, .pane:not(.whole) .tabs, .pane:not(.whole) .toolbar, .pane:not(.whole) #imports, .pane:not(.whole) .dock, .aside .dock, .pane .pj-out, .pane-bar { display: none !important; }
+  .pane:not(.whole) #app { padding-top: 0; }
   .pane .bt-wide.bt-page { height: 100vh; }
   .aside #app, .aside .bt-rack:not(.bt-keep) { display: none !important; }
   .aside .pane-bar { display: flex !important; align-items: center; justify-content: space-between; position: fixed; inset: 0 0 auto; height: 52px; padding: 0 16px; font-size: 18px; z-index: 50; }
@@ -389,6 +389,7 @@
 
   // ---- The cloud away (functions/_songs.js): the songs in the user's own Drive, to open and to make ----
   async function goAway(why, signedOut = false) {
+    if (globalThis.ycPane?.open) return ycPane.away();
     try {
       const { user, songs } = await (await ycLib.away("songs")).json();
       Object.assign(state, { user, away: songs, tab: "mine", kind: "songs", folder: null });
@@ -433,7 +434,7 @@
           note.textContent = "Se desconectó tu Google Drive: tus canciones nuevas no se están copiando ahí. ";
           const again = document.createElement("button");
           again.textContent = "Conectar otra vez";
-          again.addEventListener("click", () => (location.href = "api/google/connect"));
+          again.addEventListener("click", () => (globalThis.ycPane ? toast("Conéctalo desde ycstudio.pages.dev en tu navegador", 6000) : (location.href = "api/google/connect")));
           note.append(again);
         }
         misses = now.left < left ? 0 : misses + 1;
@@ -1172,6 +1173,7 @@
   }
 
   function openSong(id) {
+    if (globalThis.ycPane?.open) return ycPane.open(id);
     location.href = `studio.html?song=${enc(id)}`;
   }
 
@@ -1277,6 +1279,7 @@
   async function newProject(extra = "") {
     try {
       const { song } = await api("songs", { json: { name: ycLib.untitled(), folder: state.kind === "songs" ? state.folder : null } });
+      if (globalThis.ycPane?.open) return ycPane.open(song.id);
       location.href = `studio.html?song=${enc(song.id)}${extra}`;
     } catch (err) {
       toast(err.message);
@@ -1294,7 +1297,7 @@
         box.lastChild.append(text);
       };
       act("Grabar mi voz", "Abre el studio con el micrófono listo", () => newProject("&mic=1"));
-      act("Canción desde un beat", "Escoges el audio y queda puesto", () => $("beat-file").click());
+      act("Canción desde un beat", "Escoges el audio y queda puesto", () => (globalThis.ycPane?.open ? ycPane.create("beat") : $("beat-file").click()));
       act("Proyecto vacío", "Queda con la fecha y la hora", () => newProject());
       act("Importar un archivo", ".flp, .flm, MIDI o .zip", () => $("file").click());
       act("Importar de Drive", "Con un link de la carpeta", driveSheet);
@@ -1825,6 +1828,7 @@
     const blob = await res.blob();
     // A sound renamed without its extension still downloads as one the Mac and the editor open.
     if (!/\.[A-Za-z0-9]{2,4}$/.test(name)) name += sniffAudio(new Uint8Array(await blob.slice(0, 12).arrayBuffer()));
+    if (globalThis.ycPane?.open) return ycPane.save(blob, name);
     const href = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = href;
@@ -2010,6 +2014,7 @@
       globalThis.ycPane?.tab(state.tab);
       return toast("Guarda el beat primero");
     }
+    ycProjects.close();
     state.tab = tab;
     state.folder = null;
     state.kind = kindOf(tab);
@@ -2139,7 +2144,7 @@
                 : "Guarda tus canciones y tus sonidos en tu propio Drive y usa tu espacio. YC Studio solo ve los archivos que crea ahí, nada más.";
       body.append(p);
       box.append(body);
-      if (at.available && !connected) item(box, at.state ? "Volver a conectar" : "Conectar mi Drive", () => (location.href = "api/google/connect"));
+      if (at.available && !connected) item(box, at.state ? "Volver a conectar" : "Conectar mi Drive", () => (globalThis.ycPane ? toast("Conéctalo desde ycstudio.pages.dev en tu navegador", 6000) : (location.href = "api/google/connect")));
       if (at.state === "on" && at.left.parts) item(box, `Mover mis sonidos al Drive (${gigas(at.left.bytes)})`, () => { close(); moveToDrive(); });
       if (connected) {
         const on = at.state === "on";
@@ -2203,6 +2208,8 @@
     bar.innerHTML = "<b>Beats</b><button aria-label='Cerrar'>✕</button>";
     bar.lastChild.addEventListener("click", () => ycPane.close());
     document.body.classList.add("pane");
+    // The whole library is this page, in the versions of the app that say so.
+    document.body.classList.toggle("whole", params.has("all"));
     document.body.append(bar);
     pluginTools.pane = (preset) => ycPane.plugin(preset);
     globalThis.ycPane = {
@@ -2218,6 +2225,13 @@
       // Whether this app puts a beat in a song it is told of.
       into: params.has("into"),
       putBeat: async (song, file) => say({ into: song.id, beat: await encode(file) }),
+      // Opens a song in the app's editor; null where the app does not know how.
+      open: params.has("all") ? (id) => say({ open: id }) : null,
+      create: (what) => say({ create: what }),
+      restored: (id) => say({ restored: id }),
+      save: async (blob, name) => say({ save: [name, await encode(blob)] }),
+      away: () => say({ away: true }),
+      project: (id) => ycProjects.show(id, { fresh: true }),
       show: (tab) => (state.tab === tab ? ["requests", "plugins"].includes(tab) && load() : openTab(tab)),
       quiet: () => { ycBeats.stop(); ycPlugins.stop(); },
       // What `src/app/beats.rs` (`export`) says the song plays; `files`: its samples, [path, base64].

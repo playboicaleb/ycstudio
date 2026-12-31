@@ -318,6 +318,7 @@ globalThis.ycProjects = (() => {
     saveFile(file);
   }
   function saveFile(file) {
+    if (globalThis.ycPane?.open) return ycPane.save(file, file.name);
     const a = Object.assign(document.createElement("a"), { href: URL.createObjectURL(file), download: file.name });
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 60_000);
@@ -453,6 +454,7 @@ globalThis.ycProjects = (() => {
       if (editable(song) && !isNow) act("Volver a esta versión", "La de ahora queda en el historial, no se pierde", "again", async () => {
         if ((await inside(song)).length) return T.toast("Hay alguien en el studio con esta canción. Que salga primero.", 4000);
         await T.api(`${base}/restore`, { method: "POST" });
+        globalThis.ycPane?.restored(song.id);
         T.toast("Listo: volviste a esa versión ✓");
         await show(song.id);
       });
@@ -530,7 +532,7 @@ globalThis.ycProjects = (() => {
       const go = (fn) => run(async () => { close(); await T.api(base, { method: "POST", json: {} }); await fn(); });
       act.append(
         el("button", "pj-go", "Recuperar y seguir", go(() => openStudio(song))),
-        el("button", "pj-pill", "Usar la última versión", go(async () => { await T.api(`${base}/${enc(versions[0].id)}/restore`, { method: "POST" }); T.toast("Volviste a la última versión ✓"); await show(song.id); })),
+        el("button", "pj-pill", "Usar la última versión", go(async () => { await T.api(`${base}/${enc(versions[0].id)}/restore`, { method: "POST" }); globalThis.ycPane?.restored(song.id); T.toast("Volviste a la última versión ✓"); await show(song.id); })),
       );
       box.append(act, el("p", "pj-dim pj-center", "Escojas lo que escojas, el respaldo queda en el historial de versiones."));
     });
@@ -594,6 +596,7 @@ globalThis.ycProjects = (() => {
       document.body.append(small);
     },
     when, show, me, join, lookBack, account, coverSheet, dress, face, stop, isOpen: () => Boolean(open), refresh: () => open && show(open.id),
+    close: () => { if (open) { open.el.remove(); open = null; history.replaceState(null, "", "./"); } document.querySelectorAll(".pj-page").forEach((page) => page.remove()); whole = null; },
     gone: (id) => { if (P.song?.id === id) stop(); if (open?.id === id) hide(); },
   };
 })();

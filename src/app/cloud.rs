@@ -76,6 +76,8 @@ enum Action {
     Copy,
     Editor,
     Save,
+    /// The save that failed is tried again.
+    Retry,
     /// The installed plugin with this uid on a new track, to be recorded: for a friend's request, if any.
     Imitate(String, Option<Request>),
     /// The installed effect with this uid on a new track, to be mapped once it is as the user likes it.
@@ -151,6 +153,12 @@ pub(super) struct Cloud {
     had_clips: bool,
     /// What replaces the open song once its changes are in the cloud: `Open`, `New` or `Beat`.
     leaving: Option<Action>,
+    /// The song was left: once it is saved, this visit becomes a version of its cloud song.
+    version_due: bool,
+    /// The version on its way, answered with the id of its song.
+    versioning: Option<Receiver<String>>,
+    /// The cloud is away, so the library is the user's Drive, which the page cannot show here.
+    page_away: bool,
     /// The cloud song the files know ([`HoneydewApp::keep_cloud_song`]): its id and date, or empty for a new one.
     known: Option<(String, i64)>,
     /// The window's title as shown.
@@ -328,6 +336,38 @@ fn when(updated: i64) -> String {
     format!("{d:02}/{m:02}/{y}")
 }
 
+/// A new song's name, as the web gives it: `Sin título 31 dic 4:15 p. m.`, in local time.
+fn untitled() -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |t| t.as_secs() as i64);
+    // Without the system's offset, UTC.
+    #[cfg(unix)]
+    let now = {
+        let time = now as libc::time_t;
+        // SAFETY: both point to values of this frame, and all zeros is a valid `tm`.
+        let mut local: libc::tm = unsafe { std::mem::zeroed() };
+        let done = unsafe { libc::localtime_r(&time, &mut local) };
+        now + if done.is_null() { 0 } else { local.tm_gmtoff }
+    };
+    untitled_at(now)
+}
+
+fn untitled_at(seconds: i64) -> String {
+    const MONTHS: [&str; 12] = [
+        "ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sept", "oct", "nov", "dic",
+    ];
+    let (_, m, d) = civil(seconds.div_euclid(86_400));
+    let minutes = seconds.rem_euclid(86_400) / 60;
+    let (hour, half) = (minutes / 60, if minutes < 720 { "a" } else { "p" });
+    format!(
+        "Sin título {d} {} {}:{:02} {half}. m.",
+        MONTHS[m as usize - 1],
+        (hour + 11) % 12 + 1,
+        minutes % 60
+    )
+}
+
 /// Days since 1970-01-01 to (year, month, day): Howard Hinnant's `civil_from_days`.
 fn civil(z: i64) -> (i64, u32, u32) {
     let z = z + 719_468;
@@ -363,7 +403,7 @@ impl Cloud {
     fn list(&mut self, ctx: &egui::Context, folder: String) {
         let Some(api) = self.api.clone() else { return };
         self.asking = self.ask(ctx, |api| api.asked().unwrap_or_default());
-        if self.tab.is_page() {
+        if self.on_page() {
             return;
         }
         if self.tab == Tab::Plugins {
@@ -383,6 +423,21 @@ impl Cloud {
             };
             list.map(|list| Reply::Library(folder, list))
         });
+    }
+
+    /// Whether the library's own page shows what the tab has, all of it.
+    fn on_page(&self) -> bool {
+        self.tab.is_page() || self.tab != Tab::Plugins && self.whole_page()
+    }
+
+    /// Opens the cloud song `id` in the editor.
+    fn open_song(&mut self, ctx: &egui::Context, id: String) {
+        let Some(api) = self.api.clone() else { return };
+        self.start(ctx, move || {
+            api.open(&id)
+                .map(|(song, name, data)| Reply::Open(song, name, data))
+        });
+        self.status = "Abriendo…".into();
     }
 
     fn show_tab(&mut self, ctx: &egui::Context, tab: Tab) {
@@ -649,6 +704,7 @@ impl HoneydewApp {
         }
         self.cloud_leave(ctx);
         self.cloud_autosave(ctx);
+        self.leave_version(ctx);
         self.keep_cloud_song();
         self.show_saved(ctx);
         self.auto_capture(ctx);
@@ -665,8 +721,9 @@ impl HoneydewApp {
                             ui.label(self.save_state());
                             #[cfg(any(target_os = "macos", target_os = "linux"))]
                             self.discord.button(ui);
-                            if ui.button("‹ Biblioteca").clicked() {
+                            if ui.button("‹ Salir").clicked() {
                                 self.cloud.home = true;
+                                self.cloud.version_due = true;
                                 let folder = self.cloud.folder.clone();
                                 self.cloud.list(ctx, folder);
                             }
@@ -708,10 +765,7 @@ impl HoneydewApp {
                 self.cloud_leave(ctx);
             }
             Some(Action::Copy) => {
-                if self.cloud.bound.take().is_some() {
-                    self.song.title = format!("{} (copia)", self.song.title.trim());
-                }
-                (self.cloud.unsaved_new, self.cloud.failed) = (true, false);
+                self.keep_as_new();
                 self.cloud_leave(ctx);
             }
             Some(Action::Editor) => {
@@ -722,6 +776,10 @@ impl HoneydewApp {
                 self.cloud.home = false;
             }
             Some(Action::Save) => self.cloud_save(ctx, true),
+            Some(Action::Retry) => {
+                self.cloud.failed = false;
+                self.cloud_leave(ctx);
+            }
             Some(Action::Install) => self.install_plugin(),
             Some(Action::Imitate(uid, request)) => self.imitate(ctx, &uid, request),
             Some(Action::Bank(uid, trial)) => self.record_bank(ctx, &uid, trial),
@@ -832,7 +890,7 @@ impl HoneydewApp {
             ui.add_space(16.);
             let title = self.song.title.trim();
             let title = if title.is_empty() {
-                "Nueva canción"
+                "Sin título"
             } else {
                 title
             };
@@ -841,8 +899,12 @@ impl HoneydewApp {
                 ui.spinner();
                 return action;
             }
-            ui.label(format!("«{title}» tiene cambios que no están en la nube."));
+            ui.label(format!("No se pudo guardar «{title}»."));
             ui.horizontal(|ui| {
+                if ui.button("Intentar otra vez").clicked() {
+                    action = Some(Action::Retry);
+                }
+                // Such as when it changed in the cloud meanwhile: nothing is lost.
                 if ui.button("Guardar como nueva y seguir").clicked() {
                     action = Some(Action::Copy);
                 }
@@ -855,7 +917,9 @@ impl HoneydewApp {
             });
             return action;
         }
-        self.toolbar_ui(ui, ctx, busy, &mut action);
+        if !self.cloud.whole_page() {
+            self.toolbar_ui(ui, ctx, busy, &mut action);
+        }
         if let Some(name) = &mut self.cloud.new_folder {
             let mut done = None;
             ui.horizontal(|ui| {
@@ -903,7 +967,7 @@ impl HoneydewApp {
         if self.cloud.tab == Tab::Plugins {
             return self.plugins_ui(ui, ctx, busy).or(action);
         }
-        if self.cloud.tab.is_page() {
+        if self.cloud.on_page() {
             self.cloud.page_ui(ui);
             return action;
         }
@@ -924,13 +988,7 @@ impl HoneydewApp {
         }
         match picked {
             Some(Picked::Folder(folder)) => self.cloud.list(ctx, folder),
-            Some(Picked::Song(id)) => {
-                self.cloud.start(ctx, move || {
-                    api.open(&id)
-                        .map(|(song, name, data)| Reply::Open(song, name, data))
-                });
-                self.cloud.status = "Abriendo…".into();
-            }
+            Some(Picked::Song(id)) => self.cloud.open_song(ctx, id),
             Some(Picked::Sound(name, hash)) => {
                 self.cloud.start(ctx, move || {
                     api.sound(&hash).map(|data| Reply::Sound(name, data))
@@ -1466,7 +1524,15 @@ impl HoneydewApp {
             return;
         };
         self.cloud.detached();
-        match self.files.open_cloud(name, bytes) {
+        // Made in the library: nothing was saved in it yet.
+        let opened = match bytes.is_empty() {
+            true => self.files.replace(Replace::New).map(|mut song| {
+                song.title = meta.name.clone();
+                (song, true)
+            }),
+            false => self.files.open_cloud(name, bytes),
+        };
+        match opened {
             Some((song, complete)) => {
                 self.song = song;
                 self.song_replaced(ctx);
@@ -1499,6 +1565,10 @@ impl HoneydewApp {
         }
         if self.files.modified() {
             if self.cloud.saves() && !self.cloud.failed {
+                self.cloud_save(ctx, false);
+            } else if !self.cloud.saves() && self.cloud.api.is_some() {
+                // Of this Mac, or only shared to read: the user's own copy goes to the cloud, and nothing is asked.
+                self.keep_as_new();
                 self.cloud_save(ctx, false);
             }
             return;
@@ -1535,6 +1605,46 @@ impl HoneydewApp {
                 self.cloud.home = false;
             }
             _ => {}
+        }
+    }
+
+    /// The open song saves as a new one of the cloud from now on.
+    fn keep_as_new(&mut self) {
+        if self.cloud.bound.take().is_some() {
+            self.song.title = format!("{} (copia)", self.song.title.trim());
+        }
+        (self.cloud.unsaved_new, self.cloud.failed) = (true, false);
+    }
+
+    /// After the song is left, and its last changes are in the cloud: its version, and its page.
+    fn leave_version(&mut self, ctx: &egui::Context) {
+        let made = self
+            .cloud
+            .versioning
+            .as_ref()
+            .and_then(|v| v.try_recv().ok());
+        if let Some(id) = made {
+            self.cloud.versioning = None;
+            self.cloud.show_project(&id);
+        }
+        if !self.cloud.version_due || self.cloud.saving.is_some() {
+            return;
+        }
+        if self.files.modified() && self.cloud.saves() && !self.cloud.failed {
+            return self.cloud_save(ctx, false);
+        }
+        self.cloud.version_due = false;
+        let song = (self.cloud.bound.as_ref()).filter(|s| s.access != "read" && s.drive.is_none());
+        if let Some(song) = song
+            && !self.files.modified()
+        {
+            let id = song.id.clone();
+            self.cloud.versioning = self.cloud.ask(ctx, move |api| {
+                if let Err(err) = api.keep_version(&id) {
+                    eprintln!("version: {err}");
+                }
+                id
+            });
         }
     }
 
@@ -1633,11 +1743,7 @@ impl HoneydewApp {
             String::new()
         };
         let title = self.song.title.trim().to_owned();
-        let name = if title.is_empty() {
-            "Nueva canción".into()
-        } else {
-            title
-        };
+        let name = if title.is_empty() { untitled() } else { title };
         self.files.saved();
         self.cloud.had_clips = clips;
         self.cloud.save_generation = self.cloud.generation;
@@ -1657,6 +1763,12 @@ enum Picked {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_song_is_named_by_its_time() {
+        assert_eq!(untitled_at(0), "Sin título 1 ene 12:00 a. m.");
+        assert_eq!(untitled_at(1_798_733_700), "Sin título 31 dic 4:15 p. m.");
+    }
 
     #[test]
     fn a_recorded_plugin_waits_on_disk_until_it_is_uploaded() {
