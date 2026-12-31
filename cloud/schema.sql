@@ -234,7 +234,7 @@ CREATE TABLE IF NOT EXISTS share_requests (
   id TEXT PRIMARY KEY,
   from_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   to_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  item_type TEXT NOT NULL, -- those of `shares`, 'beat_page' or 'beat'
+  item_type TEXT NOT NULL, -- those of `shares`, 'beat_page', 'beat' or 'voice'
   item_id TEXT NOT NULL,
   can INTEGER NOT NULL DEFAULT 0, -- `can_edit` or `can` of the row it becomes
   created INTEGER NOT NULL,

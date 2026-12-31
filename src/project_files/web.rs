@@ -306,9 +306,18 @@ pub(crate) fn cloud_drop_plugin(plugin: &str, name: &str) {
 
 /// The host page has the library's ready-made beats (`beats({ state, files })`, cloud/site/beats.js).
 pub(crate) fn cloud_has_beats() -> bool {
-    cloud().is_some_and(|c| {
-        Reflect::get(&c, &JsValue::from_str("beats")).is_ok_and(|f| f.is_function())
-    })
+    cloud_has("beats")
+}
+
+/// Whether the page takes `method`.
+pub(crate) fn cloud_has(method: &str) -> bool {
+    let has = |c| Reflect::get(&c, &JsValue::from_str(method)).is_ok_and(|f| f.is_function());
+    cloud().is_some_and(has)
+}
+
+/// Tells the page's panels what they asked, or opens one (`app/panels.rs`).
+pub(crate) fn cloud_panel(state: &str) {
+    cloud_call("panel", &[("state", state.into())]);
 }
 
 /// Opens the page's beats over the editor with what the song plays (`app/beats.rs`, `export`).

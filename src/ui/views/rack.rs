@@ -3,7 +3,7 @@
 //! layer, below the Modules browser's `Order::Middle` backdrop.
 
 mod ai_preset;
-mod voice_presets;
+pub(crate) mod voice_presets;
 
 use eframe::egui::{self, UiBuilder};
 
@@ -22,6 +22,8 @@ use crate::ui::rack::{Held, RackPanel, create_send, modulation_names, send_targe
 pub struct State {
     panel: RackPanel,
     ai_preset: Option<ai_preset::Dialog>,
+    /// The channel whose voice preset is to be made with an assistant.
+    pub(crate) make_voice: Option<i32>,
     /// How far the rack has slid in: 0 closed … 1 open.
     open: f32,
     /// The channel the rack last showed: it slides out showing that one.
@@ -207,7 +209,10 @@ pub fn show(
     let rate = app.audio.sample_rate().map_or(0.0, |r| r as f32);
     crate::panels::set_text_env(ui.ctx(), app.song.tempo_bpm, rate);
     let mut actions = state.panel.show(&mut ui, &app.cx, rect, channel, ch);
-    if actions.ai_preset {
+    if actions.ai_preset && !crate::app::panels::ask(crate::app::panels::Panel::Voice, ch.id) {
+        state.ai_preset = Some(ai_preset::Dialog::new(ch.id));
+    }
+    if state.make_voice.take_if(|id| *id == ch.id).is_some() {
         state.ai_preset = Some(ai_preset::Dialog::new(ch.id));
     }
     if let Some(dialog) = &mut state.ai_preset {

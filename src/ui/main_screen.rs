@@ -828,7 +828,7 @@ impl MainScreen {
         }
         ui.set_clip_rect(outer_clip);
         // While the popup is open its backdrop takes every click, so this is only ever a click that opens it.
-        self.add_channel_open |= add.clicked();
+        self.add_channel_open |= add.clicked() && !crate::app::panels::new_track(None);
         let screen = ui.max_rect();
         actions.add = self.add_channel_popup(ui.ctx(), add_center, screen, &cx);
         actions.track = self.track_menu(ui.ctx(), app.song, screen, &cx);
@@ -1796,7 +1796,9 @@ impl MainScreen {
         }
         match result.selected? {
             TrackOp::InsertChannel => {
-                self.insert = Some((channel, at));
+                if !crate::app::panels::new_track(Some(channel)) {
+                    self.insert = Some((channel, at));
+                }
                 None
             }
             op => Some((channel, lane, op)),

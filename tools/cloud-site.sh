@@ -23,13 +23,14 @@ imports=$(cd "$site" && find snippets -name '*.js' | sort | while read -r f; do
 done)
 map="<script type=\"importmap\">{\"imports\":{${imports%,}}}</script>"
 # The editor: the cloud hook inline, right after the charset, (deploy/_headers caches every .js for good) before the build's own scripts.
-awk -v lib=cloud/site/yc-lib.js -v beats=cloud/site/beats.js -v bar=cloud/site/studio-bar.js -v panels=cloud/site/panels.js -v hook=cloud/site/studio-cloud.js -v discord=cloud/site/discord.js -v map="$map" '
+awk -v lib=cloud/site/yc-lib.js -v beats=cloud/site/beats.js -v bar=cloud/site/studio-bar.js -v plugins=cloud/site/plugins.js -v panels=cloud/site/panels.js -v hook=cloud/site/studio-cloud.js -v discord=cloud/site/discord.js -v map="$map" '
     { sub(/<title>Honeydew<\/title>/, "<title>YC Studio</title>") }
     /<meta charset/ && !done {
         print; print "    " map; print "    <script>"
         while ((getline line < lib) > 0) print line
         while ((getline line < beats) > 0) print line
         while ((getline line < bar) > 0) print line
+        while ((getline line < plugins) > 0) print line
         while ((getline line < panels) > 0) print line
         while ((getline line < hook) > 0) print line
         while ((getline line < discord) > 0) print line
@@ -41,8 +42,8 @@ gzip -9 -k -n -f "$site/studio.html"
 # The library page, with the shared code inline where it says <!-- yc-lib --> and <!-- yc-beats -->.
 set -- "$dist"/*_bg.wasm
 engine=$(basename "$1" _bg.wasm)
-awk -v engine="$engine" -v lib=cloud/site/yc-lib.js -v beats=cloud/site/beats.js -v plugins=cloud/site/plugins.js -v projects=cloud/site/projects.js -v map="$map" '
-    /<!-- yc-plugins -->/ { print "<script>"; while ((getline line < plugins) > 0) print line; print "</script>"; next }
+awk -v engine="$engine" -v lib=cloud/site/yc-lib.js -v beats=cloud/site/beats.js -v plugins=cloud/site/plugins.js -v panels=cloud/site/panels.js -v projects=cloud/site/projects.js -v map="$map" '
+    /<!-- yc-plugins -->/ { print "<script>"; while ((getline line < plugins) > 0) print line; while ((getline line < panels) > 0) print line; print "</script>"; next }
     /<!-- yc-projects -->/ { print "<script>"; while ((getline line < projects) > 0) print line; print "</script>"; next }
     /<!-- yc-beats -->/ { print map; print "<script>globalThis.ycEngineFile=\"./" engine "\";"; while ((getline line < beats) > 0) print line; print "</script>"; next }
     /<!-- yc-lib -->/ { print "<script>"; while ((getline line < lib) > 0) print line; print "</script>"; next }

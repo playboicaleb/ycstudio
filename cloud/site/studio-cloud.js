@@ -305,6 +305,7 @@
   // The paths of every sound in the user's library (own and shared), for the editor's samples folder; each one's
   // bytes come once it is picked (`fetchSound`): a big kit is more than a phone's tab can hold.
   const libraryHash = new Map(); // path → SHA-256
+  const presetPath = new Map(); // a plugin's preset → where the editor lists it
   let usedPath = null; // the plugin's the page was opened with
   async function library() {
     const res = await api("sounds/all");
@@ -314,6 +315,7 @@
     // One folder for each plugin, with its presets in it.
     const dirOf = (p) => `\u0001plugins/${(p.source || "").replace(/[/\\:\u0000-\u001f]/g, "_").replace(/^[.\s]+/, "").trim() || "Otros"}/${p.folder}`;
     for (const p of plugins) for (const f of p.files) libraryHash.set(`${dirOf(p)}/${f.path}`, f.hash);
+    for (const p of plugins) presetPath.set(p.id, `${dirOf(p)}/${p.main}`);
     const list = [...libraryHash.keys()];
     // An .flp whose plugin does not run here plays the copy recorded from it (src/project_files/copies.rs).
     for (const p of plugins) if (p.source) list.push(`\u0001source/${p.source}${dirOf(p)}/${p.main}`);
@@ -435,6 +437,8 @@
     beats({ state, files }) {
       ycBeats.studio({ state, files: [...files].map((f) => ({ path: f.path, bytes: f.bytes.slice() })), drop: dropFile });
     },
+    // What the panels of the page asked, or that one opens (src/app/panels.rs).
+    panel: ({ state }) => ycPanels.told(state),
     // A mapped plugin's preset saved on its card, and one deleted there.
     async keepPlugin({ source, name, percent, measured, file, bytes }) {
       try {
@@ -577,12 +581,42 @@
     tick();
   });
 
+  // ---- What goes in a song (panels.js) ----
+  const json = async (path, init = {}) => {
+    const { json: sent, ...rest } = init;
+    const res = await api(path, sent === undefined ? init : { method: "POST", ...rest, headers: { "content-type": "application/json" }, body: JSON.stringify(sent) });
+    return res.json();
+  };
+  ycPanels.start({
+    api: json, toast: (text) => ycBar.toast(text), user: () => ({}),
+    act(ask) {
+      if (!globalThis.ycStudio) return setStatus("El editor todavía está abriendo");
+      if (!songOpen) return setStatus("Tu canción todavía está abriendo");
+      ycStudio.act(ask);
+    },
+    async add(p, channel, act) {
+      if (!presetPath.has(p.id)) throw new Error("Ese preset todavía se está bajando. Intenta otra vez.");
+      await act({ do: "plugin", path: presetPath.get(p.id), channel });
+    },
+  });
+  // The library sent here to record, or with a voice preset for the song (`new`: to make one).
+  async function wanted() {
+    const [mic, preset] = [params.has("mic"), params.get("voice")];
+    if (readOnly || (!mic && !preset)) return;
+    history.replaceState(null, "", `?song=${encodeURIComponent(songId)}`);
+    await editorReady();
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    if (mic) await ycPanels.act({ do: "track", kind: "voice" });
+    else await ycPanels.open("voice", null, preset);
+  }
+
   // ---- Opening the song: a drop of its file on the editor, once the editor listens ----
   async function open() {
     if (!songId) return;
     try {
       await openIt();
       if (songOpen && !readOnly && !away) meet().catch((err) => console.warn("live:", err.message));
+      if (songOpen) wanted();
     } catch (err) {
       toldFull(true);
       setStatus(`No se abrió: ${err.message}. Tu canción sigue guardada: recarga la página`, true);
@@ -590,12 +624,11 @@
   }
   // Those with this song open now edit it together.
   async function meet() {
-    const json = async (path, init) => (await api(path, init)).json();
     const path = `songs/${encodeURIComponent(songId)}`;
     const [{ user }, { people }, { room }] = await Promise.all([json("me"), json(`${path}/people`), json(`${path}/room`)]);
     const mine = people.find((p) => p.owner)?.username === user.username;
     const copy = async () => {
-      const link = json(`${path}/link`, { method: "PUT", headers: { "content-type": "application/json" }, body: '{"on":true}' }).then((l) => `${location.origin}/?join=${l.link}`);
+      const link = json(`${path}/link`, { method: "PUT", json: { on: true } }).then((l) => `${location.origin}/?join=${l.link}`);
       // Asked for in the tap: Safari does not let the clipboard wait for the network otherwise.
       try {
         if (globalThis.ClipboardItem) await navigator.clipboard.write([new ClipboardItem({ "text/plain": link.then((t) => new Blob([t], { type: "text/plain" })) })]);

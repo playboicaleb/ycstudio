@@ -90,6 +90,12 @@ export async function throwCopy(env, user, copy) {
     env.DB.prepare("DELETE FROM beat_copies WHERE user_id = ? AND id = ?").bind(user, copy.id),
   ]);
 }
+export async function throwVoice(env, user, preset) {
+  await env.DB.batch([
+    row(env, user, "voice", preset.name, { preset }),
+    env.DB.prepare("DELETE FROM voice_presets WHERE id = ? AND owner_id = ?").bind(preset.id, user),
+  ]);
+}
 // A page and its beats. Its own ids are nobody else's; of one that comes with every page only the mark stays behind.
 export async function throwPage(env, user, page) {
   const beats = await rows(env, "SELECT id FROM beats WHERE owner_id = ? AND page = ?", user, page.id);

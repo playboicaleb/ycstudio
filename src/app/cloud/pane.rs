@@ -26,6 +26,10 @@ struct Said {
     plugin: Option<Preset>,
     /// The cloud song with this id opens in the editor.
     open: Option<String>,
+    /// The voice preset that song opens with: its id, or `new` to make one there.
+    voice: Option<String>,
+    /// What a panel asks of the song (`app/panels.rs`).
+    act: Option<String>,
     /// What the library makes with a file of this Mac: `beat`.
     create: Option<String>,
     /// The cloud song with this id went back to an earlier version: what the editor has of it is the past.
@@ -46,7 +50,10 @@ struct Preset {
     name: String,
     source: String,
     /// For a new song, not the open one.
+    #[serde(default)]
     fresh: bool,
+    /// Picked in the studio's panel: the id of the channel it is for, 0 for a new one.
+    channel: Option<i32>,
     files: Vec<(String, String)>,
 }
 
@@ -161,6 +168,16 @@ impl Cloud {
         self.pane.over = true;
         Ok(())
     }
+
+    /// What `app/panels.rs` tells the page: a panel to open beside the song, or the answer to what one asked.
+    pub(in crate::app) fn panel(&mut self, state: &serde_json::Value) {
+        if !state["open"].is_null() {
+            self.pane.waiting = Some(format!("ycPane.panel({state})"));
+            self.pane.over = true;
+        } else if let Some(page) = &self.pane.page {
+            page.run(&format!("ycPanels.told({state})"));
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -177,6 +194,8 @@ impl HoneydewApp {
             }
         }
         let at = self.cloud.page_at.take();
+        let page = self.cloud.pane.failed.is_none() && self.cloud.whole_page();
+        crate::app::panels::OFFERED.set(page);
         let Some(token) = self
             .cloud
             .api
@@ -270,10 +289,20 @@ impl HoneydewApp {
             self.files.saved();
             (self.cloud.bound, self.cloud.unsaved_new) = (None, false);
         }
+        if let Some(ask) = said.act {
+            crate::app::panels::act(ask);
+            ctx.request_repaint();
+        }
         if let Some(id) = said.open {
+            self.cloud.voice_into = said.voice.map(|voice| (id.clone(), voice));
             match &self.cloud.bound {
                 // It is the one in the editor, with what it may not have saved yet.
-                Some(song) if song.id == id && song.drive.is_none() => self.cloud.home = false,
+                Some(song) if song.id == id && song.drive.is_none() => {
+                    self.cloud.home = false;
+                    if let Some((_, voice)) = self.cloud.voice_into.take() {
+                        crate::app::panels::voice(voice);
+                    }
+                }
                 _ => self.cloud.open_song(ctx, id),
             }
             ctx.request_repaint();
@@ -359,6 +388,9 @@ impl HoneydewApp {
             self.cloud.leaving = Some(Action::FromPlugin(preset.name, path));
             self.cloud_leave(ctx);
         } else {
+            if let Some(channel) = preset.channel {
+                self.panel_place(channel);
+            }
             self.files.use_plugin(path);
             self.cloud.home = false;
         }
@@ -394,6 +426,13 @@ mod tests {
         assert_eq!(out.save.unwrap().0, "a.mp3");
         assert!(said(r#"{"away":true}"#).away && !new.away && new.restored.is_none());
         assert!(new.create.is_none());
+        let sung = said(r#"{"open":"a","voice":"new"}"#);
+        assert_eq!(sung.voice.as_deref(), Some("new"));
+        let act = said(r#"{"act":"{\"do\":\"state\"}"}"#).act;
+        assert_eq!(act.as_deref(), Some(r#"{"do":"state"}"#));
+        let picked = said(r#"{"plugin":{"name":"A","source":"B","channel":7,"files":[]}}"#);
+        let picked = picked.plugin.unwrap();
+        assert!(picked.channel == Some(7) && !picked.fresh);
         assert_eq!(said(r#"{"closed":""}"#).closed.as_deref(), Some(""));
     }
 }

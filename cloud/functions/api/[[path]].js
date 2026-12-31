@@ -170,6 +170,13 @@ async function route(request, env, path, user, later) {
     if (id && method === "PATCH") return updateSoundFolder(request, env, user, id);
     if (id && method === "DELETE") return deleteSoundFolder(env, user, id);
   }
+  if (head === "voice") {
+    if (!id && method === "GET") return voicePresets(env, user);
+    if (!id && method === "POST") return keepVoice(request, env, user);
+    if (id && !sub && method === "PATCH") return renameVoice(request, env, user, id);
+    if (id && !sub && method === "DELETE") return deleteVoice(env, user, id);
+    if (id && sub === "share" && method === "POST") return shareVoice(request, env, user, id);
+  }
   if (head === "beats") {
     if (!id && method === "GET") return beatLibrary(env, user);
     if (id === "pages" && sub && method === "PUT") return putBeatPage(request, env, user, sub);
@@ -871,6 +878,7 @@ async function requestedName(env, r) {
     return page ? JSON.parse(page.data).name : r.item_id === "beats" ? "Beats" : null;
   }
   if (r.item_type === "beat") return (await sharedBeat(env, r.from_id, r.item_id))?.name ?? null;
+  if (r.item_type === "voice") return (await voiceOf(env, r.from_id, r.item_id))?.name ?? null;
   const row = await env.DB.prepare(`SELECT name FROM ${SHARED_TABLES[r.item_type]} WHERE id = ? AND owner_id = ?`).bind(r.item_id, r.from_id).first();
   return row?.name ?? null;
 }
@@ -898,6 +906,15 @@ async function acceptRequest(env, user, id, later) {
       env.DB.prepare("DELETE FROM share_requests WHERE id = ?").bind(id),
     ]);
     return json({ ok: true, sounds: await giveSounds(env, user, r.from_id, [beat], later) });
+  }
+  if (!gone && r.item_type === "voice") {
+    const { name, data } = await voiceOf(env, r.from_id, r.item_id);
+    const { username } = await env.DB.prepare("SELECT username FROM users WHERE id = ?").bind(r.from_id).first();
+    await env.DB.batch([
+      voiceRow(env, user.id, name, { ...JSON.parse(data), from: username }),
+      env.DB.prepare("DELETE FROM share_requests WHERE id = ?").bind(id),
+    ]);
+    return json({ ok: true });
   }
   await env.DB.batch([
     ...(gone
@@ -2365,6 +2382,47 @@ async function deleteBeatPage(env, user, id) {
   if (!page || id === "beats") fail(404, "Esa página no se puede borrar");
   await bin.throwPage(env, user.id, page);
   return json({ ok: true });
+}
+
+// ---- Voice presets: the effects of a vocal track, each one a preset file in base64 (src/ui/views/rack/voice_presets.rs) ----
+const voiceOf = (env, owner, id) => env.DB.prepare("SELECT * FROM voice_presets WHERE id = ? AND owner_id = ?").bind(id, owner).first();
+const voiceRow = (env, owner, name, data, id = newId()) =>
+  env.DB.prepare("INSERT INTO voice_presets (id, owner_id, name, data, created, updated) VALUES (?1, ?2, ?3, ?4, ?5, ?5)").bind(id, owner, name, JSON.stringify(data), now());
+async function voicePresets(env, user) {
+  const { results } = await env.DB.prepare("SELECT id, name, data, updated FROM voice_presets WHERE owner_id = ? ORDER BY updated DESC").bind(user.id).all();
+  return json({ presets: results.map((p) => ({ ...JSON.parse(p.data), id: p.id, name: p.name, updated: p.updated })) });
+}
+async function keepVoice(request, env, user) {
+  const { name, says, modules } = await body(request);
+  if (!Array.isArray(modules) || !modules.length || modules.length > 32 || !modules.every((m) => typeof m === "string" && /^[A-Za-z0-9+/]+=*$/.test(m))) fail(400, "Ese preset no se puede guardar");
+  if (modules.reduce((n, m) => n + m.length, 0) > 400_000) fail(413, "Ese preset pesa demasiado para guardarlo");
+  const { n } = await env.DB.prepare("SELECT COUNT(*) AS n FROM voice_presets WHERE owner_id = ?").bind(user.id).first();
+  if (n >= 200) fail(413, "Ya tienes 200 presets de voz: borra alguno");
+  const id = newId();
+  await voiceRow(env, user.id, cleanName(name, 60), { says: String(says ?? "").slice(0, 200), modules }, id).run();
+  return json({ ok: true, id }, 201);
+}
+async function renameVoice(request, env, user, id) {
+  const { name } = await body(request);
+  const done = await env.DB.prepare("UPDATE voice_presets SET name = ?, updated = ? WHERE id = ? AND owner_id = ? RETURNING id").bind(cleanName(name, 60), now(), id, user.id).first();
+  if (!done) fail(404, "Ese preset ya no está");
+  return json({ ok: true });
+}
+async function deleteVoice(env, user, id) {
+  const preset = await voiceOf(env, user.id, id);
+  if (!preset) fail(404, "Ese preset ya no está");
+  await bin.throwVoice(env, user.id, preset);
+  return json({ ok: true });
+}
+// Who accepts it gets a copy of their own.
+async function shareVoice(request, env, user, id) {
+  const { username } = await body(request);
+  if (!(await voiceOf(env, user.id, id))) fail(404, "Ese preset ya no está");
+  const other = await env.DB.prepare("SELECT id FROM users WHERE username = ?").bind(String(username ?? "").trim().replace(/^@/, "")).first();
+  if (!other) fail(404, "Ese usuario no existe");
+  if (other.id === user.id) fail(400, "Ya es tuyo");
+  await requestShare(env, user, other.id, "voice", id, 0);
+  return json({ ok: true, waiting: true }, 201);
 }
 
 // One beat, with its sounds: who accepts it gets a copy of their own. `page` is "copies" for one of the user's copies.

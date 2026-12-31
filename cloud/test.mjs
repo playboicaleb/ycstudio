@@ -1020,6 +1020,30 @@ test("the bin keeps what was deleted for 30 days, where it was and with whom", a
   assert.equal(n("SELECT COUNT(*) FROM sound_folders"), 1);
 });
 
+test("voice presets are only their owner's until shared, and a friend gets a copy", async () => {
+  const [ana, bob] = [await signUp("ana"), await signUp("beto")];
+  const all = async (call) => (await ok(await call("GET", "voice"))).presets;
+  assert.deepEqual(await all(ana), [], "empty for whoever is new");
+  assert.equal((await ana("POST", "voice", { name: "X", says: "", modules: [] })).status, 400);
+  const { id } = await ok(await ana("POST", "voice", { name: "PND", says: "Autotune, EQ", modules: ["QUJD"] }));
+  assert.deepEqual((await all(ana)).map((p) => [p.name, p.says, p.modules, p.from]), [["PND", "Autotune, EQ", ["QUJD"], undefined]]);
+  assert.deepEqual(await all(bob), []);
+  assert.equal((await bob("PATCH", `voice/${id}`, { name: "Mío" })).status, 404);
+  assert.equal((await bob("POST", `voice/${id}/share`, { username: "ana" })).status, 404);
+  await ok(await ana("PATCH", `voice/${id}`, { name: "Noche" }));
+  await ok(await ana("POST", `voice/${id}/share`, { username: "@beto" }));
+  const [asked] = (await ok(await bob("GET", "requests"))).requests;
+  assert.deepEqual([asked.type, asked.name, asked.from], ["voice", "Noche", "ana"]);
+  await ok(await bob("POST", `requests/${asked.id}`));
+  // Out of its owner's list the friend's copy stays, and it comes back from the bin.
+  await ok(await ana("DELETE", `voice/${id}`));
+  assert.deepEqual([(await all(ana)).length, (await all(bob)).map((p) => [p.name, p.from])], [0, [["Noche", "ana"]]]);
+  const [kept] = (await ok(await ana("GET", "trash"))).items;
+  assert.equal(kept.kind, "voice");
+  await ok(await ana("POST", `trash/${kept.id}`));
+  assert.deepEqual((await all(ana)).map((p) => p.name), ["Noche"]);
+});
+
 test("a beat that is accepted brings its sounds, to the friend's own Drive too", async () => {
   const [ana, bob, eva] = [await signUp("ana"), await signUp("beto"), await signUp("eva")];
   await connect(ana);

@@ -263,6 +263,17 @@ Songs in the user's Drive too (2026-12-28): `cloud/functions/_songs.js`, `api/aw
   @x" in Sonidos), and a `keep-` job copies the files to their own Drive (`drive_copies`, read when the first is away).
   **Before publishing: apply the new tables of `cloud/schema.sql` (`trash`, `voice_presets`, `drive_copies`) to the live D1.**
 
+- **C2, projects and versions (on `bugs-2`)**: `cloud/functions/_projects.js`, `cloud/site/projects.js`: the list, folders, a
+  project's page, versions made on leaving and played from there, covers (the user's photo by default), the backup that is
+  offered after the app closed without leaving (C2d). New tables: `song_info`, `song_versions`, `pictures`, `user_info`.
+- **C2c, live editing (web, on `bugs-2`)**: `src/app/live/session.rs` is the engine (what changed goes as patches), the page's
+  `ycLive` (`cloud/site/studio-bar.js`) carries it to the relay `cloud/live-relay/` (its own Worker: `deploy.sh`).
+- **B7/C10/C3, the studio's panels (on `bugs-2`)**: `cloud/site/panels.js` draws "Agregar pista", Plugins (tiles, categories,
+  search over all, play with the track's own notes) and "Preset de voz"; `src/app/panels.rs` does what they ask (JSON). In the
+  Mac app they open in the pane beside the song (`ycPane.panel`, `Said::act`), from the channel rack's buttons and "+"; only
+  tried with a stand-in for the app's side. Voice presets are the account's (`voice_presets`, tab Voz, shared with a yes); the
+  built-in ones are only "bases". A recorded plugin shows once in the modules browser (`plugins/cloud.rs`, `family`).
+
 ## Task details
 
 ### 5. "Canción desde un beat"

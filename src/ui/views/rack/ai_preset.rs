@@ -299,7 +299,11 @@ impl Dialog {
             return voice_presets::clear(ch);
         }
         match pick.and_then(|name| voice_presets::PRESETS.iter().find(|p| p.name == name)) {
-            Some(preset) => voice_presets::apply(ch, preset, self.key, self.minor),
+            Some(preset) => {
+                let key = (self.key, self.minor);
+                voice_presets::apply(ch, preset.modules(), preset.name, key);
+                true
+            }
             None => false,
         }
     }

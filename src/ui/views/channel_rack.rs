@@ -933,8 +933,24 @@ fn show_footer(state: &mut State, ui: &mut Ui, app: &mut AppCtx, rect: Rect) {
         if button(ui, &cx, "beats", beats, "Beats", look) {
             state.beats = true;
         }
+        // The Mac's window has no bar of the page for these.
+        if cfg!(target_os = "macos") && crate::app::panels::here() && rect.width() >= m.u(16.0) {
+            use crate::app::panels::{Panel, ask};
+            let look = (ink, colors.background.to_color32());
+            let mut right = beats.left() - m.u(0.3);
+            for (id, label, panel) in [
+                ("rack_plugins", "Plugins", Panel::Plugins),
+                ("rack_voice", "Voz", Panel::Voice),
+            ] {
+                let at = Rect::from_x_y_ranges(right - m.u(2.6)..=right, rect.y_range());
+                if button(ui, &cx, id, at, label, look) {
+                    ask(panel, 0);
+                }
+                right = at.left() - m.u(0.3);
+            }
+        }
     }
-    state.add_open |= response.clicked();
+    state.add_open |= response.clicked() && !crate::app::panels::new_track(None);
     if state.add_open {
         let screen = app.regions.screen;
         let id = Id::new("channel_rack_add_popup");

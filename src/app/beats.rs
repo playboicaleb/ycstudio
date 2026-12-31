@@ -67,11 +67,22 @@ pub(super) struct Listen {
     pub(super) span: (u32, u32),
     /// Where the song was, to go back to.
     back: u64,
+    /// All of the song, a channel's rack being another (its id): a voice preset is tried.
+    rack: Option<(i32, crate::song::Rack)>,
 }
 
 impl Listen {
     pub(super) fn song(&self, song: &Song) -> Song {
-        let mut song = picked(song, &self.picks);
+        let mut song = match &self.rack {
+            None => picked(song, &self.picks),
+            Some((id, rack)) => {
+                let mut song = song.clone();
+                if let Some(ch) = song.channels.iter_mut().find(|c| c.id == *id) {
+                    ch.rack.clone_from(rack);
+                }
+                song
+            }
+        };
         song.play_loop = Some(self.span);
         song
     }
@@ -751,6 +762,51 @@ pub fn render_effect(presets: Vec<web_sys::js_sys::Uint8Array>, wav: &[u8]) -> O
     through_effect(&presets, wav)
 }
 
+/// The voice `wav` through a voice preset, `modules` as [`voice_presets::encode`] makes them, tuned to `key`. `maps`:
+/// the presets of its plugins that hold their maps.
+///
+/// [`voice_presets::encode`]: crate::ui::views::rack::voice_presets::encode
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub fn render_voice(
+    modules: Vec<String>,
+    maps: Vec<web_sys::js_sys::Uint8Array>,
+    wav: &[u8],
+    key: usize,
+    minor: bool,
+) -> Option<Vec<u8>> {
+    let maps: Vec<_> = maps.iter().map(|p| p.to_vec()).collect();
+    through_voice(&modules, &maps, wav, (key, minor))
+}
+
+/// The ready-made voice presets a new one may start from, in JSON.
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub fn voice_starts() -> String {
+    crate::ui::views::rack::voice_presets::starts().to_string()
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+fn through_voice(
+    modules: &[String],
+    maps: &[Vec<u8>],
+    wav: &[u8],
+    key: (usize, bool),
+) -> Option<Vec<u8>> {
+    use crate::ui::views::rack::voice_presets;
+    use base64::prelude::{BASE64_STANDARD, Engine as _};
+    let files = modules.iter().map(|m| BASE64_STANDARD.decode(m).ok());
+    let one = |own: Vec<u8>| {
+        // One whose map is not at hand is left out.
+        let files: Vec<_> = std::iter::once(own).chain(maps.iter().cloned()).collect();
+        mapped_preset(&files)
+    };
+    let chain: Vec<_> = files.flatten().filter_map(one).collect();
+    let mut channel = Channel::new("Voz".into(), ChannelKind::AudioClip, 0.0);
+    voice_presets::apply(&mut channel, chain, "", key);
+    through_rack(channel.rack, wav)
+}
+
 /// The module of the preset file that is the first of `presets`, with its plugin's map from another of them when it only
 /// says that it has one.
 fn mapped_preset(presets: &[Vec<u8>]) -> Option<ModuleInstance> {
@@ -773,8 +829,15 @@ fn mapped_preset(presets: &[Vec<u8>]) -> Option<ModuleInstance> {
 
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 fn through_effect(presets: &[Vec<u8>], wav: &[u8]) -> Option<Vec<u8>> {
-    const BPM: f64 = 120.0;
     let preset = mapped_preset(presets)?;
+    let mut rack = crate::song::Rack::default();
+    rack.add(preset.type_id);
+    rack.modules.last_mut()?.load_preset(preset);
+    through_rack(rack, wav)
+}
+
+fn through_rack(rack: crate::song::Rack, wav: &[u8]) -> Option<Vec<u8>> {
+    const BPM: f64 = 120.0;
     let voice = honeydew_audio::sample::decode(wav).ok()?;
     let beats = voice.left.len() as f64 / f64::from(voice.sample_rate) * BPM / 60.0;
     let mut song = Song {
@@ -792,8 +855,7 @@ fn through_effect(presets: &[Vec<u8>], wav: &[u8]) -> Option<Vec<u8>> {
     clip.visible_len_beats = beats;
     clip.file.source_len_beats = beats;
     clip.file.sample = Some(Box::new(slot));
-    channel.rack.add(preset.type_id);
-    channel.rack.modules.last_mut()?.load_preset(preset);
+    channel.rack = rack;
     song.play_loop = Some((0, (beats * f64::from(PPQ)).ceil() as u32));
     let files = ProjectFiles::default();
     let voice = [crate::zip::Entry {
@@ -849,13 +911,16 @@ fn put_copy(ch: &mut Channel, copy: &[crate::zip::Entry]) -> Option<()> {
     Some(())
 }
 
+/// Files by their path.
+type Files = Vec<(String, Vec<u8>)>;
+
 /// The track `ch` alone, with what its automation does in `[from, to)`, as a song file; and the user files its rack
 /// plays, by the path that it has for them (`None`: more than a beat may take).
 fn snapshot(
     ch: &Channel,
     (from, to): (u32, u32),
     files: &ProjectFiles,
-) -> Option<(Vec<u8>, Option<Vec<(String, Vec<u8>)>>)> {
+) -> Option<(Vec<u8>, Option<Files>)> {
     let mut part = Song::default();
     let mut track = ch.clone();
     track.output_bus = -1;
@@ -1199,15 +1264,28 @@ impl HoneydewApp {
 
     /// Plays what is picked of the bars, from the first when they are others or nothing played.
     fn listen(&mut self, beat: &Beat, tick: u64) {
+        let picks = beat.picks.clone().unwrap_or_default();
+        self.hear(picks, (beat.at, beat.bars), None, tick);
+    }
+
+    /// Plays the song from its bar `at` on, for `bars`: what `picks` says of it, or all with another rack.
+    pub(super) fn hear(
+        &mut self,
+        picks: Picks,
+        (at, bars): (u32, u32),
+        rack: Option<(i32, crate::song::Rack)>,
+        tick: u64,
+    ) {
         let bar = self.song.time_sig.bar_beats() * PPQ;
-        let from = beat.at.min(9_999) * bar;
-        let to = from + beat.bars.clamp(1, MAX_KEPT) * bar;
+        let from = at.min(9_999) * bar;
+        let to = from + bars.clamp(1, MAX_KEPT) * bar;
         let was = self.listen.take();
         let moved = was.as_ref().is_none_or(|l| l.span != (from, to));
         self.listen = Some(Listen {
-            picks: beat.picks.clone().unwrap_or_default(),
+            picks,
             span: (from, to),
             back: was.map_or(tick, |l| l.back),
+            rack,
         });
         let start = moved || !self.main_screen.playing;
         let at = if start { u64::from(from) } else { tick };
@@ -1219,7 +1297,7 @@ impl HoneydewApp {
         }
     }
 
-    fn hush(&mut self) {
+    pub(super) fn hush(&mut self) {
         let Some(listen) = self.listen.take() else {
             return;
         };

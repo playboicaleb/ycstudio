@@ -164,6 +164,7 @@ async fn run_web() -> Result<(), wasm_bindgen::JsValue> {
         )
         .await?;
     app::live::web::attach(&runner)?;
+    app::panels::attach()?;
     // eframe leaves most keys their browser action too (Ctrl+= zooms the page, Ctrl+F finds, Ctrl+K and F6 go to the
     // address bar): a key the keymap binds is the app's alone (`keymap.rs`, "Web").
     runner.add_event_listener(

@@ -175,6 +175,9 @@ pub(super) struct Cloud {
     pub(super) beats: Vec<Vec<u8>>,
     /// One for the cloud song with this id, once it is open.
     beat_into: Option<(String, Vec<u8>)>,
+    /// The voice preset for the cloud song with this id, once it is open.
+    #[cfg_attr(not(target_os = "macos"), expect(dead_code))]
+    voice_into: Option<(String, String)>,
     generation: u64,
     request_generation: u64,
     save_generation: u64,
@@ -1540,6 +1543,12 @@ impl HoneydewApp {
                     && id == meta.id
                 {
                     self.cloud.beats.push(beat);
+                }
+                #[cfg(target_os = "macos")]
+                if let Some((id, voice)) = self.cloud.voice_into.take()
+                    && id == meta.id
+                {
+                    crate::app::panels::voice(voice);
                 }
                 // Only a song that opened whole saves back: a failed or partial open never overwrites the cloud's.
                 if complete {

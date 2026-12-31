@@ -254,7 +254,9 @@ globalThis.ycPlugins = (() => {
     const mod = await audio().engine();
     const files = p.presetHash ? await mappedFiles(p) : await Promise.all(list.map(async (f) => ({ path: f.path, bytes: await blob(f.hash) })));
     const render = async (notes) => {
-      const json = JSON.stringify({ mode: "new", snapshot: "rack-preview", tempo: 120, bars: 2, notes });
+      // Steps of an eighth of a second, 16 to a bar.
+      const bars = Math.max(2, Math.ceil(Math.max(...notes.map(([at, long]) => at + long)) / 16));
+      const json = JSON.stringify({ mode: "new", snapshot: "rack-preview", tempo: 120, bars, notes });
       const wav = mod.render_beat_with(json, new Uint8Array(), files.map((f) => f.path), files.map((f) => f.bytes));
       return wav ? decode(wav) : null;
     };
@@ -334,7 +336,9 @@ globalThis.ycPlugins = (() => {
     const mine = turn;
     mark(p.id);
     const low = /baj|bass|808|\bsub/i.test(`${p.kind} ${p.name}`) ? -24 : 0;
-    const notes = PHRASES[how].map(([at, long, key]) => [at, long, key + low]);
+    // The song's own notes as they are.
+    const notes = Array.isArray(how) ? how : PHRASES[how].map(([at, long, key]) => [at, long, key + low]);
+    const ends = Math.max(...notes.map(([at, long]) => at + long));
     try {
       const [, player] = await Promise.all([audio().wake(), playerOf(p)]);
       if (mine !== turn) return;
@@ -350,7 +354,7 @@ globalThis.ycPlugins = (() => {
         if (what) sing(what, at + when, long), played++;
       }
       if (!played) throw new Error(`${p.name} no suena aquí todavía`);
-      marked.timer = setTimeout(() => mark(null), 2600);
+      marked.timer = setTimeout(() => mark(null), ends * 1000 + 600);
       if (view?.preset === p) player.rest();
     } catch (err) {
       if (mine !== turn) return;
@@ -661,9 +665,10 @@ globalThis.ycPlugins = (() => {
     const key = `${p.id} ${name}`;
     if (!through.has(key)) {
       const made = (async () => {
-        const [mod, files] = await Promise.all([audio().engine(), mappedFiles(p)]);
+        const [mod, files] = await Promise.all([audio().engine(), p.modules ? mapsOf(p) : mappedFiles(p)]);
         await new Promise((ok) => setTimeout(ok, 30)); // the page draws that it is working first
-        const wav = mod.render_effect(files.map((f) => f.bytes), voice.wav);
+        const bytes = files.map((f) => f.bytes);
+        const wav = p.modules ? mod.render_voice(p.modules, bytes, voice.wav, 0, true) : mod.render_effect(bytes, voice.wav);
         if (!wav) throw new Error(`${p.name} no se puede probar aquí todavía`);
         const buffer = await decode(wav);
         const mono = Float32Array.from(buffer.getChannelData(0));
@@ -674,6 +679,32 @@ globalThis.ycPlugins = (() => {
       if (through.size > 8) through.delete(through.keys().next().value);
     }
     return through.get(key);
+  }
+  // The maps of the plugins in voice preset `p`, which only names them: the user's own, one for each plugin.
+  async function mapsOf(p) {
+    if (!p.modules.some((m) => shares(Uint8Array.from(atob(m), (c) => c.charCodeAt(0))))) return [];
+    const maps = [];
+    for (const g of groups.filter((g) => g.fx)) for (const o of g.presets.filter((o) => o.presetHash)) {
+      const bytes = await blob(o.presetHash);
+      if (shares(bytes)) continue;
+      maps.push({ bytes });
+      break;
+    }
+    return maps;
+  }
+  // The voice through `p`, over and over: whether it still was the last thing asked.
+  async function hear(p) {
+    hush();
+    voiceStop();
+    const mine = turn;
+    const [, made] = await Promise.all([audio().wake(), wetOf(p, from)]);
+    if (mine !== turn) return false;
+    const src = audio().ctx.createBufferSource();
+    Object.assign(src, { buffer: made.buffer, loop: true });
+    src.connect(out());
+    src.start();
+    round = { sources: [src] };
+    return true;
   }
   function voiceStop() {
     turn++;
@@ -868,6 +899,7 @@ globalThis.ycPlugins = (() => {
   function use(name) {
     from = name;
     for (const key of [...through.keys()]) if (name !== "made" && key.endsWith(` ${name}`)) through.delete(key);
+    if (!view) return tools.voiced?.();
     view.made = null;
     voicePlay();
   }
@@ -1078,7 +1110,7 @@ globalThis.ycPlugins = (() => {
 
   // Shows `data` (GET plugins) in `el`. An open plugin stays open, with what changed.
   async function mount(el, data, given) {
-    tools = given;
+    tools = { ...tools, ...given };
     await identify(data.plugins);
     if (home !== el) el.addEventListener("click", act);
     home = el;
@@ -1098,5 +1130,20 @@ globalThis.ycPlugins = (() => {
     voiceStop();
     if (view?.g.fx) { view.working = false; effect(); }
   };
-  return { mount, stop, leave: () => view && leave(), regionsOf, about };
+  // The account's plugins with no section to show them in: `data` as `mount`'s, with `api`, `toast` and `user`.
+  async function read(data, given) {
+    tools ??= given;
+    await identify(data.plugins);
+    return (groups = group(data));
+  }
+  return {
+    mount, stop, leave: () => view && leave(), regionsOf, about,
+    read, plain, songs, hear, remark: () => mark(marked.id), filesOf: async (p) => (p.presetHash ? mappedFiles(p) : bytesOf(p)),
+    get groups() { return groups; },
+    set given(value) { tools = { ...tools, ...value }; },
+    // An instrument's preset, with a phrase or with `notes` ([when, how long, key], in seconds).
+    play: (p, notes) => phrase(p, notes?.length ? notes : "Melodía"),
+    // What voice an effect is tried with.
+    voice: { get from() { return from; }, says: () => voices[from]?.says ?? "Voz de ejemplo", made: () => use("made"), record, fromSong },
+  };
 })();

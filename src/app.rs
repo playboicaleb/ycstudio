@@ -54,6 +54,7 @@ mod live_sound;
 mod midi;
 pub(crate) mod note_record;
 mod panel;
+pub(crate) mod panels;
 mod plugins;
 mod tracks;
 mod typed;
@@ -333,6 +334,8 @@ pub struct HoneydewApp {
     /// When the song's plugins last looked for their maps ([`crate::plugins::maps::link`]).
     /// The beat being tried on the song (`app/beats.rs`).
     trial: Option<beats::Trial>,
+    /// The rack the library's preset picked goes in ([`panels`]); a new track without one.
+    plugin_into: Option<panels::Place>,
     /// Beats for the song that the page is still opening.
     beats_held: Vec<Vec<u8>>,
     listen: Option<beats::Listen>,
@@ -388,6 +391,7 @@ impl Default for HoneydewApp {
             #[cfg(desktop)]
             mappings: Vec::new(),
             trial: None,
+            plugin_into: None,
             beats_held: Vec::new(),
             listen: None,
             maps_looked: f64::NEG_INFINITY,
@@ -3042,6 +3046,7 @@ impl HoneydewApp {
         self.bundle_wait(ctx, tick);
         self.file_drop(ctx, &metrics, tick);
         self.beats(ctx, tick);
+        self.panels(ctx, tick);
         self.freeze_landed(ctx, tick);
         #[cfg(desktop)]
         self.imitate_asked();

@@ -83,6 +83,12 @@ pub fn show(
         }
         (BrowserAction::Plugin(uid), Some(ch)) => {
             let at = picker.added.map_or(at, InsertAt::Replace);
+            // One of the library's: which of its presets is picked where each one can be heard.
+            if let Some(plugin) = plugins::cloud::family(uid)
+                && crate::app::panels::into((ch.id, at), &plugin)
+            {
+                return Some(Nav::Close);
+            }
             match add_plugin(&mut ch.rack, ch.id, uid, at) {
                 Ok(id) => {
                     picker.added = Some(id);

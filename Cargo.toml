@@ -24,6 +24,8 @@ path = "src/main.rs"
 honeydew-audio = { path = "crates/audio" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.152"
+# The files the pages and the app give each other in JSON (`app/panels.rs`, `app/cloud/pane.rs`).
+base64 = "0.22"
 # Already in the tree through eframe (its `image` reads PNGs): decodes our logo glyph.
 png = "0.18.1"
 # The ZIP codec (`zip.rs`). Both are already in the tree through eframe (image -> png -> flate2), on native and
@@ -99,8 +101,6 @@ objc2-ui-kit = { version = "0.2.2", default-features = false, features = ["std",
 
 [target.'cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))'.dependencies]
 rfd = "0.17.2"
-# What the web pane and the app send each other (`app/cloud/pane.rs`). Already in the tree through reqwest.
-base64 = "0.22"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "cookies", "rustls-tls"] }
 pollster = "0.4.0"
 # Third-party plugin hosting (VST3, VST2, CLAP), desktop only: Lemon Studio's hosts, vendored (vendor/lemon-studio);

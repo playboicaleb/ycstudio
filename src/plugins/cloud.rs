@@ -165,12 +165,20 @@ pub fn plugin_of(module: &ModuleInstance) -> Option<String> {
     })
 }
 
+/// The plugin that the entry `uid` is a preset of, as the library's folder names it (`<plugin>/<preset>/<file>`).
+pub fn family(uid: &str) -> Option<String> {
+    let path = uid.strip_prefix("cloud:")?.strip_prefix(CLOUD_PLUGINS)?;
+    let (plugin, preset) = path.split_once('/')?;
+    preset.contains('/').then(|| plugin.to_owned())
+}
+
 /// Takes the entry `uid` off the list.
 pub fn remove(uid: &str) {
     LIST.with_borrow_mut(|list| list.retain(|p| p.uid != uid));
 }
 
-/// Every entry, by name; a mapped plugin once, by its own, its presets being on its card ([`of`]).
+/// Every plugin, by name: a mapped one once, its presets being on its card ([`of`]), and a recorded one once too,
+/// whose presets the page's panel lists (`app/panels.rs`).
 pub fn list() -> Vec<Plugin> {
     let mut list = LIST.with_borrow(Vec::clone);
     let first = |p: &Plugin| {
@@ -187,6 +195,16 @@ pub fn list() -> Vec<Plugin> {
             p.name = name;
         }
     }
+    let mut recorded = std::collections::HashSet::new();
+    list.sort_by_key(|p| p.name);
+    list.retain_mut(|p| {
+        let Some(plugin) = family(p.uid).filter(|_| matches!(p.kind, Kind::Copy(_))) else {
+            return true;
+        };
+        let first = recorded.insert(plugin.to_lowercase());
+        p.name = intern(&plugin);
+        first
+    });
     let installed = super::available();
     list.retain(|p| {
         let Kind::Preset(m) = &p.kind else {

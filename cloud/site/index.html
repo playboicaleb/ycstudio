@@ -98,6 +98,7 @@
   body.aside .bt-keep { top: 52px; padding-top: 0; } body.aside .bt-keep .bt-round { display: none; }
   body.aside .bt-try { height: calc(100vh - 52px); }
   body.aside .bt-tryhead h2, body.aside .bt-tryhead button { display: none; } body.aside .bt-tryhead span { text-align: left; }
+  body.panel .pane-bar { display: none !important; } body.panel .pn { background: #111317; align-items: stretch; } body.panel .pn > section { width: 100%; height: 100%; max-height: none; border-radius: 0; background: #111317; }
   .bell { position: relative; background: none; border: 0; padding: 7px; color: var(--dim); line-height: 0; }
   .bell.on { color: var(--text); }
   #asked { position: absolute; top: 0; right: -3px; background: var(--accent); color: #fff; font-size: 11px; font-weight: 700; line-height: 17px; min-width: 17px; text-align: center; border-radius: 999px; padding: 0 4px; }
@@ -477,7 +478,7 @@
   }
   const REQUESTS = {
     song: ["🎵", "la canción", "shared"], folder: ["📁", "la carpeta", "shared"], sound: ["🔊", "el sonido", "shared"],
-    sound_folder: ["🥁", "la carpeta de sonidos", "shared"], plugin: ["🎹", "el plugin", "plugins"], beat_page: ["🎚", "la página de beats", "beats"], beat: ["🥁", "el beat", "beats"],
+    sound_folder: ["🥁", "la carpeta de sonidos", "shared"], voice: ["🎤", "el preset de voz", "voice"], plugin: ["🎹", "el plugin", "plugins"], beat_page: ["🎚", "la página de beats", "beats"], beat: ["🥁", "el beat", "beats"],
   };
   function requestRows({ requests }, list) {
     for (const r of requests) {
@@ -495,7 +496,7 @@
       const sub = document.createElement("div");
       sub.className = "sub";
       const edit = r.type === "beat_page" ? r.can & 7 : r.can;
-      sub.textContent = `@${r.from} te comparte ${what}${edit ? " y puedes cambiarla" : ""}`.replace(/(el sonido|el plugin|el beat) y puedes cambiarla/, "$1 y puedes cambiarlo");
+      sub.textContent = `@${r.from} te comparte ${what}${edit ? " y puedes cambiarla" : ""}`.replace(/(el sonido|el plugin|el beat|el preset de voz) y puedes cambiarla/, "$1 y puedes cambiarlo");
       main.append(title, sub);
       const answer = (label, method, done, yes) => {
         const b = document.createElement("button");
@@ -514,7 +515,7 @@
         });
         return b;
       };
-      const where = { shared: "Compartido", plugins: "Plugins", beats: "Beats" }[REQUESTS[r.type][2]];
+      const where = { shared: "Compartido", plugins: "Plugins", beats: "Beats", voice: "Voz" }[REQUESTS[r.type][2]];
       const answers = document.createElement("div");
       answers.className = "answers";
       answers.append(answer("Aceptar", "POST", `Aceptado ✓ Está en ${where}`, true), answer("No, gracias", "DELETE", "Rechazado"));
@@ -620,6 +621,13 @@
     document.body.classList.toggle("bt-tab", beats);
     document.querySelector(".toolbar").classList.toggle("hidden", beats || voice || state.kind === "requests" || state.kind === "plugins");
     if (state.kind !== "plugins") $("plugins").classList.add("hidden");
+    if (!voice) ycVoice.leave();
+    if (voice) {
+      $("list").replaceChildren();
+      $("empty").classList.add("hidden");
+      history.replaceState(null, "", "?tab=voice");
+      return ycVoice.mount($("voice"), { ...pluginTools, use: useVoice });
+    }
     if (beats) {
       $("list").replaceChildren();
       $("empty").classList.add("hidden");
@@ -840,6 +848,18 @@
       put(mine, "Tus pedidos", requests.filter((r) => !r.received).map((r) => requestRow(r, r.plugin, `${says[r.state]} @${r.username}${r.note ? ` · ${r.note}` : ""}`)));
     },
   };
+
+  // A song for voice preset `p`; without one, to make one there.
+  function useVoice(p) {
+    const go = (id) => (globalThis.ycPane?.open ? ycPane.open(id, p?.id ?? "new") : (location.href = `studio.html?song=${enc(id)}&voice=${enc(p?.id ?? "new")}`));
+    ycPlugins.songs(p ? `Usar ${p.name}` : "¿De qué canción?", p ? [["＋  Canción nueva", async () => {
+      try {
+        go((await api("songs", { json: { name: ycLib.untitled(), folder: null } })).song.id);
+      } catch (err) {
+        toast(err.message);
+      }
+    }]] : [], (s) => go(s.id));
+  }
 
   function requestRow(r, title, sub) {
     const cover = document.createElement("div");
@@ -2062,7 +2082,7 @@
   const KEPT = "Lo puedes recuperar por 30 días en la Papelera.";
   const BIN = {
     song: ["Proyectos", "Proyecto", "♪"], folder: ["Proyectos", "Carpeta", "📁"], beat: ["Beats", "Beat", "▦"], page: ["Beats", "Página de beats", "▦"],
-    plugin: ["Plugins", "Plugin", "🎹"], voice: ["Plugins", "Preset", "🎤"], sound: ["Sonidos", "Sonido", "🔊"], sound_folder: ["Sonidos", "Carpeta de sonidos", "🥁"],
+    plugin: ["Plugins", "Plugin", "🎹"], voice: ["Voz", "Preset de voz", "🎤"], sound: ["Sonidos", "Sonido", "🔊"], sound_folder: ["Sonidos", "Carpeta de sonidos", "🥁"],
   };
   function openBin() {
     const page = document.createElement("section");
@@ -2084,7 +2104,7 @@
     document.body.append(page);
     let items = null, only = "Todo";
     const draw = () => {
-      chips.replaceChildren(...["Todo", "Proyectos", "Beats", "Plugins", "Sonidos"].map((c) => el("button", c === only ? "on" : "", c, () => { only = c; draw(); })));
+      chips.replaceChildren(...["Todo", "Proyectos", "Beats", "Plugins", "Voz", "Sonidos"].map((c) => el("button", c === only ? "on" : "", c, () => { only = c; draw(); })));
       const seen = items.filter((i) => only === "Todo" || BIN[i.kind][0] === only);
       list.replaceChildren(...seen.map((i) => {
         const row = el("div", "bin-row");
@@ -2212,21 +2232,25 @@
     document.body.classList.toggle("whole", params.has("all"));
     document.body.append(bar);
     pluginTools.pane = (preset) => ycPane.plugin(preset);
+    ycPanels.start({
+      ...pluginTools, act: (ask) => say({ act: ask }),
+      add: async (p, channel) => ycPane.plugin({ name: p.name, source: p.source, channel, files: await ycPlugins.filesOf(p) }),
+    });
     globalThis.ycPane = {
       tab: (tab) => say({ tab }),
       asked: (n) => say({ asked: n }),
       // A preset for a song of the app: its files, the main one first.
-      plugin: async ({ name, source, fresh, files }) => {
+      plugin: async ({ name, source, fresh, channel, files }) => {
         const packed = [];
         for (const f of files) packed.push([f.path, await encode(new Blob([f.bytes]))]);
-        say({ plugin: { name, source, fresh, files: packed } });
+        say({ plugin: { name, source, fresh, channel, files: packed } });
       },
       newSong: async (name, file) => say({ song: name, beat: await encode(file) }),
       // Whether this app puts a beat in a song it is told of.
       into: params.has("into"),
       putBeat: async (song, file) => say({ into: song.id, beat: await encode(file) }),
       // Opens a song in the app's editor; null where the app does not know how.
-      open: params.has("all") ? (id) => say({ open: id }) : null,
+      open: params.has("all") ? (id, voice) => say({ open: id, voice }) : null,
       create: (what) => say({ create: what }),
       restored: (id) => say({ restored: id }),
       save: async (blob, name) => say({ save: [name, await encode(blob)] }),
@@ -2238,6 +2262,7 @@
       studio(song, files) {
         clearInterval(watch);
         ycBeats.stop();
+        document.body.classList.remove("panel");
         for (const old of document.querySelectorAll(".bt-toast")) old.remove();
         document.body.classList.add("aside");
         ycBeats.studio({ state: song, files: files.map(([path, data]) => ({ path, bytes: decode(data) })), drop: beat });
@@ -2253,7 +2278,22 @@
           say({ closed: said });
         }, 100);
       },
+      // One of the studio's panels (panels.js) beside the song.
+      panel(said) {
+        clearInterval(watch);
+        document.body.classList.add("aside", "panel");
+        ycPanels.told(said);
+        let idle = 0;
+        watch = setInterval(() => {
+          idle = ycPanels.busy ? 0 : idle + 1;
+          if (idle < 3) return;
+          clearInterval(watch);
+          document.body.classList.remove("aside", "panel");
+          say({ closed: "" });
+        }, 100);
+      },
       close() {
+        ycPanels.closeAll();
         document.querySelector(".bt-keep .bt-round")?.click();
         for (const bg of [...document.querySelectorAll(".bt-bg")].reverse()) bg.click();
       },

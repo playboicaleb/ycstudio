@@ -348,6 +348,11 @@ impl HoneydewApp {
             return;
         };
         let preset = path.extension().is_some_and(|e| e == "flmpst");
+        if let Some((id, at)) = self.plugin_into.take()
+            && let Some(channel) = self.song.channels.iter().position(|c| c.id == id)
+        {
+            return self.plugin_at(&path, channel, at, tick);
+        }
         let added = match preset {
             true => add_preset(&mut self.song, &self.files, &path),
             false => add_player(&mut self.song, &self.files, &path),
@@ -367,6 +372,29 @@ impl HoneydewApp {
         self.navigate(Nav::Open(Overlay::Rack(channel)));
         let keys = &mut self.settings.preferred_kbd_size;
         *keys = keys.max(PLAYED_H);
+    }
+
+    /// The preset at `path` in the rack of `channel`, at `at`.
+    fn plugin_at(
+        &mut self,
+        path: &Path,
+        channel: usize,
+        at: crate::ui::modules_browser::InsertAt,
+        tick: u64,
+    ) {
+        let Some(mut module) = module_of(&self.files, path) else {
+            return self.files.flash("No se pudo abrir ese preset".to_owned());
+        };
+        // The song may only name its map, which `link_maps` would give it a second later.
+        crate::plugins::maps::complete(&mut module);
+        let rack = &mut self.song.channels[channel].rack;
+        let id = crate::ui::modules_browser::add_module(rack, module.type_id, at);
+        if let Some(added) = rack.get_mut(id) {
+            added.load_preset(module);
+        }
+        self.selected_channel = channel;
+        self.song_edited(SongEdit::Final, tick);
+        self.navigate(Nav::Open(Overlay::Rack(channel)));
     }
 
     /// The channels of an `.flp` that play a stand-in for a plugin the user has recorded play that copy.
@@ -555,6 +583,20 @@ fn player_data(files: &ProjectFiles, path: &Path) -> Option<Vec<u8>> {
         patch: 0,
     };
     sf2d.write(None).ok()
+}
+
+/// The module that the library's preset at `path` is: a plugin's preset, or a recorded instrument in the player.
+fn module_of(files: &ProjectFiles, path: &Path) -> Option<ModuleInstance> {
+    if path.extension().is_some_and(|e| e == "flmpst") {
+        let mut module = crate::flm::read_preset(&files.read_user_file(path).ok()?, None).ok()?;
+        let folder = path.parent()?.file_name()?;
+        module.file.preset_name = folder.to_string_lossy().into_owned();
+        return Some(module);
+    }
+    let mut module = ModuleInstance::new(SynthKind::SoundFontPlayer.type_id(), 0);
+    module.file.custom_data = Some(player_data(files, path)?);
+    files.name_module(&mut module, path);
+    Some(module)
 }
 
 /// Adds a SoundFont Player channel that plays the recorded instrument at `path` to `song`.

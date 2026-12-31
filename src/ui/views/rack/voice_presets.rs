@@ -1,9 +1,14 @@
-//! The ready-made voice presets (YC Studio's own), one tap each: a chain of the app's own effects, so a voice sounds the
-//! same on the phone and on the computer. The next one takes the last one's place: its modules are known by their
-//! [`CATEGORY`], which the song keeps.
+//! Voice presets: a chain of effects for a voice, kept in the user's account (`cloud/site/voice.js`). The next one takes
+//! the last one's place: its modules are known by their [`CATEGORY`], which the song keeps. Here are what one is made
+//! of ([`encode`]) and the ready-made ones a new one may start from, of the app's own effects, so that a voice sounds
+//! the same on the phone and on the computer.
 
+use base64::prelude::{BASE64_STANDARD as STANDARD, Engine as _};
 use honeydew_audio::{autotune as tune, dynamic_eq as deq};
 
+use crate::params::{Role, module_spec};
+use crate::plugins::maps;
+use crate::song::plugin::PLUGIN_EFFECT;
 use crate::song::{Channel, ModuleInstance};
 use crate::ui::{modules_browser::InsertAt, rack};
 
@@ -23,13 +28,13 @@ const DE_ESSER: u16 = 1006;
 /// A module's type and the params that are not its defaults.
 type Fx = (u16, Vec<(usize, f32)>);
 
-pub(super) struct Preset {
+pub(crate) struct Preset {
     pub name: &'static str,
     pub about: &'static str,
     chain: fn() -> Vec<Fx>,
 }
 
-pub(super) const PRESETS: [Preset; 9] = [
+pub(crate) const PRESETS: [Preset; 8] = [
     Preset {
         name: "Limpia",
         about: "Clara y pareja, afinación suave",
@@ -193,40 +198,6 @@ pub(super) const PRESETS: [Preset; 9] = [
             ]
         },
     },
-    // The owner's own, from BandLab: its compressor, gate, delay and brightness, with less boom.
-    Preset {
-        name: "PARTYNEXTDOOR",
-        about: "R&B oscuro, brillante y limpia",
-        chain: || {
-            vec![
-                autotune(5., 0., 0.1),
-                (
-                    COMPRESSOR,
-                    // -25.3 dB, 3.9:1, 1 ms, 69 ms.
-                    vec![
-                        (1, 0.3675),
-                        (2, 0.391),
-                        (3, 0.141),
-                        (4, 0.347),
-                        (5, 0.),
-                        (7, 0.),
-                    ],
-                ),
-                gate(-36.),
-                tone([
-                    (Low, 303., 1., -8.4),
-                    (Bell, 1155., 0.87, 3.9),
-                    (Bell, 2254., 4.31, 4.1),
-                    (High, 10714., 1., 13.),
-                ]),
-                (DE_ESSER, vec![(1, 0.699), (2, 0.4), (3, 0.458)]),
-                // 104 ms.
-                delay(0.3225, 0.15, 0.9),
-                reverb(0.35, 0.17),
-                limit(17.),
-            ]
-        },
-    },
 ];
 
 /// An EQ band's kind.
@@ -250,33 +221,6 @@ fn eq(bands: [(Kind, f32, f32); 4]) -> Fx {
         ]
     };
     (EQ, bands.into_iter().enumerate().flat_map(params).collect())
-}
-
-/// [`eq`] with each band's Q before its dB, up to 18 of them.
-fn tone(bands: [(Kind, f32, f32, f32); deq::BANDS]) -> Fx {
-    let params = |(b, (kind, hz, q, db)): (usize, (Kind, f32, f32, f32))| {
-        [
-            (deq::band(b, deq::ON), 1.0),
-            (deq::band(b, deq::SHAPE), [0.5, 0.0, 1.0][kind as usize]),
-            (deq::band(b, deq::FREQUENCY), (hz / 20.0).log(1000.0)),
-            (deq::band(b, deq::Q), (q / 0.1).log(100.0)),
-            (deq::band(b, deq::GAIN), 0.5 + db / 36.0),
-        ]
-    };
-    let params = bands.into_iter().enumerate().flat_map(params).collect();
-    (deq::DYNAMIC_EQ, params)
-}
-
-/// Shuts out the room and its hiss, under `threshold` dB, which what comes after would lift.
-fn gate(threshold: f32) -> Fx {
-    let params = [
-        (1, (threshold + 60.0) / 66.0),
-        (2, 0.213),
-        (3, 0.005),
-        (5, 0.2),
-        (8, 0.02),
-    ];
-    (GATE, params.to_vec())
 }
 
 /// Over `threshold` dB. Its auto gain is off, which is all there before it grips: [`limit`] gives the loudness back.
@@ -343,8 +287,21 @@ fn autotune(ms: f32, up: f32, humanize: f32) -> Fx {
     )
 }
 
+impl Preset {
+    pub fn modules(&self) -> Vec<ModuleInstance> {
+        let make = |(id, params): Fx| {
+            let mut module = ModuleInstance::new(id, 0);
+            for (index, value) in params {
+                module.params[index] = value.clamp(0.0, 1.0);
+            }
+            module
+        };
+        (self.chain)().into_iter().map(make).collect()
+    }
+}
+
 /// The name of the preset on the channel, if one is.
-pub(super) fn current(ch: &Channel) -> Option<&str> {
+pub(crate) fn current(ch: &Channel) -> Option<&str> {
     let ours = ch.rack.modules.iter().find(|m| is_ours(m))?;
     Some(&ours.file.preset_name)
 }
@@ -354,34 +311,137 @@ fn is_ours(module: &ModuleInstance) -> bool {
 }
 
 /// Takes the preset's modules out. The rest of the rack stays. Returns whether there were any.
-pub(super) fn clear(ch: &mut Channel) -> bool {
+pub(crate) fn clear(ch: &mut Channel) -> bool {
     let before = ch.rack.modules.len();
     ch.rack.modules.retain(|m| !is_ours(m));
     ch.rack.modules.len() != before
 }
 
-/// Puts `preset` at the end of the rack, in place of the one there, tuned to the song's `key` (0 = C).
-pub(super) fn apply(ch: &mut Channel, preset: &Preset, key: usize, minor: bool) -> bool {
+/// Puts the preset `name` at the end of the rack, in place of the one there, tuned to the song's `key` (0 = C, and
+/// whether it is minor).
+pub(crate) fn apply(
+    ch: &mut Channel,
+    mut chain: Vec<ModuleInstance>,
+    name: &str,
+    key: (usize, bool),
+) {
     clear(ch);
-    let chain: Vec<ModuleInstance> = (preset.chain)()
-        .into_iter()
-        .map(|(id, params)| {
-            let mut module = ModuleInstance::new(id, 0);
-            for (index, value) in params {
-                module.params[index] = value.clamp(0.0, 1.0);
-            }
-            if id == tune::AUTOTUNE {
-                module.params[tune::KEY] = key as f32 / 11.0;
-                let scale = if minor { 2.0 } else { 1.0 };
-                module.params[tune::SCALE] = scale / (tune::SCALES.len() - 1) as f32;
-            }
-            module.file.category = CATEGORY.into();
-            module.file.preset_name = preset.name.into();
-            module
-        })
-        .collect();
+    for module in &mut chain {
+        if module.type_id == tune::AUTOTUNE {
+            module.params[tune::KEY] = key.0.min(11) as f32 / 11.0;
+            let scale = if key.1 { 2.0 } else { 1.0 };
+            module.params[tune::SCALE] = scale / (tune::SCALES.len() - 1) as f32;
+        }
+        module.file.category = CATEGORY.into();
+        module.file.preset_name = name.into();
+    }
     rack::paste(ch, &chain, InsertAt::End);
-    true
+}
+
+/// The key the song's voices are tuned to, where one is.
+pub(crate) fn key_of(module: &ModuleInstance) -> Option<(usize, bool)> {
+    if module.type_id != tune::AUTOTUNE {
+        return None;
+    }
+    let scale = module.params[tune::SCALE] * (tune::SCALES.len() - 1) as f32;
+    let key = (module.params[tune::KEY] * 11.0).round() as usize;
+    match scale.round() as usize {
+        1 => Some((key, false)),
+        2 => Some((key, true)),
+        _ => None,
+    }
+}
+
+/// The channel's effects, which are what a preset of the user's is made of.
+pub(crate) fn effects(ch: &Channel) -> impl Iterator<Item = &ModuleInstance> {
+    ch.rack.modules.iter().filter(|m| is_effect(m))
+}
+
+fn is_effect(module: &ModuleInstance) -> bool {
+    module.type_id == PLUGIN_EFFECT
+        || module_spec(module.type_id).is_some_and(|s| s.role == Role::Effect)
+}
+
+/// The channel's effects are the preset `name` from now on: the next one takes their place.
+pub(crate) fn name(ch: &mut Channel, name: &str) {
+    for module in ch.rack.modules.iter_mut().filter(|m| is_effect(m)) {
+        module.file.category = CATEGORY.into();
+        module.file.preset_name = name.into();
+    }
+}
+
+/// Each module as the preset file it would be, in base64. A plugin's map is only named: it is long, and who has the
+/// plugin in their library has it.
+pub(crate) fn encode<'a>(chain: impl IntoIterator<Item = &'a ModuleInstance>) -> Vec<String> {
+    let one = |module: &ModuleInstance| {
+        let mut module = module.clone();
+        if maps::has(&module) {
+            module.file.custom_data = Some(maps::SHARED.to_vec());
+        }
+        module.sidechain = None;
+        Some(STANDARD.encode(crate::flm::write_preset(&module).ok()?))
+    };
+    chain.into_iter().filter_map(one).collect()
+}
+
+/// What [`encode`] made, and the names of the plugins whose maps the user does not have.
+pub(crate) fn decode(chain: &[String]) -> (Vec<ModuleInstance>, Vec<String>) {
+    let mut missing = Vec::new();
+    let one = |text: &String| {
+        let bytes = STANDARD.decode(text).ok()?;
+        let mut module = crate::flm::read_preset(&bytes, None).ok()?;
+        if !is_effect(&module) {
+            return None;
+        }
+        if maps::shares(&module) && !maps::complete(&mut module) {
+            module.file.custom_data = None;
+            missing.extend(module.file.plugin.as_deref().map(|p| p.name.clone()));
+        }
+        Some(module)
+    };
+    let chain = chain.iter().take(MOST).filter_map(one).collect();
+    (chain, missing)
+}
+
+/// The most modules of one preset.
+const MOST: usize = 32;
+
+/// What a preset is made of, in a few words.
+pub(crate) fn says(chain: &[ModuleInstance]) -> String {
+    let mut words: Vec<String> = Vec::new();
+    for module in chain {
+        let word = match module.type_id {
+            tune::AUTOTUNE => "Autotune".into(),
+            EQ | deq::DYNAMIC_EQ => "EQ".into(),
+            COMPRESSOR => "compresor".into(),
+            DISTORTION => "distorsión".into(),
+            GATE => "puerta".into(),
+            LIMITER => "limitador".into(),
+            DE_ESSER => "de-esser".into(),
+            TAPE_DELAY => "delay".into(),
+            _ => (module.file.plugin.as_deref())
+                .map_or_else(|| module.title().to_string(), |p| p.name.clone()),
+        };
+        if !words.contains(&word) {
+            words.push(word);
+        }
+    }
+    let more = words.len().saturating_sub(4);
+    words.truncate(4);
+    let words = words.join(", ");
+    match more {
+        0 => words,
+        n => format!("{words} y {n} más"),
+    }
+}
+
+/// The ready-made ones and what they are made of, as the pages take them.
+pub(crate) fn starts() -> serde_json::Value {
+    let one = |p: &Preset| {
+        let modules = p.modules();
+        serde_json::json!({ "name": p.name, "about": p.about, "says": says(&modules), "modules": encode(&modules) })
+    };
+    PRESETS.iter().map(one).collect()
 }
 
 #[cfg(test)]
@@ -399,7 +459,9 @@ mod tests {
         assert_eq!(current(ch), None);
         assert!(!clear(ch));
         for preset in &PRESETS {
-            apply(ch, preset, 9, true);
+            let (chain, missing) = decode(&encode(&preset.modules()));
+            assert!(missing.is_empty());
+            apply(ch, chain, preset.name, (9, true));
             assert_eq!(current(ch), Some(preset.name));
             assert_eq!(ch.rack.modules.len(), 1 + (preset.chain)().len());
             let tuned = ch.rack.modules.iter().find(|m| m.type_id == tune::AUTOTUNE);
@@ -408,8 +470,11 @@ mod tests {
         }
         let tuned = ch.rack.modules.iter().find(|m| m.type_id == tune::AUTOTUNE);
         assert_eq!(tuned.unwrap().params[tune::KEY], 9.0 / 11.0);
+        assert_eq!(key_of(tuned.unwrap()), Some((9, true)));
+        name(ch, "Mío");
+        assert_eq!(current(ch), Some("Mío"));
         assert!(clear(ch));
-        assert_eq!(ch.rack.modules.len(), 1, "the user's own stays");
+        assert_eq!(ch.rack.modules.len(), 0, "all the effects were named");
     }
 
     /// Each one keeps a voice about as loud as it came, and clean of anything that is no sound.

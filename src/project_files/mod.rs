@@ -53,7 +53,8 @@ pub use presets::{
 mod web;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use web::{
-    cloud_beats, cloud_drop_plugin, cloud_has_beats, cloud_keep_plugin, cloud_lift, download,
+    cloud_beats, cloud_drop_plugin, cloud_has, cloud_has_beats, cloud_keep_plugin, cloud_lift,
+    cloud_panel, download,
 };
 /// The ready-made beats are the web page's, which the Mac app opens in its window (`app/cloud/pane.rs`).
 #[cfg(not(target_arch = "wasm32"))]
@@ -1054,6 +1055,13 @@ impl ProjectFiles {
     /// Asks for the recorded instrument at `path` in the song ([`Self::take_use_plugin`]).
     pub(crate) fn use_plugin(&mut self, path: PathBuf) {
         self.use_plugin = Some(path);
+    }
+
+    /// [`Self::use_plugin`] of the preset the library lists at `path`.
+    pub(crate) fn use_cloud(&mut self, path: &str) -> Result<(), String> {
+        let path = (self.cloud_target(path)).ok_or("Ese preset no se puede usar aquí")?;
+        self.use_plugin(path);
+        Ok(())
     }
 
     /// A sound [`Self::fetch`] asked for came, or did not: then it can be asked for again.
