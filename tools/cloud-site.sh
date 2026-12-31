@@ -39,14 +39,16 @@ gzip -9 -k -n -f "$site/studio.html"
 # The library page, with the shared code inline where it says <!-- yc-lib --> and <!-- yc-beats -->.
 set -- "$dist"/*_bg.wasm
 engine=$(basename "$1" _bg.wasm)
-awk -v engine="$engine" -v lib=cloud/site/yc-lib.js -v beats=cloud/site/beats.js -v plugins=cloud/site/plugins.js -v map="$map" '
+awk -v engine="$engine" -v lib=cloud/site/yc-lib.js -v beats=cloud/site/beats.js -v plugins=cloud/site/plugins.js -v projects=cloud/site/projects.js -v map="$map" '
     /<!-- yc-plugins -->/ { print "<script>"; while ((getline line < plugins) > 0) print line; print "</script>"; next }
+    /<!-- yc-projects -->/ { print "<script>"; while ((getline line < projects) > 0) print line; print "</script>"; next }
     /<!-- yc-beats -->/ { print map; print "<script>globalThis.ycEngineFile=\"./" engine "\";"; while ((getline line < beats) > 0) print line; print "</script>"; next }
     /<!-- yc-lib -->/ { print "<script>"; while ((getline line < lib) > 0) print line; print "</script>"; next }
     { print }' cloud/site/index.html >"$site/index.html"
 grep -q 'const ycLib' "$site/index.html"
 grep -q 'ycBeats = ' "$site/index.html"
 grep -q 'ycPlugins = ' "$site/index.html"
+grep -q 'ycProjects = ' "$site/index.html"
 rm -rf "$site/drums"
 cp -r cloud/site/drums "$site/drums"
 cp cloud/site/privacidad.html cloud/site/terminos.html "$site/"

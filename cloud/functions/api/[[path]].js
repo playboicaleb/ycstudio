@@ -388,6 +388,7 @@ async function library(request, env, user) {
   const url = new URL(request.url);
   const folderId = url.searchParams.get("folder") || null;
   if (folderId === "shared") return sharedWithMe(env, user);
+  const all = !folderId && url.searchParams.has("all"); // every song of the user's, whatever its folder
   let access = "own";
   const path = [];
   if (folderId) {
@@ -405,6 +406,8 @@ async function library(request, env, user) {
   const folders = await env.DB.prepare(
     `SELECT folders.id, folders.name, folders.updated, folders.owner_id, users.username AS owner,
        (SELECT COUNT(*) FROM songs WHERE songs.folder_id = folders.id) AS songs,
+       (SELECT json_group_array(json_object('name', name, 'color', color, 'cover', cover)) FROM
+         (SELECT name, color, cover FROM songs ${projects.JOIN_INFO} WHERE songs.folder_id = folders.id ORDER BY songs.updated DESC LIMIT 4)) AS covers,
        (SELECT COUNT(*) FROM shares WHERE item_type = 'folder' AND item_id = folders.id) AS shared
      FROM folders JOIN users ON users.id = folders.owner_id
      WHERE ${folderId ? "folders.parent_id = ?1" : "folders.parent_id IS NULL AND folders.owner_id = ?1"}`,
@@ -414,11 +417,11 @@ async function library(request, env, user) {
   const songs = await env.DB.prepare(
     `SELECT ${SONG_COLUMNS}, ${projects.INFO}, (SELECT COUNT(*) FROM shares WHERE item_type = 'song' AND item_id = songs.id) AS shared
      FROM songs JOIN users ON users.id = songs.owner_id ${projects.JOIN_INFO}
-     WHERE ${folderId ? "songs.folder_id = ?1" : "songs.folder_id IS NULL AND songs.owner_id = ?1"}`,
+     WHERE ${folderId ? "songs.folder_id = ?1" : all ? "songs.owner_id = ?1" : "songs.folder_id IS NULL AND songs.owner_id = ?1"}`,
   )
     .bind(folderId || user.id)
     .all();
-  return json({ folder: folderId, access, path, folders: folders.results, songs: songs.results });
+  return json({ folder: folderId, access, path, folders: all ? [] : folders.results, songs: songs.results });
 }
 
 async function sharedWithMe(env, user) {

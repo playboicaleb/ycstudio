@@ -372,7 +372,7 @@ globalThis.ycPlugins = (() => {
     const last = presetOf(kept("ycPluginLast"));
     const stars = all().filter((p) => p.starred);
     const [play, voice] = [groups.filter((g) => !g.fx), groups.filter((g) => g.fx)];
-    home.innerHTML = `<label class="yp-find">${icon.find}<input id="yp-q" type="search" placeholder="Busca en todos: bell, pad, dark" autocomplete="off"></label>
+    home.innerHTML = `<label class="yp-find">${icon.find}<input id="yp-q" type="search" placeholder="Busca en todos: bell, pad, dark" autocomplete="off"></label><button class="make yp-add" id="yp-add">+ Agregar</button>
       <div id="yp-found"></div><div id="yp-base">
       <div id="yp-asked"></div>
       ${last ? `<h2>Sigue donde ibas</h2><ul class="yp-rows">${presetRow(last, true)}</ul>` : ""}
@@ -383,6 +383,7 @@ globalThis.ycPlugins = (() => {
     const input = home.querySelector("#yp-q");
     input.value = query;
     input.addEventListener("input", () => { query = input.value; search(); });
+    home.querySelector("#yp-add").addEventListener("click", tools.add);
     tools.requests(home.querySelector("#yp-asked"), home.querySelector("#yp-mine"));
     search();
     mark(marked.id);

@@ -2315,10 +2315,6 @@ globalThis.ycBeats = (() => {
     return out;
   }
   const HANDOVER = "ycBeat";
-  const untitled = () => {
-    const d = new Date();
-    return `Sin título ${d.toLocaleDateString("es", { day: "numeric", month: "short" }).replace(".", "")} ${d.toLocaleTimeString("es", { hour: "numeric", minute: "2-digit" })}`;
-  };
   // Puts `beat` in the song `song` ({ id, name }; null: a new one) and goes there.
   async function putIn(song, beat, source, at) {
     const options = { mode: "new", at: at.from, len: at.len || (song ? 0 : Math.max(8, beat.bars)), replace: Boolean(song && at.replace && !tune(beat)), ...(song ? {} : { tempo: beat.bpm }) };
@@ -2327,10 +2323,10 @@ globalThis.ycBeats = (() => {
     // The Mac app opens the song itself.
     if (globalThis.ycPane) {
       const file = await pack(beat, options);
-      await (song ? ycPane.putBeat(song, file) : ycPane.newSong(untitled(), file));
+      await (song ? ycPane.putBeat(song, file) : ycPane.newSong(ycLib.untitled(), file));
       return void used();
     }
-    const id = song?.id ?? (await api("songs", "POST", { name: untitled(), folder: null })).song.id;
+    const id = song?.id ?? (await api("songs", "POST", { name: ycLib.untitled(), folder: null })).song.id;
     sessionStorage.setItem(HANDOVER, JSON.stringify({ song: id, beat, options }));
     used();
     if (S.rack) S.rack.dirty = false;

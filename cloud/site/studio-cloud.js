@@ -43,7 +43,7 @@
   const bar = document.createElement("div");
   bar.id = "yc-bar";
   bar.innerHTML =
-    '<a id="yc-back" href="./">‹ Biblioteca</a><button id="yc-keep" hidden>Guardar canción</button><span id="yc-status"></span>';
+    '<a id="yc-back" href="./">‹ Salir</a><button id="yc-keep" hidden>Guardar canción</button><span id="yc-status"></span>';
   const style = document.createElement("style");
   // Small, in the bottom-left corner over the keyboard's lowest keys; the status shows for a moment after each change.
   style.textContent = `
@@ -89,10 +89,20 @@
         return setStatus("No se guardó. Toca otra vez para salir así", true);
       }
       leaving = true;
-      location.href = "./" + (currentFolder ? `?folder=${encodeURIComponent(currentFolder)}` : "");
+      location.href = await left();
     });
   });
   let currentFolder = folder;
+  // Leaving makes the version of what changed, if nobody stays inside; the song's page shows it.
+  async function left() {
+    if (!songId || away || !songOpen) return "./";
+    const page = `./?project=${encodeURIComponent(songId)}`;
+    if (readOnly) return page;
+    setStatus("Creando la versión…");
+    const alone = !(await globalThis.ycLive?.leave());
+    if (alone) await api(`songs/${encodeURIComponent(songId)}/versions`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }).catch((err) => console.warn("version:", err.message));
+    return `${page}&left=1`;
+  }
   // What was only being tried is a song from now on.
   function keepTrying() {
     trying = false;
@@ -142,7 +152,7 @@
     const res = await api("songs", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ name: name || triedName || "Nueva canción", folder: currentFolder, ext: (name || "").split(".").pop() || "flm" }),
+      body: JSON.stringify({ name: (titled(name) && name) || triedName || ycLib.untitled(), folder: currentFolder, ext: (name || "").split(".").pop() || "flm" }),
     });
     return (await res.json()).song.id;
   }
@@ -225,7 +235,7 @@
       await awaySong(id).catch((err) => {
         if (err.status !== 404) throw err;
       });
-      visits.set(id, { by: crypto.randomUUID(), base: "", fresh: 1, name: titled(name) ? ycLib.stem(name) : triedName || "Nueva canción" });
+      visits.set(id, { by: crypto.randomUUID(), base: "", fresh: 1, name: titled(name) ? ycLib.stem(name) : triedName || ycLib.untitled() });
       return id;
     });
     let visit = visits.get(id);
@@ -578,7 +588,7 @@
       const canvas = document.getElementById("the_canvas_id");
       if (canvas && canvas.width !== 300 && canvas.width > 0) {
         started = true;
-        if (/^Cargando/.test(document.getElementById("yc-status")?.textContent || "")) setStatus(songId ? "Listo" : trying ? "" : "Nueva canción");
+        if (/^Cargando/.test(document.getElementById("yc-status")?.textContent || "")) setStatus(songId ? "Listo" : trying ? "" : "Listo");
         return;
       }
       const el = document.getElementById("yc-status");
@@ -617,7 +627,7 @@
         }
         // A beat the library's Beats sent here.
         if (await putBeat()) return;
-        if (started) setStatus(readOnly ? "Solo lectura" : "Nueva canción");
+        if (started) setStatus(readOnly ? "Solo lectura" : "Listo");
         return;
       }
       const bytes = copy ? copy.bytes : new Uint8Array(await (await projectFile()).arrayBuffer());
@@ -651,6 +661,7 @@
       dropFile(file);
       songOpen = true;
       if (copy) queue({ name: copy.name, bytes, sounds: copy.sounds });
+      if (recovered) setStatus("Recuperamos tus cambios sin guardar. La otra quedó en el historial de versiones ✓");
       if ((await putBeat(true)) || copy) return;
       if (lost.length) return setStatus(`Faltan ${lost.length} sonidos: ${lost.length === 1 ? "no está" : "no están"} en tu Drive. Vuelven con la nube.`, true);
       setStatus(readOnly ? "Solo lectura" : away ? "Abierta de tu Drive ✓" : "Guardado en la nube ✓");
@@ -711,16 +722,16 @@
     return data;
   }
 
-  // The song's changes that an earlier visit could not save; where the cloud's song changed since, the user picks.
+  // The song's changes that an earlier visit could not save: they open and are saved. Where the cloud's song changed
+  // since, that one becomes a version first, so nothing is lost and nothing has to be asked.
   async function unsavedCopy(meta) {
     const copy = await copies("readonly", (s) => s.get(meta.id)).catch(() => null);
     if (!copy || (meta.seen ?? [meta.updated]).includes(copy.base)) return copy;
-    const when = new Date(copy.at).toLocaleString("es");
-    const mine = confirm(`Hay cambios tuyos del ${when} que no se guardaron, y la canción de la nube cambió después. ¿Abrir tus cambios? Con Cancelar se abre la de la nube y los tuyos se borran.`);
-    if (mine) return copy;
-    await copies("readwrite", (s) => s.delete(meta.id)).catch(() => {});
-    return null;
+    if (!away) await api(`songs/${encodeURIComponent(meta.id)}/versions`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+    recovered = true;
+    return copy;
   }
+  let recovered = false;
 
   function dropFile(file) {
     const canvas = document.getElementById("the_canvas_id");

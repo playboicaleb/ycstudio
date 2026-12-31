@@ -78,6 +78,7 @@ mod freeze;
 mod imitate;
 mod lost_samples;
 mod map_presets;
+mod song_audio;
 // The desktop's sound library: its install and the notice at start.
 #[cfg(all(not(target_arch = "wasm32"), not(mobile)))]
 mod sounds;

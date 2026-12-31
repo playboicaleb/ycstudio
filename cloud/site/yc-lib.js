@@ -414,7 +414,15 @@ const ycLib = (() => {
     return files;
   }
 
-  return { likeness, instruments, noteInstrument, AUDIO, PROJECTS, ext, base, stem, sha256, readZip, writeZip, uploadBlobs, getBlob, each, away, awaySound, awayUpload };
+  // A new project's name: "Sin título 31 dic 4:15 p. m."
+  const untitled = () => {
+    const d = new Date();
+    return `Sin título ${d.toLocaleDateString("es", { day: "numeric", month: "short" }).replace(".", "")} ${d.toLocaleTimeString("es", { hour: "numeric", minute: "2-digit", hour12: true })}`;
+  };
+  // Where those with the same song open meet (cloud/live-relay); empty: nobody edits together.
+  const LIVE = "";
+
+  return { untitled, LIVE, likeness, instruments, noteInstrument, AUDIO, PROJECTS, ext, base, stem, sha256, readZip, writeZip, uploadBlobs, getBlob, each, away, awaySound, awayUpload };
 })();
 
 // The user's Mac, through a relay (cloud/discord-relay): its bot plays the studio's sound in Discord (discord.js), and it
