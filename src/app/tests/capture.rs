@@ -115,6 +115,44 @@ fn a_plugin_from_the_cloud_comes_whole_and_gets_a_channel() {
     assert_eq!(rig.app.song.channels.len(), 2, "once");
 }
 
+/// The web: "Usar en una canción" adds the instrument to the song the page opens, however late it comes, and leaves what
+/// it has. Before, it went on the empty song, which was then saved over that one.
+#[test]
+fn a_plugin_for_a_song_waits_for_it_and_keeps_it() {
+    let mem = MemFiles::default();
+    let sfz = "\u{1}plugins/Pad/Pad/Pad.sfz";
+    {
+        let mut cloud = mem.0.borrow_mut();
+        let text = b"<region> sample=C3.ogg pitch_keycenter=60".to_vec();
+        cloud.cloud.insert(sfz.into(), text);
+        (cloud.cloud).insert("\u{1}plugins/Pad/Pad/C3.ogg".into(), b"ogg".to_vec());
+        (cloud.cloud).insert(format!("\u{1}use/{sfz}"), Vec::new());
+        cloud.cloud.insert("\u{1}into".into(), Vec::new());
+    }
+    let mut rig = Rig::new();
+    rig.app.files = ProjectFiles::with_provider(Box::new(mem.clone()));
+    rig.app.song = Song::default();
+    mem.list_cloud();
+    rig.frame(vec![]);
+    mem.deliver();
+    for _ in 0..3 {
+        rig.frame(vec![]);
+    }
+    assert_eq!(rig.app.song.channels.len(), 1, "not on the empty song");
+
+    let mut song = Song::default();
+    song.insert_channel(1, ChannelKind::Drums).unwrap();
+    song.channels[1].name = "Mis drums".into();
+    let bytes = crate::flm::write(&song).unwrap();
+    let opened = (rig.app.files).replace(Replace::Dropped("Milan.flm".into(), bytes));
+    rig.app.song = opened.unwrap();
+    rig.frame(vec![]);
+    let names: Vec<_> = (rig.app.song.channels.iter())
+        .map(|c| c.name.as_str())
+        .collect();
+    assert_eq!(names[1..], ["Mis drums", "Pad"]);
+}
+
 /// The web: an `.flp` whose plugin does not run here plays the user's recorded copy of it, its notes as they were.
 #[test]
 fn an_flp_plays_the_recorded_copy_of_its_plugin() {

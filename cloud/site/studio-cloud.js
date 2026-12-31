@@ -15,6 +15,11 @@
   const key = (name) => (name ? ycLib.stem(name) : name);
   let songName = null; // the name it has in the library
   let boundName = null; // the editor's file name for `songId`, once known
+  // Whether the editor has the song of `songId`. Until then what it holds is its empty song: saved, it would take the
+  // place of the one still coming, or of the one that did not open.
+  let songOpen = !songId;
+  let toldFull; // `full`: whether the song that opens has anything in it
+  const full = new Promise((resolve) => (toldFull = resolve));
 
   // ---- No page zoom ----
   // The editor zooms its own views; Safari's pinch and double-tap zoom only blow the page up with no way back.
@@ -326,6 +331,8 @@
       setStatus(`Bajando ${use.folder}…`);
       usedPath = `${dirOf(use)}/${use.main}`;
       list.push(`\u0001use/${dirOf(use)}/${use.main}`);
+      // In a song that has something, the editor waits for it (src/project_files, CLOUD_INTO).
+      if (songId && (await full)) list.push("\u0001into");
       if (songId) history.replaceState(null, "", `?song=${encodeURIComponent(songId)}`);
       else triedName = use.folder;
       if (!songId) document.title = `${use.source || use.folder} · YC Studio`;
@@ -404,6 +411,7 @@
   globalThis.ycstudioCloud = {
     // The editor's Save (Ctrl+S, PROJECT Save): resolves once in the cloud.
     async save({ name, bytes }) {
+      if (!songOpen) throw new Error("La canción todavía no se abrió: recarga la página antes de guardar");
       if (trying) keepTrying();
       if (readOnly) {
         // A save of a song only shared to read becomes the user's own copy.
@@ -468,6 +476,7 @@
     },
     // Edits once they settle.
     autosave({ name, bytes }) {
+      if (!songOpen) return;
       if (readOnly) return setStatus("Solo lectura: guarda para tener tu copia", true);
       const job = { name, bytes: bytes.slice() };
       if (trying) tried = job;
@@ -590,7 +599,9 @@
       readOnly = meta.access === "read";
       currentFolder = meta.access === "own" ? meta.folder_id : currentFolder;
       document.title = `${meta.name} · YC Studio`;
+      toldFull(Boolean(meta.size || copy));
       if (!meta.size && !copy) {
+        songOpen = true;
         const beat = params.get("beat");
         const beatName = params.get("beatname");
         if (beat && beatName && !readOnly) {
@@ -646,11 +657,13 @@
       known.set(key(name), songId);
       await editorReady();
       dropFile(file);
+      songOpen = true;
       if (copy) return queue({ name: copy.name, bytes, sounds: copy.sounds });
       if (lost.length) return setStatus(`Faltan ${lost.length} sonidos: ${lost.length === 1 ? "no está" : "no están"} en tu Drive. Vuelven con la nube.`, true);
       setStatus(readOnly ? "Solo lectura" : away ? "Abierta de tu Drive ✓" : "Guardado en la nube ✓");
     } catch (err) {
-      setStatus(`No se abrió: ${err.message}`, true);
+      toldFull(true);
+      setStatus(`No se abrió: ${err.message}. Tu canción sigue guardada: recarga la página`, true);
     }
   }
 

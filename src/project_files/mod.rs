@@ -463,6 +463,10 @@ pub struct ProjectFiles {
     pub(crate) map_knobs: Option<(i32, i32)>,
     /// The recorded instrument the cloud library's page opened the editor to play ([`CLOUD_USE`]).
     use_plugin: Option<PathBuf>,
+    /// It goes in the song the page is still to open ([`CLOUD_INTO`]), not in the empty one the editor starts with.
+    use_waits: bool,
+    /// A song was opened since the editor started.
+    opened_one: bool,
     /// The recorded instruments the cloud library lists, by the plugin each was recorded from ([`CLOUD_SOURCE`]).
     recorded: Vec<copies::Recorded>,
     /// The cloud Plugins' presets and their names in the plugin lists, by where each is kept.
@@ -629,6 +633,8 @@ impl ProjectFiles {
             user_copies: MemoryLibrary::default(),
             remote: BTreeMap::new(),
             use_plugin: None,
+            use_waits: false,
+            opened_one: false,
             recorded: Vec::new(),
             presets: Default::default(),
             wanted: Vec::new(),
@@ -824,6 +830,10 @@ impl ProjectFiles {
                 self.use_plugin = self.cloud_target(path);
                 continue;
             }
+            if path == CLOUD_INTO {
+                self.use_waits = !self.opened_one;
+                continue;
+            }
             if let Some((source, main)) = (path.strip_prefix(CLOUD_SOURCE))
                 .and_then(|rest| rest.split_at_checked(rest.find('\u{1}')?))
             {
@@ -978,7 +988,8 @@ impl ProjectFiles {
     /// The recorded instrument to open the editor with, once all of it is here: given once.
     pub(crate) fn take_use_plugin(&mut self) -> Option<PathBuf> {
         let path = self.use_plugin.clone()?;
-        if self.fetch(&path) {
+        // Its files come meanwhile.
+        if self.fetch(&path) || self.use_waits {
             return None;
         }
         self.use_plugin.take()
@@ -1586,6 +1597,17 @@ impl ProjectFiles {
     /// import its files instead (`archive`). A file a user folder takes (a sample, a SoundFont) goes there as an
     /// archive's would, and the song stays (#72).
     fn opened(&mut self, path: PathBuf, bytes: Vec<u8>) -> Option<Song> {
+        let song = self.read_song(path, bytes)?;
+        self.opened_song();
+        Some(song)
+    }
+
+    /// A song is open: what waited for it goes on ([`CLOUD_INTO`]).
+    fn opened_song(&mut self) {
+        (self.opened_one, self.use_waits) = (true, false);
+    }
+
+    fn read_song(&mut self, path: PathBuf, bytes: Vec<u8>) -> Option<Song> {
         // The providers check first; this keeps a provider that does not from loading anything.
         let mut entries = match file_kind(&path) {
             Some(FileKind::Song | FileKind::Template) => None,
@@ -1956,6 +1978,9 @@ impl ProjectFiles {
                 opened = (answer == Answer::Yes)
                     .then(|| self.load(path, &bytes))
                     .flatten();
+                if opened.is_some() {
+                    self.opened_song();
+                }
             } else if let Some(what) = self.discarding.take() {
                 match answer {
                     Answer::Yes => opened = self.replace_now(what),
@@ -2076,6 +2101,9 @@ const MAP_FILE: &str = "mapa.flmpst";
 pub(crate) const CLOUD_PLUGINS: &str = "\u{1}plugins/";
 /// Starts an entry of that list that is no file: the instrument (its SFZ's path) the editor was opened to play.
 const CLOUD_USE: &str = "\u{1}use/";
+/// Another: that instrument is for a song the page is opening, so it waits for it. Put on the empty song before, it
+/// would be saved over that one.
+const CLOUD_INTO: &str = "\u{1}into";
 /// Starts another: the plugin an instrument was recorded from, then its SFZ's path ([`CLOUD_PLUGINS`]).
 const CLOUD_SOURCE: &str = "\u{1}source/";
 
