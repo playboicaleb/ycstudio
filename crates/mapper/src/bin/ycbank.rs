@@ -48,9 +48,16 @@ mod run {
         };
         let source = match number("--programs") {
             Some(n) => Source::List((0..n.min(128)).map(program).collect()),
-            None => Source::of(&open, &desc.name, &desc.vendor)?,
+            None => {
+                let program = std::env::current_exe().map_err(|e| e.to_string())?;
+                let (stop, opens) = (Arc::default(), vec![open.clone()]);
+                Source::find(&program, opens, &desc.name, &desc.vendor, &stop)?.1
+            }
         };
         println!("{}: {} presets", desc.name, source.count());
+        for c in source.categories() {
+            println!("  {} > {} {:?}", c.within.join(" > "), c.id, c.count);
+        }
         let list = out.join("presets.json");
         let mut done: Vec<bank::Entry> = (std::fs::read(&list).ok())
             .and_then(|b| serde_json::from_slice(&b).ok())
@@ -73,8 +80,17 @@ mod run {
             done.push(entry);
             serde_json::to_vec(&done).is_ok_and(|b| std::fs::write(&list, b).is_ok())
         };
-        let trial = number("--trial");
-        bank::record(&mut remote, &source, &before, &|_| false, trial, &mut ended)
+        // `--category Piano`, once for each; without any, all.
+        let categories = (more.windows(2))
+            .filter(|w| w[0] == "--category")
+            .map(|w| w[1].clone())
+            .collect();
+        let plan = bank::Plan {
+            categories,
+            trial: number("--trial"),
+            ..bank::Plan::default()
+        };
+        bank::record(&mut remote, &source, &before, &plan, &mut ended)
     }
 
     fn program(n: usize) -> (Named, Load) {

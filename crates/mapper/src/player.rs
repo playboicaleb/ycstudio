@@ -5,10 +5,11 @@ use std::collections::BTreeSet;
 use honeydew_audio::automap_make::{Ask, Audio, Clean, Listed};
 use honeydew_audio::eqmap::Feed;
 use honeydew_audio::{autotune_map, levelmap};
+use os_host::own_presets::At;
 use os_host::{Plugin, SharedPlugin};
 
 use crate::RATE;
-use crate::wire::Load;
+use crate::wire::{Load, Own};
 
 const BLOCK: usize = 512;
 /// Blocks the take before may ring on for, at most.
@@ -132,6 +133,23 @@ impl Player {
         p.stopped().is_none().then_some(shown)
     }
 
+    /// The presets the plugin tells of itself.
+    pub fn presets(&self) -> Vec<Own> {
+        let Ok(p) = self.plugin.lock() else {
+            return Vec::new();
+        };
+        (p.own_presets().into_iter())
+            .map(|own| Own {
+                category: own.category,
+                name: own.name,
+                load: match own.at {
+                    At::Program { list, program } => Load::Program { list, program },
+                    At::Place { kind, place, key } => Load::Place { kind, place, key },
+                },
+            })
+            .collect()
+    }
+
     /// Puts the plugin in one of its presets, which is then the state its takes are from. `None` when it did not take it.
     pub fn load(&mut self, load: &Load, pump: &mut dyn FnMut()) -> Option<Vec<u8>> {
         let instrument = self.voice.is_none();
@@ -139,9 +157,27 @@ impl Player {
         p.reset();
         match load {
             Load::File(path) => {
-                if !p.load_state(&std::fs::read(path).ok()?) {
+                let mut state = held(path)?;
+                // Made for its VST2, it holds what the plugin takes as its state in any other format too.
+                if p.desc().format != os_host::Format::Vst2
+                    && let Some(of_vst2) = os_vst2::state::PresetFile::parse(&state)
+                {
+                    let os_vst2::state::Saved::Chunk(chunk) = of_vst2.held else {
+                        return None;
+                    };
+                    state = chunk;
+                }
+                if !p.load_file(&state) {
                     return None;
                 }
+            }
+            Load::Program { list, program } => {
+                let (list, program) = (*list, *program);
+                p.load_own(&At::Program { list, program }).then_some(())?;
+            }
+            Load::Place { kind, place, key } => {
+                let (kind, place, key) = (*kind, place.clone(), key.clone());
+                p.load_own(&At::Place { kind, place, key }).then_some(())?;
             }
             Load::Midi([high, low, program]) => {
                 p.midi(0, [0xB0, 0, *high]);
@@ -306,4 +342,56 @@ fn clean(text: &str) -> String {
         .chars()
         .take(32)
         .collect()
+}
+
+/// The plugin's state in the preset file `path`: an `.aupreset` is a property list with it inside.
+fn held(path: &std::path::Path) -> Option<Vec<u8>> {
+    let bytes = std::fs::read(path).ok()?;
+    match path.extension() {
+        Some(e) if e.eq_ignore_ascii_case("aupreset") => aupreset(&bytes),
+        _ => Some(bytes),
+    }
+}
+
+/// What a plugin that is also a VST keeps in its `.aupreset`: under one key by Steinberg's wrapper, another by JUCE's.
+fn aupreset(bytes: &[u8]) -> Option<Vec<u8>> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let after = ["<key>vstdata</key>", "<key>jucePluginState</key>"]
+        .iter()
+        .find_map(|key| Some(text.split_once(key)?.1))?;
+    let data = after.trim_start().strip_prefix("<data>")?;
+    let digit = |c: u8| match c {
+        b'A'..=b'Z' => Some(c - b'A'),
+        b'a'..=b'z' => Some(c - b'a' + 26),
+        b'0'..=b'9' => Some(c - b'0' + 52),
+        b'+' => Some(62),
+        b'/' => Some(63),
+        _ => None,
+    };
+    let digits: Vec<u8> = (data.split_once("</data>")?.0.bytes())
+        .filter_map(digit)
+        .collect();
+    let mut out = Vec::with_capacity(digits.len() * 3 / 4);
+    for four in digits.chunks(4) {
+        let n = (four.iter().fold(0u32, |n, d| n << 6 | u32::from(*d))) << (6 * (4 - four.len()));
+        out.extend(&n.to_be_bytes()[1..four.len().max(1)]);
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod preset_files {
+    #[test]
+    fn an_audio_units_preset_has_the_state_inside() {
+        let file = |data: &str| {
+            format!(
+                "<plist><dict><key>name</key><string>A</string>\n<key>vstdata</key>\n<data>\n\t{data}\n</data></dict></plist>"
+            )
+        };
+        let held = |data: &str| super::aupreset(file(data).as_bytes());
+        assert_eq!(held("aG9s\n\tYQ=="), Some(b"hola".to_vec()));
+        assert_eq!(held("aG9sYXM="), Some(b"holas".to_vec()));
+        assert_eq!(held("aG9sYXMh"), Some(b"holas!".to_vec()));
+        assert_eq!(super::aupreset(b"bplist00"), None);
+    }
 }

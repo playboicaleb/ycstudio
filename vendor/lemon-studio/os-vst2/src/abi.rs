@@ -168,7 +168,12 @@ pub mod op {
     pub const EVENTS: i32 = 0x19;
     pub const PARAM_AUTOMATABLE: i32 = 0x1A;
     /// Returns a [`category`].
+    /// Honeydew (vendored addition): program `index`'s name into `ptr` (`value` -1 or 0: any category).
+    pub const GET_PROGRAM_NAME_INDEXED: i32 = 0x1D;
     pub const CATEGORY: i32 = 0x23;
+    /// Honeydew (vendored addition): around a change of program.
+    pub const BEGIN_SET_PROGRAM: i32 = 0x43;
+    pub const END_SET_PROGRAM: i32 = 0x44;
     pub const EFFECT_NAME: i32 = 0x2D;
     pub const VENDOR_NAME: i32 = 0x2F;
     pub const PRODUCT_NAME: i32 = 0x30;

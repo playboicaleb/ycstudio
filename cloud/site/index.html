@@ -44,17 +44,15 @@
   .dock { position: fixed; inset: auto 0 0; z-index: 15; display: grid; grid-template-columns: repeat(5, 1fr); align-items: center; justify-items: center; max-width: 720px; margin: auto; background: #14171c; border-top: 1px solid var(--line); padding: 8px 6px calc(8px + env(safe-area-inset-bottom)); }
   .dock button { background: none; border: 0; color: var(--dim); font-size: 11.5px; font-weight: 600; display: grid; justify-items: center; gap: 4px; min-width: 60px; min-height: 48px; align-content: center; touch-action: manipulation; }
   .dock button.on { color: var(--text); } .dock svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
-  .yp-add { display: block; margin: 12px 0 0 auto; }
   .dock .plus { width: 52px; min-width: 52px; height: 52px; border-radius: 50%; background: #e0294a; color: #fff; }
   @media (min-width: 720px) { .dock { border: 1px solid var(--line); border-bottom: 0; border-radius: 18px 18px 0 0; } }
   .folders { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 18px 14px; padding: 8px; } .folders li { position: relative; cursor: pointer; }
   .mosaic { display: grid; grid-template: 1fr 1fr / 1fr 1fr; gap: 3px; aspect-ratio: 1.1; border-radius: 14px; overflow: hidden; margin-bottom: 8px; } .mosaic i { background: #232730; overflow: hidden; min-height: 0; display: grid; place-items: center; font: 800 22px system-ui, sans-serif; color: #fff; } .mosaic img { width: 100%; height: 100%; object-fit: cover; display: block; }
   .folders .more { position: absolute; right: 0; bottom: 2px; } .folders .title { padding-right: 30px; }
   .cover { overflow: hidden; } .title svg { vertical-align: -2px; color: #ff6f88; margin-left: 4px; }
-  .mac-list { max-height: 45vh; overflow-y: auto; }
   .sheet-bg { position: fixed; inset: 0; background: rgba(0,0,0,.55); z-index: 20; display: flex; align-items: flex-end; justify-content: center; }
   .sheet { width: 100%; max-width: 520px; background: var(--card); border-radius: 18px 18px 0 0; padding: 10px 0 calc(14px + env(safe-area-inset-bottom)); }
-  .sheet h3 { margin: 6px 18px 8px; font-size: 15px; color: var(--dim); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sheet h3 { margin: 6px 18px 8px; font-size: 15px; color: var(--dim); font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; }
   .sheet button.item { display: flex; gap: 14px; align-items: center; width: 100%; background: none; border: 0; text-align: left; padding: 14px 20px; font-size: 16px; }
   .sheet button.item small { display: block; color: var(--dim); font-size: 13.5px; margin-top: 2px; }
   .sheet button.item:active { background: var(--line); }
@@ -149,43 +147,36 @@
   #plugins svg, .yp svg { display: block; }
   #plugins button, .yp button { border: 0; background: none; padding: 0; touch-action: manipulation; } .yp button:focus-visible, #plugins button:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
   .yp-find { display: flex; align-items: center; gap: 10px; background: var(--card); border-radius: 12px; padding: 0 14px; margin-top: 14px; } .yp-find input { flex: 1; min-width: 0; height: 46px; background: none; border: 0; outline: 0; } .yp-find:focus-within { box-shadow: 0 0 0 2px var(--dim); }
-  .yp-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(158px, 1fr)); gap: 12px; }
-  #plugins .yp-card { background: var(--card); border-radius: 14px; overflow: hidden; text-align: left; display: flex; flex-direction: column; justify-content: flex-start; align-items: stretch; min-width: 0; } .yp-card .face { aspect-ratio: 16/10; width: 100%; background: var(--c); } .yp-card span { display: block; padding: 10px 12px 13px; } .yp-card strong { display: block; overflow-wrap: anywhere; }
-  ul.yp-rows { padding: 0; } .yp-rows li { display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 6px 0; border-bottom: 1px solid #1e2229; }
+  .yp-tile { width: 54px; height: 54px; border-radius: 12px; display: grid; place-items: center; font-style: normal; font-weight: 800; font-size: 22px; color: #fff; background: linear-gradient(135deg, var(--c), color-mix(in srgb, var(--c) 55%, #3a1a5e)); flex: none; }
+  .yp-plug .yp-t { display: flex; align-items: center; gap: 14px; min-height: 62px; } .yp-plug .yp-t div { min-width: 0; } .yp-plug .yp-t span { font-weight: 600; } .yp-plug .yp-t small { display: block; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #plugins .yp-plus, .yp .yp-plus { width: 44px; height: 44px; display: grid; place-items: center; color: #aab2c0; flex: none; }
+  #plugins .yp-more, .yp .yp-more { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; min-height: 50px; margin: 18px 0 6px; border-radius: 99px; background: #232733; font-weight: 700; } #plugins .yp-link { display: block; margin: 0 auto; padding: 12px; color: var(--dim); font-size: 14px; }
+  .yp-head { display: flex; align-items: center; gap: 16px; padding: 4px 0 14px; } .yp-head .yp-tile { width: 84px; height: 84px; border-radius: 18px; font-size: 34px; } .yp-head div { min-width: 0; } .yp-head h1 { font-size: 26px; overflow-wrap: anywhere; } .yp .yp-head small { display: block; margin-top: 4px; font-size: 14.5px; }
+  .yp-do { display: flex; gap: 10px; } .yp .yp-main { flex: 1; min-height: 50px; border-radius: 99px; background: var(--accent); color: #fff; font-weight: 700; } .yp .yp-bin { width: 50px; height: 50px; color: #ff7086; }
+  .yp-of { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; } .yp .yp-of h2 { margin: 14px 0 4px; }
+  ul.yp-rows { padding: 0; } .yp-rows li { display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 6px 0; }
   .yp-rows .yp-t { flex: 1; min-width: 0; min-height: 44px; text-align: left; } .yp-t span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .yp-sw { width: 12px; height: 34px; border-radius: 4px; background: var(--c); flex: none; }
   #plugins .yp-pb, .yp .yp-pb { width: 44px; height: 44px; border-radius: 50%; background: #fff; color: #111; display: grid; place-items: center; flex: none; } #plugins .yp-pb.on, .yp .yp-pb.on { background: var(--accent); color: #fff; }
   .yp-heart { width: 44px; height: 44px; display: grid; place-items: center; color: #667081; flex: none; } .yp-heart.on { color: var(--accent); }
-  .yp .yp-pill, .yp-out .yp-pill { background: #232733; border: 0; border-radius: 99px; padding: 0 15px; height: 40px; font-weight: 600; font-size: 14px; flex: none; white-space: nowrap; } .yp .yp-pill.on, .yp-out .yp-pill.on { background: #fff; color: #111; } .yp .yp-pill.red { background: var(--accent); color: #fff; margin-left: auto; }
+  #plugins .yp-pill, .yp .yp-pill, .yp-out .yp-pill { background: #232733; border: 0; border-radius: 99px; padding: 0 15px; height: 40px; font-weight: 600; font-size: 14px; flex: none; white-space: nowrap; } #plugins .yp-pill.on, .yp .yp-pill.on, .yp-out .yp-pill.on { background: #fff; color: #111; }
   body.yp-open { overflow: hidden; }
   .yp { position: fixed; inset: 0; z-index: 16; background: var(--bg); padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
-  .yp-in { height: 100%; display: grid; grid-template-rows: auto auto auto minmax(0, 1fr) auto; } .yp-in > * { min-width: 0; }
+  .yp-in { height: 100%; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; } .yp-in > * { min-width: 0; }
   .yp-bar { display: flex; align-items: center; gap: 12px; padding: 10px 16px; } .yp-bar h1 { font-size: 22px; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .yp .yp-ic { width: 44px; height: 44px; border-radius: 50%; background: #232733; display: grid; place-items: center; flex: none; }
-  .yp-now { background: var(--c); color: #101114; display: grid; grid-template-columns: 56px minmax(0, 1fr) 56px; align-items: center; padding: 12px 8px; text-align: center; } .yp .yp-now button { height: 64px; display: grid; place-items: center; border-radius: 14px; color: inherit; } .yp-now button:active { background: rgba(0,0,0,.12); }
-  .yp .yp-now h2 { margin: 0; font-size: clamp(23px, 6.4vw, 34px); line-height: 1.1; letter-spacing: -.02em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .yp-now p { margin: 4px 0 0; font-size: 14px; font-weight: 500; } .yp .yp-now small { display: block; min-height: 30px; margin-top: 2px; color: inherit; font-size: 12px; line-height: 1.25; text-wrap: balance; }
-  .yp-opts { padding-top: 10px; } .yp-chips { display: flex; gap: 8px; overflow-x: auto; padding: 0 16px 10px; scrollbar-width: none; } .yp-chips::-webkit-scrollbar { display: none; }
-  .yp-auto { display: flex; align-items: center; gap: 6px; padding: 0 16px 10px; font-size: 14px; color: var(--dim); } .yp-auto > span { flex: 1; } .yp-seg { display: flex; background: var(--card); border-radius: 99px; padding: 3px; } .yp .yp-seg button { height: 38px; padding: 0 13px; border-radius: 99px; font-weight: 600; font-size: 14px; color: var(--dim); } .yp .yp-seg .on { background: #fff; color: #111; }
-  .yp-list { overflow-y: auto; overscroll-behavior: contain; padding: 0 16px 12px; } .yp-list li.on .yp-t span { color: var(--c); font-weight: 700; } .yp-list li.on .yp-sw { height: 44px; }
-  .yp-foot { background: #14171c; border-top: 1px solid var(--line); } .yp-tools { display: flex; align-items: center; gap: 4px; padding: 8px 16px; } .yp-tools.tall { gap: 10px; padding-block: 12px; } .yp-tools > span { width: 36px; text-align: center; font-size: 14px; } .yp .yp-oct { width: 44px; height: 40px; border-radius: 10px; background: #232733; font-size: 20px; }
-  .yp-kb { position: relative; height: clamp(112px, 21vh, 180px); display: flex; gap: 2px; padding: 0 4px 8px; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; } .yp-kb .w { flex: 1; background: #eef0f3; border-radius: 0 0 7px 7px; display: flex; align-items: flex-end; justify-content: center; color: #6b7482; font-size: 13px; padding-bottom: 6px; } .yp-kb .b { position: absolute; top: 0; height: 58%; background: #15181d; border-radius: 0 0 5px 5px; } .yp-kb .d { background: var(--c); }
-  .yp-kinds { display: none; }
-  .yp-fx { grid-row: 3 / 5; overflow-y: auto; padding: 16px; width: 100%; max-width: 820px; margin: auto; } .yp-scr { background: var(--card); border-radius: 14px; height: clamp(150px, 27vh, 260px); width: 100%; } .yp-wait { display: grid; place-items: center; }
+  .yp-bar > span { flex: 1; }
+  .yp-now { display: grid; grid-template-columns: 52px minmax(0, 1fr) 52px; align-items: center; padding: 6px 8px 0; text-align: center; } .yp .yp-now button { height: 56px; display: grid; place-items: center; color: var(--c); }
+  .yp .yp-now h2 { margin: 0; font-size: 18px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .yp-now p { margin: 2px 0 0; font-size: 13.5px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .yp .yp-now small:empty { display: none; } .yp .yp-now small { display: block; font-size: 12px; }
+  .yp-chips { display: flex; gap: 8px; overflow-x: auto; margin: 12px -16px 0; padding: 0 16px 2px; scrollbar-width: none; } .yp-chips::-webkit-scrollbar { display: none; } .yp-chips.in .yp-pill { height: 36px; background: none; box-shadow: inset 0 0 0 1px #343a47; font-weight: 500; } .yp-chips.in .yp-pill.on { background: #fff; box-shadow: none; }
+  .yp-list { overflow-y: auto; overscroll-behavior: contain; padding: 0 16px 12px; } .yp-list li.on .yp-t span { color: var(--c); font-weight: 700; }
+  .yp-foot { background: #14171c; border-top: 1px solid var(--line); } .yp-tools { display: flex; align-items: center; gap: 4px; padding: 8px 16px; } .yp-tools.tall { gap: 10px; padding-block: 12px; } .yp-tools .yp-pill { margin-right: auto; } .nokeys .yp-kb, .nokeys .yp-oct, .nokeys .yp-tools > span { display: none; } .yp-tools > span { width: 36px; text-align: center; font-size: 14px; } .yp .yp-oct { width: 44px; height: 40px; border-radius: 10px; background: #232733; font-size: 20px; }
+  .yp-kb { position: relative; height: clamp(100px, 15vh, 170px); display: flex; gap: 2px; padding: 0 4px 8px; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; } .yp-kb .w { flex: 1; background: #eef0f3; border-radius: 0 0 7px 7px; display: flex; align-items: flex-end; justify-content: center; color: #6b7482; font-size: 13px; padding-bottom: 6px; } .yp-kb .b { position: absolute; top: 0; height: 58%; background: #15181d; border-radius: 0 0 5px 5px; } .yp-kb .d { background: var(--c); }
+  .yp-fx { overflow-y: auto; padding: 16px; width: 100%; max-width: 820px; margin: auto; } .yp-scr { background: var(--card); border-radius: 14px; height: clamp(150px, 27vh, 260px); width: 100%; } .yp-wait { display: grid; place-items: center; }
   .yp-ab { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; background: var(--card); border-radius: 16px; padding: 6px; margin: 12px 0; } .yp .yp-ab button { height: 58px; border-radius: 12px; font-weight: 700; font-size: 17px; color: var(--dim); } .yp .yp-ab .on { background: var(--c); color: #101114; }
   .yp-from { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; } .yp .yp-from button { background: var(--card); border-radius: 12px; min-height: 64px; padding: 8px; font-weight: 600; font-size: 14px; } .yp .yp-from .on { box-shadow: inset 0 0 0 2px #fff; } .yp-from small { display: block; overflow: hidden; text-overflow: ellipsis; }
-  .yp-in.fx .yp-foot { grid-row: 5; }
   .yp-count { text-align: center; font-size: 26px; font-weight: 700; margin: 18px; } .yp-out { max-height: 84vh; overflow-y: auto; } .yp-out .field { width: calc(100% - 36px); margin: 10px 18px; } .yp-out .yp-rows { padding: 0 18px; }
-  @media (min-width: 860px) {
-    .yp-in:not(.fx) { grid-template-columns: 240px minmax(0, 1fr); } .yp-in:not(.fx) > .yp-bar, .yp-in:not(.fx) > .yp-now, .yp-in:not(.fx) > .yp-foot { grid-column: 1 / -1; }
-    .yp-in:not(.fx) > .yp-opts { grid-column: 2; grid-row: 3; } .yp-in:not(.fx) > .yp-list { grid-column: 2; grid-row: 4; } .yp-opts .yp-chips { display: none; } .yp-now { padding: 18px 24px; }
-    .yp-kinds { display: block; grid-column: 1; grid-row: 3 / 5; overflow-y: auto; padding: 10px; border-right: 1px solid var(--line); } .yp .yp-kinds button { display: flex; justify-content: space-between; width: 100%; padding: 11px 12px; border-radius: 10px; font-weight: 600; font-size: 15px; } .yp .yp-kinds .on { background: #232733; }
-  }
-  @media (max-height: 560px) { .yp-now { padding: 2px 8px; } .yp .yp-now small { min-height: 15px; margin-top: 0; } .yp .yp-now button { height: 48px; } .yp-kb { height: 96px; } .yp-bar { padding-block: 4px; } }
-  @media (max-height: 560px) and (min-width: 560px) and (max-width: 899px) {
-    .yp-in:not(.fx) { grid-template: "bar now" auto "opts list" minmax(0, 1fr) "foot foot" auto / 290px minmax(0, 1fr); }
-    .yp-in:not(.fx) > .yp-bar { grid-area: bar; } .yp-in:not(.fx) > .yp-now { grid-area: now; } .yp-in:not(.fx) > .yp-list { grid-area: list; } .yp-in:not(.fx) > .yp-foot { grid-area: foot; }
-    .yp-in:not(.fx) > .yp-opts { grid-area: opts; overflow-y: auto; display: flex; flex-direction: column-reverse; justify-content: flex-end; } .yp-opts .yp-chips { flex-wrap: wrap; } .yp-auto > span { display: none; } .yp-in:not(.fx) .yp-tools { padding-block: 4px; } .yp-in:not(.fx) .yp-now h2 { font-size: 22px; }
-  }
+  @media (min-width: 860px) { .yp-list { padding-inline: max(24px, calc(50% - 410px)); } .yp-in .yp-chips { flex-wrap: wrap; } .yp-foot > :not(.yp-kb) { max-width: 820px; margin-inline: auto; } }
+  @media (max-height: 560px) { .yp .yp-now button { height: 40px; } .yp-now { padding-top: 0; } .yp-kb { height: 96px; } .yp-bar, .yp-tools { padding-block: 4px; } }
 </style>
 </head>
 <body>
@@ -831,7 +822,7 @@
   // ---- Plugins (plugins.js shows them): what friends ask for, and adding, sharing and deleting ----
   const pluginTools = {
     add: () => imitateSheet(),
-    api, toast, sheet, item, pane: null, user: () => state.user, menu: pluginSheet,
+    api, toast, sheet, item, pane: null, user: () => state.user, menu: pluginSheet, confirm: confirmSheet, reload: () => load(),
     // What friends ask for goes in `asked`; what the user asked for, in `mine`.
     requests(asked, mine) {
       const put = (el, title, rows) => {
@@ -848,6 +839,8 @@
       put(mine, "Tus pedidos", requests.filter((r) => !r.received).map((r) => requestRow(r, r.plugin, `${says[r.state]} @${r.username}${r.note ? ` · ${r.note}` : ""}`)));
     },
   };
+
+  ycMacPlugins.start({ toast, has: ycPlugins.has, reload: () => state.kind === "plugins" && load() });
 
   // A song for voice preset `p`; without one, to make one there.
   function useVoice(p) {
@@ -910,101 +903,10 @@
     });
   }
 
-  // The instruments of the user's Mac (`ycMac`): the Mac records the presets of the one picked, and puts them in the
-  // account, where they stay with the Mac off.
-  function macSheet() {
-    let list = null, recording = null, says = "", query = "", asked = null;
-    const plain = (s) => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
-    sheet("Plugins de mi Mac", (box, close) => {
-      const body = document.createElement("div");
-      const end = () => { ycMac.close(); close(); };
-      box.append(body);
-      item(box, "Cerrar", end);
-      const note = (text, el = body) => el.append(Object.assign(document.createElement("p"), { className: "note pad", textContent: text }));
-      const connect = () => {
-        ycMac.open({
-          here(on) { if (on) ycMac.send({ do: "plugins" }); else list = null; draw(); },
-          said(m) {
-            if (m.plugins) list = m.plugins;
-            if ("recording" in m) {
-              if (recording && !m.recording) says = `Listo: ${recording.recorded} presets de «${recording.name}». Salen en Plugins cuando la Mac termine de subirlos.`;
-              recording = m.recording;
-              asked = null;
-            }
-            if (m.refused != null) { says = m.refused || "La Mac no pudo grabar ese plugin."; asked = null; }
-            draw();
-          },
-          replaced() { end(); toast("Se conectó desde otra pestaña u otro teléfono."); },
-        });
-        draw();
-      };
-      const record = (p, trial) => { says = ""; asked = p; ycMac.send({ do: "record", uid: p.uid, trial }); draw(); };
-      function draw() {
-        if (!document.contains(box)) return ycMac.close();
-        body.replaceChildren();
-        if (!ycMac.paired) return pairing();
-        if (says) note(says);
-        if (!ycMac.here) return note("Buscando tu Mac… Tiene que estar prendida, con YC Studio abierto.");
-        if (recording) {
-          note(`Grabando «${recording.name}»: ${recording.recorded} de ${recording.count}${recording.at ? ` · ${recording.at}` : ""}`);
-          note("Puedes cerrar esto: la Mac sigue sola.");
-          return item(body, recording.stopping ? "Deteniendo…" : "Detener", () => ycMac.send({ do: "stop-recording" }));
-        }
-        if (asked) return note(`Abriendo «${asked.name}» en la Mac…`);
-        if (!list) return note("Pidiendo la lista…");
-        if (!list.length) return note("Tu Mac no tiene instrumentos, o todavía los está buscando.");
-        const input = Object.assign(document.createElement("input"), { className: "field", type: "search", placeholder: "Busca un plugin", value: query });
-        const rows = document.createElement("div");
-        const show = () => {
-          rows.replaceChildren();
-          const hits = list.filter((p) => plain(`${p.name} ${p.vendor}`).includes(plain(query)));
-          for (const p of hits) item(rows, `${p.name} · ${p.vendor ? `${p.vendor} · ` : ""}${p.format}`, () => pick(p));
-          if (!hits.length) note("Ninguno se llama así.", rows);
-        };
-        input.addEventListener("input", () => { query = input.value; show(); });
-        rows.className = "mac-list";
-        const find = Object.assign(document.createElement("div"), { className: "body" });
-        find.append(input);
-        body.append(find, rows);
-        show();
-      }
-      function pick(p) {
-        body.replaceChildren();
-        note(`¿Qué presets de «${p.name}» graba la Mac? Los que ya grabó no se repiten.`);
-        item(body, "30 de prueba", () => record(p, true));
-        item(body, "Todos sus presets", () => record(p, false));
-        item(body, "‹ Volver", draw);
-      }
-      function pairing() {
-        note("Solo la primera vez: en la Mac abre YC Studio, toca Conectar a Discord y luego Usar desde el navegador. Escribe aquí el código que sale.");
-        const form = document.createElement("form");
-        form.className = "body";
-        const input = Object.assign(document.createElement("input"), { className: "field", placeholder: "Código", maxLength: 9, autocomplete: "off" });
-        const err = Object.assign(document.createElement("div"), { className: "err" });
-        const go = Object.assign(document.createElement("button"), { className: "btn", textContent: "Unir con mi Mac" });
-        form.append(input, err, go);
-        form.addEventListener("submit", async (e) => {
-          e.preventDefault();
-          go.disabled = true;
-          try {
-            await ycMac.pair(input.value);
-            connect();
-          } catch (why) {
-            err.textContent = why.message;
-          }
-          go.disabled = false;
-        });
-        body.append(form);
-      }
-      // Once the sheet is on the page.
-      setTimeout(() => (ycMac.paired ? connect() : draw()));
-    });
-  }
-
   function imitateSheet() {
     const { pcs, viewers } = state.data;
     sheet("Agregar", (box, close) => {
-      if (!pluginTools.pane) item(box, "🖥️  De mi Mac", () => { close(); macSheet(); });
+      item(box, pluginTools.pane ? "🖥️  De esta Mac" : "🖥️  De mi Mac", () => { close(); ycMacPlugins.open(); });
       for (const pc of pcs) item(box, `💻  De la PC de @${pc.username}`, () => { close(); pcSheet(pc); });
       item(box, "⬇️  Instalar un instrumento", () => { close(); installSheet(); });
       item(box, "🎤  Desde un audio", () => { close(); $("note-file").click(); });
@@ -2232,6 +2134,7 @@
     document.body.classList.toggle("whole", params.has("all"));
     document.body.append(bar);
     pluginTools.pane = (preset) => ycPane.plugin(preset);
+    ycMacPlugins.inMac((ask) => say({ mac: ask }));
     ycPanels.start({
       ...pluginTools, act: (ask) => say({ act: ask }),
       add: async (p, channel) => ycPane.plugin({ name: p.name, source: p.source, channel, files: await ycPlugins.filesOf(p) }),
@@ -2278,6 +2181,9 @@
           say({ closed: said });
         }, 100);
       },
+      // This Mac's plugins (mac.js): what the app answers, and the one whose categories are to be picked.
+      mac: (message) => ycMacPlugins.said(message),
+      categories: (uid) => ycMacPlugins.open(uid),
       // One of the studio's panels (panels.js) beside the song.
       panel(said) {
         clearInterval(watch);

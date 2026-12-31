@@ -273,6 +273,18 @@ Songs in the user's Drive too (2026-12-28): `cloud/functions/_songs.js`, `api/aw
   Mac app they open in the pane beside the song (`ycPane.panel`, `Said::act`), from the channel rack's buttons and "+"; only
   tried with a stand-in for the app's side. Voice presets are the account's (`voice_presets`, tab Voz, shared with a yes); the
   built-in ones are only "bases". A recorded plugin shows once in the modules browser (`plugins/cloud.rs`, `family`).
+- **B6, one identifier per plugin (on `bugs-2`)**: `plugins.identity` (new D1 column: `ALTER TABLE plugins ADD COLUMN identity
+  TEXT` before publishing) is "format id". `pluginCalled` in the API puts a preset in the plugin that has it, else in the one
+  of the same plain name; `recordedPreset` keeps one from being there twice; the Mac does not record what the library has.
+- **B4, categories of any plugin (on `bugs-2`)**: corrects 6x. `crates/mapper/src/bank.rs` `Source::find` looks, in order, at
+  Purity's files, a VST3's `.vstpreset` folder, what the open plugin tells of itself (`os_host::Plugin::own_presets`: VST2
+  programs, VST3 program lists, CLAP preset discovery), and files in a folder named after it (`files.rs`), which are only
+  taken if loading a few changes its state. It tries the plugin's other installed formats too. Tried on Linux with the real
+  amsynth (VST2) and Surge XT (VST3, CLAP). A plugin that tells nothing says so. NOT tried on the owner's Mac: Purity, Hybrid,
+  Twin, One, Xpand!2, Absynth. Purity's records are of several sizes, so its names are asked of the plugin.
+  The page side is `cloud/site/mac.js` (`ycMacPlugins`); it asks `categories` again while the Mac answers `looking`.
+- **The Plugins tab (on `bugs-2`)**: a list of plugins, a page for each with its categories (and those inside them), a bin
+  (`DELETE plugins/whole {sources}`, 30 days) and `Agregar más categorías`.
 
 ## Task details
 

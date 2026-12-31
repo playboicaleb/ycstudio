@@ -185,6 +185,7 @@ CREATE TABLE IF NOT EXISTS plugins (
   -- What `percent` was measured on: 'setting' (this very preset), 'knobs' (the average with an effect's knobs moved about) or
   -- 'recording' (a recorded instrument). They are not to be compared with one another.
   measured TEXT, -- added 2026-12-28: ALTER TABLE plugins ADD COLUMN measured TEXT
+  identity TEXT, -- the plugin's format and id, "VST3 ABCD…" (added 2026-12-31: ALTER TABLE plugins ADD COLUMN identity TEXT)
   category TEXT, -- the plugin's own category of the preset (added 2026-12-28: ALTER TABLE plugins ADD COLUMN category TEXT)
   created INTEGER NOT NULL
 );

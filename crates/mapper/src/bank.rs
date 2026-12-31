@@ -4,26 +4,55 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
-use honeydew_audio::automap_make::{Ask, Clean, Manner};
+use honeydew_audio::automap_make::{self, Ask, Clean};
 use honeydew_audio::eqmap::Feed;
 use honeydew_audio::multisample::{Note, Slots, cut, instrument_in_one};
 use serde::{Deserialize, Serialize};
 
 use crate::RATE;
+use crate::files;
 use crate::remote::Remote;
-use crate::wire::{Load, Open};
+use crate::wire::{Load, Open, Own};
 
-/// The keys recorded: C1 to C7, six semitones apart, at one velocity: a preset is then about 1.5 MB.
-const KEYS: std::ops::RangeInclusive<u8> = 24..=96;
-const KEY_STEP: usize = 6;
+/// How the presets of a category are recorded: the keys, how many semitones apart, and how long each is held and in
+/// all, in frames.
+struct Manner {
+    keys: std::ops::RangeInclusive<u8>,
+    step: usize,
+    hold: usize,
+    length: usize,
+}
+
+/// The keys of an instrument: C1 to C7, six semitones apart, at one velocity: a preset is then about 1.5 MB.
+const PLAYED: Manner = Manner {
+    keys: 24..=96,
+    step: 6,
+    hold: 3 * RATE as usize,
+    length: 4 * RATE as usize,
+};
+/// A kit has another sound on each key.
+const KIT: Manner = Manner {
+    keys: 36..=84,
+    step: 1,
+    hold: RATE as usize,
+    length: 2 * RATE as usize,
+};
+/// A phrase goes on while its key is held.
+const PHRASE: Manner = Manner {
+    keys: 36..=84,
+    step: 12,
+    hold: 7 * RATE as usize,
+    length: 8 * RATE as usize,
+};
 const VELOCITY: u8 = 100;
-/// How long each note is held, and in all, in frames.
-const HOLD: usize = 3 * RATE as usize;
-const LENGTH: usize = 4 * RATE as usize;
 /// Presets in a row that are silent, or that all sound the same, before the plugin is given up.
 const ENOUGH: usize = 4;
 const AUDIBLE: f32 = 1e-3;
+/// The programs of a MIDI bank.
+const BANK: usize = 128;
 
 /// A preset, as the plugin names it. Its number in its category tells two of one name apart.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -66,8 +95,65 @@ pub enum Source {
     /// Each with how it is loaded.
     List(Vec<(Named, Load)>),
     /// Purity: its presets are only reached by MIDI (bank 127, the category, the program), and its state then says the
-    /// name of the one it is in. Which category has which number is found out by asking.
-    Purity(HashMap<String, Vec<String>>),
+    /// name of the one it is in.
+    Purity(Vec<Bank>),
+}
+
+/// A category of Purity's, as its `.pth` file tells of it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Bank {
+    /// "050 Piano" is number 50, by which MIDI reaches it. Where the name has none, or it is not that one, it is found
+    /// out by asking.
+    number: Option<u8>,
+    name: String,
+    /// Its presets, or the first of them alone: one made of several sounds is longer in the file than the others, which
+    /// then does not say where each starts. The plugin is asked for the rest.
+    names: Vec<String>,
+}
+
+/// A category to choose.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Category {
+    /// As [`Named::category`].
+    pub id: String,
+    pub name: String,
+    /// The names of those it is in, the outermost first.
+    pub within: Vec<String>,
+    /// How many presets it has, where that is known before it is opened.
+    pub count: Option<usize>,
+    /// It holds what is not played as an instrument: drums or phrases.
+    pub out: Option<&'static str>,
+}
+
+/// What to record.
+#[derive(Default)]
+pub struct Plan<'a> {
+    /// The categories to record, by [`Category::id`]; all of them without any, but those that are left out.
+    pub categories: HashSet<String>,
+    /// How many to record at most, a few of each category.
+    pub trial: Option<usize>,
+    /// Presets that are never left out.
+    pub wanted: Option<&'a dyn Fn(&Named) -> bool>,
+    /// Presets that are there already.
+    pub had: Option<&'a dyn Fn(&Named) -> bool>,
+    /// Told how many there are, as that comes to be known.
+    pub count: Option<&'a dyn Fn(usize)>,
+}
+
+impl Plan<'_> {
+    fn takes(&self, category: &str) -> bool {
+        self.categories.is_empty() || self.categories.contains(category)
+    }
+
+    fn wants(&self, preset: &Named) -> bool {
+        self.categories.contains(&preset.category) || self.wanted.is_some_and(|w| w(preset))
+    }
+
+    fn counted(&self, count: usize) {
+        if let Some(tell) = self.count {
+            tell(count);
+        }
+    }
 }
 
 /// SonicCat Purity's VST2 identifier.
@@ -80,25 +166,69 @@ const PTH_HEADER: usize = 48;
 const PTH_NAME: usize = 24;
 
 impl Source {
-    /// The presets of the instrument `open`; the error, for the user, when this program does not know how to get at
-    /// them.
-    pub fn of(open: &Open, name: &str, vendor: &str) -> Result<Self, String> {
+    /// The presets of the instrument `open` where they are known to be, without opening it.
+    pub fn known(open: &Open, name: &str, vendor: &str) -> Option<Result<Self, String>> {
         if open.id.eq_ignore_ascii_case(PURITY) {
             let banks = purity(Path::new(PURITY_BANKS));
-            return match banks.is_empty() {
+            return Some(match banks.is_empty() {
                 true => Err(format!(
                     "No encontré los presets de Purity en {PURITY_BANKS}"
                 )),
                 false => Ok(Self::Purity(banks)),
-            };
+            });
         }
-        let list = vstpresets(&preset_folders(name, vendor));
-        match list.is_empty() || !open.format.eq_ignore_ascii_case("vst3") {
-            true => Err(format!(
-                "Todavía no sé pasar solo los presets de «{name}». Puedes grabarlos uno por uno"
-            )),
-            false => Ok(Self::List(list)),
+        if !open.format.eq_ignore_ascii_case("vst3") {
+            return None;
         }
+        let list = files::vstpresets(&files::steinberg(name, vendor));
+        (!list.is_empty()).then_some(Ok(Self::List(list)))
+    }
+
+    /// The presets the open plugin `remote` tells of itself, or files of its maker's that it takes.
+    pub fn asked(remote: &mut Remote, name: &str, vendor: &str) -> Option<Self> {
+        Self::asked_in(remote, &files::roots(), name, vendor)
+    }
+
+    fn asked_in(remote: &mut Remote, roots: &[PathBuf], name: &str, vendor: &str) -> Option<Self> {
+        let own = told(remote.presets());
+        if own.len() > 1 {
+            return Some(Self::List(own));
+        }
+        (files::likely(roots, name, vendor).into_iter().take(3))
+            .find(|list| takes(remote, list))
+            .map(Self::List)
+    }
+
+    /// The presets of an instrument that may be here in several formats, and the format they are had by: `opens` is
+    /// each, the wanted one first. The error is for the user.
+    pub fn find(
+        program: &Path,
+        opens: Vec<Open>,
+        name: &str,
+        vendor: &str,
+        stop: &Arc<AtomicBool>,
+    ) -> Result<(Open, Self), String> {
+        for open in &opens {
+            if let Some(known) = Self::known(open, name, vendor) {
+                return Ok((open.clone(), known?));
+            }
+        }
+        let mut why = None;
+        for open in opens {
+            match Remote::open(program.to_owned(), open.clone(), stop.clone()) {
+                Ok((mut remote, _)) => {
+                    if let Some(source) = Self::asked(&mut remote, name, vendor) {
+                        return Ok((open, source));
+                    }
+                }
+                Err(failed) => why = why.or(Some(failed)),
+            }
+        }
+        Err(why.unwrap_or_else(|| {
+            format!(
+                "«{name}» no le dice a otros programas qué presets tiene, así que no puedo mostrarte sus categorías. Úsalo en una canción en tu Mac: el preset que pongas se guarda solo"
+            )
+        }))
     }
 
     /// How many of each category a trial of `most` takes, so that it has some of them all.
@@ -111,19 +241,65 @@ impl Source {
                 .filter(|c| kept(c))
                 .collect(),
             Self::Purity(banks) => banks
-                .keys()
-                .map(String::as_str)
+                .iter()
+                .map(|b| b.name.as_str())
                 .filter(|c| kept(c))
                 .collect(),
         };
         most.div_ceil(categories.len().max(1))
     }
 
+    /// Its categories, in the plugin's own order.
+    pub fn categories(&self) -> Vec<Category> {
+        match self {
+            Self::List(list) => {
+                let mut found: Vec<Category> = Vec::new();
+                let mut at: HashMap<&str, usize> = HashMap::new();
+                for (preset, _) in list {
+                    let id = preset.category.as_str();
+                    let i = *at.entry(id).or_insert_with(|| {
+                        let mut within: Vec<_> = (id.split(['/', '\\']))
+                            .filter(|p| !p.is_empty())
+                            .map(str::to_owned)
+                            .collect();
+                        found.push(Category {
+                            id: id.to_owned(),
+                            name: within.pop().unwrap_or_else(|| "Sin categoría".into()),
+                            within,
+                            count: Some(0),
+                            out: left_out(id),
+                        });
+                        found.len() - 1
+                    });
+                    found[i].count = found[i].count.map(|n| n + 1);
+                }
+                found
+            }
+            Self::Purity(banks) => {
+                // It lists its kinds of synth, and the user's four, one after another.
+                let within = |number: Option<u8>| match number {
+                    Some(60..=69) => vec!["Synth".to_owned()],
+                    Some(120..) => vec!["User".to_owned()],
+                    _ => Vec::new(),
+                };
+                (banks.iter())
+                    .map(|bank| Category {
+                        id: bank.name.clone(),
+                        name: bank.name.clone(),
+                        within: within(bank.number),
+                        count: (bank.names.len() > 1).then_some(bank.names.len()),
+                        out: left_out(&bank.name),
+                    })
+                    .collect()
+            }
+        }
+    }
+
     /// The presets it knows of before it starts.
     pub fn count(&self) -> usize {
         match self {
             Self::List(list) => list.len(),
-            Self::Purity(banks) => banks.values().map(Vec::len).sum(),
+            Self::Purity(banks) => banks.iter().map(|b| b.names.len()).sum(),
         }
     }
 }
@@ -164,8 +340,8 @@ fn pth_names(bytes: &[u8]) -> Option<Vec<String>> {
 }
 
 /// The names in each category of Purity's `folder`.
-fn purity(folder: &Path) -> HashMap<String, Vec<String>> {
-    let mut banks = HashMap::new();
+fn purity(folder: &Path) -> Vec<Bank> {
+    let mut banks = Vec::new();
     let mut folders = vec![folder.to_owned()];
     while let Some(folder) = folders.pop() {
         for path in std::fs::read_dir(folder)
@@ -181,100 +357,117 @@ fn purity(folder: &Path) -> HashMap<String, Vec<String>> {
                 .is_some_and(|e| e.eq_ignore_ascii_case("pth"))
                 && let Some(names) = std::fs::read(&path).ok().and_then(|b| pth_names(&b))
             {
-                let category = path.file_stem().unwrap_or_default().to_string_lossy();
-                banks.insert(category.into_owned(), names);
+                let file = path.file_stem().unwrap_or_default().to_string_lossy();
+                banks.push(Bank::new(&file, names));
             }
         }
     }
+    banks.sort_by(|a, b| (a.number, &a.name).cmp(&(b.number, &b.name)));
     banks
 }
 
-/// Where a VST3 plugin's presets go, as Steinberg has it.
-fn preset_folders(name: &str, vendor: &str) -> Vec<PathBuf> {
-    let home =
-        std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from);
-    let mut roots: Vec<PathBuf> = Vec::new();
-    if cfg!(target_os = "macos") {
-        roots.push("/Library/Audio/Presets".into());
-        roots.extend(home.map(|h| h.join("Library/Audio/Presets")));
-    } else if cfg!(windows) {
-        roots.push("C:/ProgramData/VST3 Presets".into());
-        roots.extend(home.map(|h| h.join("Documents/VST3 Presets")));
-    } else {
-        roots.push("/usr/share/vst3/presets".into());
-        roots.extend(home.map(|h| h.join(".vst3/presets")));
-    }
-    roots
-        .iter()
-        .map(|root| root.join(vendor).join(name))
-        .collect()
-}
-
-/// The `.vstpreset` files under `folders`, each in the category its folder names.
-fn vstpresets(folders: &[PathBuf]) -> Vec<(Named, Load)> {
-    let mut found = Vec::new();
-    for root in folders {
-        let mut open = vec![root.clone()];
-        while let Some(folder) = open.pop() {
-            let list = std::fs::read_dir(&folder).into_iter().flatten().flatten();
-            for path in list.map(|e| e.path()) {
-                if path.is_dir() {
-                    open.push(path);
-                } else if path
-                    .extension()
-                    .is_some_and(|e| e.eq_ignore_ascii_case("vstpreset"))
-                {
-                    let category = folder.strip_prefix(root).unwrap_or(Path::new(""));
-                    found.push((category.to_string_lossy().into_owned(), path));
-                }
-            }
+impl Bank {
+    fn new(file: &str, names: Vec<String>) -> Self {
+        let (number, name) = (file.split_once(' '))
+            .and_then(|(number, name)| Some((number.parse().ok()?, name.trim())))
+            .map_or((None, file), |(number, name): (u8, _)| (Some(number), name));
+        Self {
+            number: number.filter(|n| *n < 128),
+            name: name.to_owned(),
+            names,
         }
     }
-    found.sort();
+
+    /// Whether it starts with the presets `first` and `second` (programs 0 and 1), and the program of its first: a list
+    /// may count from 0 or from 1.
+    fn starts(&self, first: &str, second: &str) -> Option<usize> {
+        let is = |shift: usize| match (shift, self.names.get(1)) {
+            (0, Some(next)) => self.names[0] == first && next == second,
+            // The only one known.
+            (0, None) => self.names[0] == first,
+            _ => self.names[0] == second && first != second,
+        };
+        (0..2).find(|shift| is(*shift))
+    }
+}
+
+/// A category from the names of those it is in, the outermost first.
+pub(crate) fn plain_folder(parts: impl Iterator<Item = impl AsRef<str>>) -> String {
+    let parts: Vec<String> = (parts)
+        .map(|p| p.as_ref().trim().replace(['/', '\\'], "-"))
+        .filter(|p| !p.is_empty())
+        .collect();
+    parts.join("/")
+}
+
+/// What the plugin tells of itself, as presets.
+fn told(mut own: Vec<Own>) -> Vec<(Named, Load)> {
+    // A long list without any category is still to be had in parts: those of MIDI's banks.
+    if own.len() > BANK && own.iter().all(|o| o.category.is_empty()) {
+        for (i, own) in own.iter_mut().enumerate() {
+            own.category = vec![format!("Banco {}", i / BANK + 1)];
+        }
+    }
     let mut numbers: HashMap<String, usize> = HashMap::new();
-    (found.into_iter())
-        .map(|(category, path)| {
+    (own.into_iter())
+        .map(|own| {
+            let category = plain_folder(own.category.iter());
             let number = numbers.entry(category.clone()).or_default();
             *number += 1;
-            let name = path
-                .file_stem()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned();
-            (
-                Named {
-                    number: *number - 1,
-                    category,
-                    name,
-                },
-                Load::File(path),
-            )
+            let preset = Named {
+                number: *number - 1,
+                category,
+                name: own.name,
+            };
+            (preset, own.load)
         })
         .collect()
 }
 
-/// Goes on with a plugin's presets: `done` says what became of each before, `trial` how many to record at most, a few
-/// of each category; `wanted` ones are never left out. `ended` is told of each preset, with its recording when there is one; `false` from it stops.
+/// Whether the plugin takes the files of `list` as its presets: a few of them are tried, and each leaves it in another
+/// state.
+fn takes(remote: &mut Remote, list: &[(Named, Load)]) -> bool {
+    let tried = [0, list.len() / 2, list.len() - 1];
+    let mut states: Vec<Vec<u8>> = Vec::new();
+    for (i, at) in tried.iter().enumerate() {
+        if tried[..i].contains(at) {
+            continue;
+        }
+        match remote.load(&list[*at].1) {
+            Ok(state) if !states.contains(&state) => states.push(state),
+            _ => {}
+        }
+        if states.len() > 1 {
+            return true;
+        }
+        // The first two of three told nothing.
+        if i == 1 && states.is_empty() {
+            return false;
+        }
+    }
+    false
+}
+
+/// Goes on with a plugin's presets: `done` says what became of each before. `ended` is told of each preset, with its
+/// recording when there is one; `false` from it stops.
 pub fn record(
     remote: &mut Remote,
     source: &Source,
     done: &[Entry],
-    wanted: &dyn Fn(&Named) -> bool,
-    trial: Option<usize>,
+    plan: &Plan<'_>,
     ended: &mut dyn FnMut(Entry, Option<Recorded>) -> bool,
 ) -> Result<(), String> {
     // One that failed is tried again, and one left out that is wanted now recorded.
     let known = done.iter().filter(|e| match e.status {
         Status::Recorded => true,
-        Status::LeftOut => !wanted(&e.preset),
+        Status::LeftOut => !plan.wants(&e.preset),
         Status::Failed => false,
     });
     let mut run = Run {
         remote,
         known: known.map(|e| e.preset.clone()).collect(),
-        wanted,
-        trial,
-        most: trial.map_or(usize::MAX, |most| source.each(most)),
+        plan,
+        most: plan.trial.map_or(usize::MAX, |most| source.each(most)),
         recorded: 0,
         each: HashMap::new(),
         silent: 0,
@@ -285,6 +478,10 @@ pub fn record(
     };
     match source {
         Source::List(list) => {
+            let list: Vec<_> = (list.iter())
+                .filter(|(p, _)| plan.takes(&p.category))
+                .collect();
+            plan.counted(list.len());
             for (preset, load) in list {
                 if run.passes(preset) {
                     if run.over() {
@@ -306,8 +503,7 @@ pub fn record(
 struct Run<'a> {
     remote: &'a mut Remote,
     known: HashSet<Named>,
-    wanted: &'a dyn Fn(&Named) -> bool,
-    trial: Option<usize>,
+    plan: &'a Plan<'a>,
     recorded: usize,
     /// The most to record of a category, and what was of each.
     most: usize,
@@ -324,16 +520,17 @@ struct Run<'a> {
 impl Run<'_> {
     /// Whether the trial has all it wanted.
     fn over(&self) -> bool {
-        self.trial.is_some_and(|most| self.recorded >= most)
+        self.plan.trial.is_some_and(|most| self.recorded >= most)
     }
 
     /// Whether `preset` is not to be recorded now; one that is left out is told of.
     fn passes(&mut self, preset: &Named) -> bool {
-        if self.known.contains(preset) || self.over() {
+        let had = |p| self.plan.had.is_some_and(|had| had(p));
+        if self.known.contains(preset) || self.over() || had(preset) {
             return true;
         }
         if let Some(reason) = left_out(&preset.category)
-            && !(self.wanted)(preset)
+            && !self.plan.wants(preset)
         {
             self.known.insert(preset.clone());
             let entry = Entry {
@@ -351,8 +548,9 @@ impl Run<'_> {
     /// Records the preset the plugin is in; whether to go on.
     fn one(&mut self, preset: &Named, loaded: bool) -> Result<bool, String> {
         self.known.insert(preset.clone());
+        let manner = manner(&preset.category);
         let take = if loaded {
-            self.play()
+            self.play(&manner)
         } else {
             Err("no se pudo cargar")
         };
@@ -390,11 +588,11 @@ impl Run<'_> {
             Some(_) => self.changes = true,
         }
         let slots = Slots {
-            length: LENGTH as f64,
-            hold: HOLD as f64,
+            length: manner.length as f64,
+            hold: manner.hold as f64,
             rate: RATE,
         };
-        let zones = cut([&take[0], &take[1]], &notes(), slots);
+        let zones = cut([&take[0], &take[1]], &manner.notes(), slots);
         if zones.is_empty() {
             return Ok((self.ended)(entry(Status::Failed, "no suena"), None));
         }
@@ -411,19 +609,19 @@ impl Run<'_> {
     }
 
     /// Every note in turn, of the preset the plugin is in.
-    fn play(&mut self) -> Result<[Vec<f32>; 2], &'static str> {
+    fn play(&mut self, manner: &Manner) -> Result<[Vec<f32>; 2], &'static str> {
         let mut out = [Vec::new(), Vec::new()];
-        for note in notes() {
+        for note in manner.notes() {
             let ask = Ask {
                 state: 0,
                 feed: Feed::Voice,
                 clean: Clean::Knobs,
-                manner: Manner::default(),
+                manner: automap_make::Manner::default(),
                 moved: Vec::new(),
                 key: note.key,
                 velocity: note.velocity,
-                hold: HOLD,
-                length: LENGTH,
+                hold: manner.hold,
+                length: manner.length,
             };
             let take = self.remote.heard(&ask).map_err(|_| "el plugin se cerró")?;
             out.iter_mut()
@@ -443,48 +641,48 @@ impl Run<'_> {
         text(state.get(PURITY_NAME..)?.get(..PTH_NAME)?)
     }
 
-    fn purity(&mut self, banks: &HashMap<String, Vec<String>>) -> Result<(), String> {
-        let named = |category: &str| -> Vec<Named> {
-            let names = banks[category].iter().enumerate();
-            names
-                .map(|(number, name)| Named {
-                    category: category.to_owned(),
-                    number,
-                    name: name.clone(),
-                })
-                .collect()
-        };
-        let mut left: Vec<&str> = banks.keys().map(String::as_str).collect();
-        left.sort_unstable();
-        // What is left out needs no loading; a category with nothing to record is not looked for.
-        left.retain(|category| {
-            let presets = named(category);
-            presets.iter().filter(|p| !self.passes(p)).count() > 0
-        });
-        let mut before: Option<String> = None;
-        let mut changed = false;
-        // Its own categories are high up.
-        for (tried, bank) in (48..128).chain(0..48).enumerate() {
-            if left.is_empty() || self.over() || self.remote.stopped() {
-                return Ok(());
-            }
-            if tried == 40 && !changed {
-                return Err("Purity no cambia de preset desde aquí. Ábrelo y comprueba que suene y esté autorizado".into());
-            }
-            let first = self.purity_at(bank, 0);
-            changed |= before.is_some() && first != before;
-            // A category that is not there leaves it in the preset it was in.
-            if first.is_none() || first == before {
-                continue;
-            }
-            let second = self.purity_at(bank, 1);
-            before = second.clone().or_else(|| first.clone());
-            let [first, second] = [first, second].map(Option::unwrap_or_default);
-            let Some((category, shift)) = identify(banks, &left, &first, &second) else {
+    fn purity(&mut self, banks: &[Bank]) -> Result<(), String> {
+        let mut left: Vec<&Bank> = (banks.iter())
+            .filter(|b| self.plan.takes(&b.name))
+            .collect();
+        // Where the others are, should a number not be a category's own: its own ones are high up.
+        let mut others: Vec<u8> = (48..128).chain(0..48).collect();
+        let mut count = 0;
+        while !left.is_empty() && !self.over() && !self.remote.stopped() {
+            // By its number; what is not there is looked for among the others.
+            let numbered = left
+                .iter()
+                .find_map(|b| b.number.filter(|n| others.contains(n)));
+            let Some(number) = numbered.or_else(|| others.first().copied()) else {
+                break;
+            };
+            others.retain(|n| *n != number);
+            let first = self.purity_at(number, 0).unwrap_or_default();
+            let second = self.purity_at(number, 1).unwrap_or_default();
+            let own = |b: &&Bank| b.number == Some(number);
+            let found = (left.iter().filter(|b| own(b)))
+                .chain(left.iter().filter(|b| !own(b)))
+                .find_map(|b| Some((*b, b.starts(&first, &second)?)));
+            let Some((bank, shift)) = found else {
                 continue;
             };
-            left.retain(|c| *c != category);
-            let presets = named(&category);
+            left.retain(|b| *b != bank);
+            let mut presets: Vec<Named> = (bank.names.iter().enumerate())
+                .map(|(number, name)| bank.preset(number, name.clone()))
+                .collect();
+            if presets.iter().all(|p| self.passes(p)) && presets.len() > 1 {
+                count += presets.len();
+                self.plan.counted(count);
+                continue;
+            }
+            if presets.len() == 1 {
+                let names = asked(|program| self.purity_at(number, program), shift);
+                presets = (names.into_iter())
+                    .map(|(i, name)| bank.preset(i, name))
+                    .collect();
+            }
+            count += presets.len();
+            self.plan.counted(count);
             for preset in &presets {
                 if self.passes(preset) {
                     continue;
@@ -492,61 +690,86 @@ impl Run<'_> {
                 let program = u8::try_from(preset.number + shift)
                     .ok()
                     .filter(|p| *p < 128);
-                let name = program.and_then(|program| self.purity_at(bank, program));
-                let right = name.as_ref() == Some(&preset.name);
-                before = name.or(before);
-                if !self.one(preset, right)? {
+                let name = program.and_then(|program| self.purity_at(number, program));
+                if !self.one(preset, name.as_ref() == Some(&preset.name))? {
                     return Ok(());
                 }
             }
         }
+        if self.over() || self.remote.stopped() {
+            return Ok(());
+        }
         // None is lost without a word.
-        for preset in left.iter().flat_map(|category| named(category)) {
-            if self.over() || self.passes(&preset) {
-                continue;
-            }
-            let entry = Entry {
-                preset,
-                status: Status::Failed,
-                reason: "no se encontró su categoría".into(),
-            };
-            if !(self.ended)(entry, None) {
-                break;
+        for bank in left {
+            for (number, name) in bank.names.iter().enumerate() {
+                let preset = bank.preset(number, name.clone());
+                if self.passes(&preset) {
+                    continue;
+                }
+                let entry = Entry {
+                    preset,
+                    status: Status::Failed,
+                    reason: "no se encontró su categoría".into(),
+                };
+                if !(self.ended)(entry, None) {
+                    return Ok(());
+                }
             }
         }
         Ok(())
     }
 }
 
-/// Which of the categories `left` starts with the presets `first` and `second` (programs 0 and 1), and the program of
-/// its first preset: a list may count from 0 or from 1.
-fn identify(
-    banks: &HashMap<String, Vec<String>>,
-    left: &[&str],
-    first: &str,
-    second: &str,
-) -> Option<(String, usize)> {
-    let is = |category: &str, shift: usize| {
-        let names = &banks[category];
-        match (shift, names.get(1)) {
-            (0, Some(next)) => names[0] == first && next == second,
-            // The only one it has: program 1 changes nothing.
-            (0, None) => names[0] == first,
-            _ => names[0] == second && first != second,
+/// The names of the presets of a category that is asked for them one by one, each with its place: a program that is not
+/// there leaves the plugin in the preset it was in.
+fn asked(mut at: impl FnMut(u8) -> Option<String>, shift: usize) -> Vec<(usize, String)> {
+    let mut names: Vec<(usize, String)> = Vec::new();
+    let mut again = 0;
+    for program in shift..128 {
+        let Some(name) = at(program as u8) else {
+            break;
+        };
+        // Two in a row of one name could be two.
+        if names.last().is_some_and(|(_, last)| *last == name) {
+            again += 1;
+            if again > 1 {
+                break;
+            }
+            continue;
         }
-    };
-    (0..2).find_map(|shift| {
-        let category = left.iter().find(|c| is(c, shift))?;
-        Some(((*category).to_owned(), shift))
-    })
+        again = 0;
+        names.push((program - shift, name));
+    }
+    names
 }
 
-fn notes() -> Vec<Note> {
-    let note = |key| Note {
-        key,
-        velocity: VELOCITY,
-    };
-    KEYS.step_by(KEY_STEP).map(note).collect()
+impl Bank {
+    fn preset(&self, number: usize, name: String) -> Named {
+        Named {
+            category: self.name.clone(),
+            number,
+            name,
+        }
+    }
+}
+
+/// How the presets of `category` are played.
+fn manner(category: &str) -> Manner {
+    match left_out(category) {
+        Some("drums") => KIT,
+        Some(_) => PHRASE,
+        None => PLAYED,
+    }
+}
+
+impl Manner {
+    fn notes(&self) -> Vec<Note> {
+        let note = |key| Note {
+            key,
+            velocity: VELOCITY,
+        };
+        self.keys.clone().step_by(self.step).map(note).collect()
+    }
 }
 
 #[cfg(test)]
@@ -597,19 +820,62 @@ mod tests {
 
     #[test]
     fn a_purity_category_is_told_by_its_first_two_presets() {
-        let names = |list: &[&str]| list.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
-        let banks = HashMap::from([
-            ("Piano".to_owned(), names(&["Soft", "Grand", "Bright"])),
-            ("Pad".to_owned(), names(&["Soft", "Warm"])),
-            ("Bell".to_owned(), names(&["Tubular"])),
-        ]);
-        let left = ["Bell", "Pad", "Piano"];
-        let of = |first, second| identify(&banks, &left, first, second);
-        assert_eq!(of("Soft", "Warm"), Some(("Pad".into(), 0)));
-        assert_eq!(of("Soft", "Grand"), Some(("Piano".into(), 0)));
+        let bank = |file: &str, names: &[&str]| {
+            Bank::new(file, names.iter().map(|n| (*n).to_owned()).collect())
+        };
+        let piano = bank("050 Piano", &["Soft", "Grand", "Bright"]);
+        assert_eq!((piano.number, piano.name.as_str()), (Some(50), "Piano"));
+        assert_eq!(piano.starts("Soft", "Grand"), Some(0));
+        assert_eq!(piano.starts("Soft", "Warm"), None);
         // Counted from one, after a preset of another category.
-        assert_eq!(of("Other", "Soft").map(|c| c.1), Some(1));
-        assert_eq!(of("Tubular", "Tubular"), Some(("Bell".into(), 0)));
-        assert_eq!(of("Other", "Else"), None);
+        assert_eq!(piano.starts("Other", "Soft"), Some(1));
+        // The file told only of its first.
+        let organ = bank("Organ", &["Accordion 1"]);
+        assert_eq!((organ.number, organ.name.as_str()), (None, "Organ"));
+        assert_eq!(organ.starts("Accordion 1", "Any"), Some(0));
+        assert_eq!(organ.starts("Other", "Else"), None);
+        let list = ["Accordion 1", "Church", "Church", "Rock"];
+        let at = |p: u8| Some(list[usize::from(p).min(3)].to_owned());
+        let names = asked(at, 0);
+        assert_eq!(names.iter().map(|n| n.0).collect::<Vec<_>>(), [0, 1, 3]);
+        assert_eq!(asked(at, 1)[0], (0, "Church".into()));
+
+        let lead = bank("060 Lead Synth", &["60's Lead"]);
+        let drum = bank("040 Drum", &["Kicks", "Snares"]);
+        let of = Source::Purity(vec![drum, piano, lead]).categories();
+        assert_eq!(of[2].within, ["Synth"]);
+        assert_eq!(
+            [of[0].count, of[1].count, of[2].count],
+            [Some(2), Some(3), None]
+        );
+        assert_eq!([of[0].out, of[1].out], [Some("drums"), None]);
+    }
+
+    #[test]
+    fn a_category_in_a_folder_of_another_is_within_it() {
+        let preset = |category: &str, number| {
+            let (category, name) = (category.into(), format!("P{number}"));
+            let named = Named {
+                category,
+                number,
+                name,
+            };
+            (named, Load::Midi([0, 0, 0]))
+        };
+        let list = [("Bass/Sub", 0), ("Bass/Sub", 1), ("Bass", 0), ("", 0)];
+        let of = Source::List(list.map(|(c, n)| preset(c, n)).into()).categories();
+        let sub = &of[0];
+        assert_eq!((sub.name.as_str(), sub.count), ("Sub", Some(2)));
+        assert_eq!(sub.within, ["Bass"]);
+        assert_eq!((of[1].id.as_str(), of[1].within.len()), ("Bass", 0));
+        assert_eq!(of[2].name, "Sin categoría");
+        let plan = Plan {
+            categories: ["Bass/Sub".to_owned()].into(),
+            ..Plan::default()
+        };
+        assert!(plan.takes("Bass/Sub") && !plan.takes("Bass"));
+        assert!(Plan::default().takes("Bass"));
+        assert_eq!(manner("Drum").notes().len(), 49);
+        assert_eq!(manner("Piano").notes().len(), 13);
     }
 }

@@ -229,6 +229,15 @@ impl<P: Plugin> Plugin for Guarded<P> {
         }
         ok
     }
+    fn own_presets(&self) -> Vec<crate::own_presets::OwnPreset> {
+        self.look(Vec::new(), |p| p.own_presets())
+    }
+    fn load_own(&mut self, at: &crate::own_presets::At) -> bool {
+        self.run(false, |p| p.load_own(at))
+    }
+    fn load_file(&mut self, data: &[u8]) -> bool {
+        self.run(false, |p| p.load_file(data))
+    }
     fn latency(&self) -> u32 {
         self.look(0, |p| p.latency())
     }

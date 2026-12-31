@@ -3,6 +3,7 @@
 //! itself a few seconds after each change. Requests run off the audio and UI threads.
 mod api;
 mod bank;
+pub(super) use bank::Ask;
 mod pane;
 use super::capture::{Alike, Captured, Whose};
 use super::*;
@@ -82,16 +83,16 @@ enum Action {
     Imitate(String, Option<Request>),
     /// The installed effect with this uid on a new track, to be mapped once it is as the user likes it.
     ImitateEffect(String),
-    /// Every preset of the installed instrument with this uid recorded, or as many as a trial has.
-    Bank(String, Option<usize>),
+    /// The presets of the installed instrument with this uid recorded: the categories the user picks, where the page is.
+    Bank(String),
     /// "+ Instalar": a picked plugin file goes to the user's plugin folder.
     Install,
 }
 
 /// How many presets a trial of a bank records.
 pub(super) const TRIAL: usize = 30;
-/// The room of a bank's two buttons beside its instrument.
-const BANK_BUTTONS: f32 = 270.;
+/// The room of a bank's button beside its instrument.
+const BANK_BUTTONS: f32 = 150.;
 
 /// `Imitar plugin de PC`: a plugin on a track of its own while the user looks for the sound to record.
 struct Imitating {
@@ -134,6 +135,8 @@ pub(super) struct Cloud {
     imitating: Option<Imitating>,
     /// An instrument's presets being recorded.
     banking: Option<bank::Banking>,
+    /// The categories a page waits for.
+    looking: Option<bank::Looking>,
     /// Recorded plugins to upload, one at a time: the folders they wait in ([`Captured::keep`]).
     uploads: std::collections::VecDeque<PathBuf>,
     uploading: Option<Pending>,
@@ -261,10 +264,14 @@ impl Captured {
             alike,
             request,
             category,
+            identity,
+            itself,
             ..
         } = self;
         let (percent, measured) = (alike.map(|a| a.percent), alike.map(|a| a.measured));
-        let about = (name, source, percent, request, names, category, measured);
+        let about = (
+            name, source, percent, request, names, category, measured, identity, itself,
+        );
         std::fs::write(folder.join(ABOUT), serde_json::to_vec(&about)?)?;
         Ok(folder)
     }
@@ -281,7 +288,9 @@ impl Captured {
         let about = std::fs::read(folder.join(ABOUT))?;
         let mut about: Vec<serde_json::Value> = serde_json::from_slice(&about)?;
         // An app from before banks wrote no category, and one from before 2026-12-28 not what the percent is of.
-        about.resize(7, serde_json::Value::Null);
+        about.resize(about.len().max(8), serde_json::Value::Null);
+        // Nor whose plugin it is, before 2026-12-31.
+        about.resize(9, false.into());
         type About = (
             String,
             String,
@@ -290,8 +299,10 @@ impl Captured {
             Vec<String>,
             Option<String>,
             Option<String>,
+            Option<String>,
+            bool,
         );
-        let (name, source, percent, request, names, category, measured): About =
+        let (name, source, percent, request, names, category, measured, identity, itself): About =
             serde_json::from_value(about.into())?;
         let recording = names.iter().any(|n| n.ends_with(".sfz"));
         let alike = Alike::read(percent, measured.as_deref(), recording);
@@ -305,6 +316,8 @@ impl Captured {
             files,
             request,
             category,
+            identity,
+            itself,
         })
     }
 }
@@ -785,7 +798,11 @@ impl HoneydewApp {
             }
             Some(Action::Install) => self.install_plugin(),
             Some(Action::Imitate(uid, request)) => self.imitate(ctx, &uid, request),
-            Some(Action::Bank(uid, trial)) => self.record_bank(ctx, &uid, trial),
+            Some(Action::Bank(uid)) => {
+                if !self.cloud.pick_categories(&uid) {
+                    self.record_bank(ctx, &uid, bank::Pick::default());
+                }
+            }
             Some(Action::ImitateEffect(uid)) => self.imitate_effect(ctx, &uid),
             None => {}
         }
@@ -1192,14 +1209,17 @@ impl HoneydewApp {
                         if !instrument {
                             return;
                         }
-                        for (label, trial) in
-                            [("30 de prueba", Some(TRIAL)), ("Todos sus presets", None)]
-                        {
-                            let button = egui::Button::new(label).min_size(egui::vec2(0., 32.));
-                            let hint = "Graba sus presets uno tras otro y los sube a tu cuenta";
-                            if ui.add_enabled(free, button).on_hover_text(hint).clicked() {
-                                action = Some(Action::Bank(p.uid.clone(), trial));
-                            }
+                        // By categories where the page is, which lists them.
+                        let picks = self.cloud.in_page();
+                        let label = if picks {
+                            "Escoger categorías"
+                        } else {
+                            "Todos sus presets"
+                        };
+                        let button = egui::Button::new(label).min_size(egui::vec2(0., 32.));
+                        let hint = "Graba sus presets uno tras otro y los sube a tu cuenta";
+                        if ui.add_enabled(free, button).on_hover_text(hint).clicked() {
+                            action = Some(Action::Bank(p.uid.clone()));
                         }
                     });
                 }
@@ -1794,6 +1814,8 @@ mod tests {
             files: files.clone(),
             request: None,
             category: Some("Pads".into()),
+            identity: Some("vst3 AB".into()),
+            itself: true,
         };
         let folder = plugin.keep(&dir).unwrap();
         let kept = Captured::kept(&folder).unwrap();
@@ -1804,11 +1826,16 @@ mod tests {
         assert_eq!((kept.source.as_str(), kept.request), ("Synth", None));
         assert_eq!(kept.files, files);
         assert_eq!(kept.category.as_deref(), Some("Pads"));
+        assert_eq!(
+            (kept.identity.as_deref(), kept.itself),
+            (Some("vst3 AB"), true)
+        );
         // As the app before banks wrote it.
         let about = r#"["Pad","Synth",94,null,["Pad.sfz","Pad/C4.wav"]]"#;
         std::fs::write(folder.join(ABOUT), about).unwrap();
         let kept = Captured::kept(&folder).unwrap();
         assert_eq!((kept.files, kept.category), (files, None));
+        assert_eq!((kept.identity, kept.itself), (None, false));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

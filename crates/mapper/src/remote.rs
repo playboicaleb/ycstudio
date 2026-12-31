@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use honeydew_audio::automap_make::{Ask, Audio, Clean, Fail, Listed};
 
-pub use crate::wire::{Load, Open};
+pub use crate::wire::{Load, Open, Own};
 use crate::wire::{Opened, Request, receive, receive_take, send};
 
 /// A plugin may read its sounds from a slow disk while it opens.
@@ -163,6 +163,28 @@ impl Remote {
     /// Whether the app no longer wants it.
     pub fn stopped(&self) -> bool {
         self.stop.load(Ordering::Relaxed)
+    }
+
+    /// The presets the plugin tells of itself; none when it ended over it.
+    pub fn presets(&mut self) -> Vec<Own> {
+        if self.stopped() {
+            return Vec::new();
+        }
+        let Some(process) = self.process.as_mut() else {
+            return Vec::new();
+        };
+        let mut ask = || {
+            send(&mut process.link, &Request::Presets)?;
+            // It may read a file for each.
+            process.link.set_read_timeout(Some(TO_OPEN))?;
+            let own = receive(&mut process.link)?;
+            process.link.set_read_timeout(Some(TO_PLAY))?;
+            Ok::<_, Error>(own)
+        };
+        ask().unwrap_or_else(|_| {
+            self.process = None;
+            Vec::new()
+        })
     }
 
     /// Puts the plugin in one of its presets, in another process if it lost its own; its state then.

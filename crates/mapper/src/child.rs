@@ -62,6 +62,10 @@ fn serve(port: u16) -> std::io::Result<()> {
     loop {
         let ask = match wire::receive(&mut app)? {
             Request::Take(ask) => ask,
+            Request::Presets => {
+                send(&mut app, &player.presets())?;
+                continue;
+            }
             Request::Load(load) => {
                 let state = player.load(&load, &mut pump);
                 send(&mut app, &state)?;

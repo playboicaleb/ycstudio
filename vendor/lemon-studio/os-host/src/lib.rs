@@ -19,6 +19,7 @@
 
 #[cfg(target_os = "macos")]
 pub mod bundle;
+pub mod own_presets;
 pub mod guard;
 mod guarded;
 mod meter;
@@ -191,6 +192,19 @@ pub trait Plugin: Instrument + HostedEffect + Send {
     fn save_state(&self) -> Option<Vec<u8>>;
     /// Restores a `save_state` blob (UI thread).
     fn load_state(&mut self, data: &[u8]) -> bool;
+
+    /// Honeydew (vendored addition): the presets it tells of itself (UI thread; it may read many files).
+    fn own_presets(&self) -> Vec<own_presets::OwnPreset> {
+        Vec::new()
+    }
+    /// Honeydew (vendored addition): puts it in one of [`Self::own_presets`] (UI thread).
+    fn load_own(&mut self, _at: &own_presets::At) -> bool {
+        false
+    }
+    /// Honeydew (vendored addition): what a preset file holds, where that is the plugin's own state (UI thread).
+    fn load_file(&mut self, data: &[u8]) -> bool {
+        self.load_state(data)
+    }
 
     /// Processing latency the plugin reports, in frames (0 when it reports none).
     fn latency(&self) -> u32 {

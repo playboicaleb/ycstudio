@@ -61,6 +61,8 @@ pub(super) struct Capture {
     source: String,
     slots: Slots,
     asked: Whose,
+    #[cfg(desktop)]
+    identity: Option<String>,
     /// The recorded sound ([`capture::sound`]).
     #[cfg(desktop)]
     sound: String,
@@ -154,6 +156,10 @@ pub(super) struct Captured {
     pub request: Option<String>,
     /// One of a bank's ([`super::bank`]): its category there.
     pub category: Option<String>,
+    /// The recorded plugin's format and id (`PluginRef::identity`): the account keeps one plugin of each.
+    pub identity: Option<String>,
+    /// The app recorded it by itself: it follows its track, in place of what the track was before.
+    pub itself: bool,
 }
 
 /// The notes recorded, then the ones the recording is checked by.
@@ -193,6 +199,10 @@ impl HoneydewApp {
             "" => "Instrumento".into(),
             name => name.chars().take(80).collect::<String>().trim().to_owned(),
         };
+        #[cfg(desktop)]
+        let identity = capture::instrument(source)
+            .and_then(|m| m.file.plugin.as_deref())
+            .and_then(|p| p.identity());
         let source = match instrument {
             "" => "Instrumento".into(),
             name => name.to_owned(),
@@ -218,6 +228,8 @@ impl HoneydewApp {
             name,
             source,
             asked,
+            #[cfg(desktop)]
+            identity,
             #[cfg(desktop)]
             sound: capture::sound(&self.song.channels[channel]),
         };
@@ -315,6 +327,13 @@ impl HoneydewApp {
         #[cfg(desktop)]
         {
             self.note_recorded(&what.sound, &path);
+            let itself = what.asked == Whose::Itself;
+            // Here each recording has a name of its own; in the account the track's newest takes the place of the last.
+            let name = if itself {
+                what.name.into()
+            } else {
+                name.clone()
+            };
             let samples = (cut.files.into_iter()).map(|(file, b)| (format!("{name}/{file}"), b));
             let text = cut.text.replace(FOLDER, &name).into_bytes();
             let files = std::iter::once((format!("{name}.sfz"), text)).chain(samples);
@@ -328,6 +347,8 @@ impl HoneydewApp {
                     _ => None,
                 },
                 category: None,
+                identity: what.identity,
+                itself,
             });
             lines.push(match uploads {
                 true => "Se está subiendo a tu cuenta, en Plugins".into(),
@@ -729,6 +750,15 @@ impl HoneydewApp {
             }
             let sound = capture::sound(channel);
             let still = self.auto_capture.seen.get(&channel.id) == Some(&sound);
+            // A preset that the library has is not recorded once more, unless it is this track's from before.
+            let had = theirs.is_some_and(crate::plugins::cloud::holds)
+                || plugin.is_some_and(|p| {
+                    crate::plugins::cloud::recorded(&p.name, &channel.name)
+                        && !recorded.values().any(|copy| {
+                            let stem = Path::new(copy).file_stem().unwrap_or_default();
+                            *stem == *channel.name.trim()
+                        })
+                });
             let copy = (recorded.get(sound.as_str())).filter(|copy| {
                 let path = list.parent().map(|dir| dir.join(copy));
                 path.is_some_and(|path| self.files.user_file_exists(&path))
@@ -736,7 +766,11 @@ impl HoneydewApp {
             match copy {
                 Some(copy) => copies.push((index, sound.clone(), (*copy).to_owned())),
                 // One a look: the others take their turn at the next ones.
-                None if still && next.is_none() && !self.auto_capture.tried.contains(&sound) => {
+                None if still
+                    && !had
+                    && next.is_none()
+                    && !self.auto_capture.tried.contains(&sound) =>
+                {
                     next = Some((index, sound.clone()));
                 }
                 None => {}

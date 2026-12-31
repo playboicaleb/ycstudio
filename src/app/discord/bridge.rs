@@ -1,7 +1,7 @@
 //! The studio in a browser to this Mac's bot. A browser can't join Discord's voice, so its page sends the sound here
 //! through a relay (cloud/discord-relay), and the bot plays it. While the app is open and was ever paired, a thread
 //! keeps a connection to the relay's room of the two; it asks nothing of the window, which may be hidden.
-use super::{Bot, Room, Status, load_secret, store_secret};
+use super::{Ask, Bot, Room, Status, load_secret, store_secret};
 use eframe::egui;
 use futures_util::{SinkExt, StreamExt};
 use honeydew_audio::tap::BROWSER;
@@ -19,14 +19,6 @@ const ROOM: &str = "discord-room";
 const LETTERS: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 /// A browser that is gone longer than this ends the broadcast; a phone that changes networks comes back sooner.
 const GONE: Duration = Duration::from_secs(20);
-
-/// What the browser asks of the window: the plugins of this Mac, for its presets to be recorded.
-#[derive(Clone, Debug, PartialEq)]
-pub(in crate::app) enum Ask {
-    Plugins,
-    Record { uid: String, trial: bool },
-    Stop,
-}
 
 /// Between the bridge's thread and the window.
 #[derive(Default)]
@@ -208,7 +200,7 @@ async fn serve(
                         }
                         if let Some(order) = said["do"].as_str() {
                             guest.away = None;
-                            match ask(&said) {
+                            match Ask::read(&said) {
                                 Some(ask) => {
                                     super::lock(desk).asks.push(ask);
                                     ctx.request_repaint();
@@ -255,19 +247,6 @@ async fn serve(
                 }
             }
         }
-    }
-}
-
-/// What of the browser's is for the window.
-fn ask(said: &Value) -> Option<Ask> {
-    match said["do"].as_str()? {
-        "plugins" => Some(Ask::Plugins),
-        "record" => Some(Ask::Record {
-            uid: said["uid"].as_str()?.to_owned(),
-            trial: said["trial"].as_bool().unwrap_or(true),
-        }),
-        "stop-recording" => Some(Ask::Stop),
-        _ => None,
     }
 }
 
@@ -357,18 +336,6 @@ mod tests {
         assert_eq!(decode(&data), Some((44_100, vec![0.0, 0.5, -1.0, 0.0])));
         assert_eq!(decode(&[1, 2]), None);
         assert_eq!(decode(&[0; 8]), None, "no such rate");
-    }
-
-    #[test]
-    fn what_is_for_the_window_goes_to_the_window() {
-        let record = json!({ "do": "record", "uid": "vst3:1", "trial": false });
-        let all = Ask::Record {
-            uid: "vst3:1".into(),
-            trial: false,
-        };
-        assert_eq!(ask(&record), Some(all));
-        assert_eq!(ask(&json!({ "do": "record" })), None, "of nothing");
-        assert_eq!(ask(&json!({ "do": "start" })), None);
     }
 
     /// Against the relay on this computer, with cloud/discord-relay/test.mjs as the browser.

@@ -22,8 +22,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
 mod bridge;
-use super::cloud::TRIAL;
-use bridge::Ask;
+use super::cloud::Ask;
 
 const DEVELOPERS: &str = "https://discord.com/developers/applications";
 /// View Channel, Connect and Speak.
@@ -470,15 +469,6 @@ fn explain(error: &serenity::Error) -> String {
 
 const BAD_TOKEN: &str = "Discord no reconoce ese token. Copia uno nuevo con Reset Token.";
 
-/// This Mac's instruments, as the browser lists them. What a message of the relay holds is far more than any Mac has.
-fn instruments() -> Vec<serde_json::Value> {
-    (crate::plugins::available().into_iter())
-        .filter(|p| p.kind == crate::plugins::PluginKind::Instrument)
-        .take(400)
-        .map(|p| serde_json::json!({ "uid": p.uid, "name": p.name, "vendor": p.vendor, "format": p.format }))
-        .collect()
-}
-
 /// What Discord says of the bot in its channel: `mute` by the server, `suppress` for lack of the permission.
 fn blocked(mute: bool, suppress: bool) -> Option<Blocked> {
     match (mute, suppress) {
@@ -658,35 +648,14 @@ impl HoneydewApp {
             return;
         };
         let asked = bridge.asked();
-        let mut now = self.bank_told();
         let mut answers = Vec::new();
         for ask in asked {
-            match ask {
-                Ask::Plugins => {
-                    answers.push(serde_json::json!({ "plugins": instruments() }));
-                    self.discord.told = None;
-                }
-                Ask::Stop => self.stop_bank(),
-                Ask::Record { uid, trial } => {
-                    let why = if self.cloud_away() {
-                        Some("YC Studio en la Mac no ha entrado a tu cuenta.".to_owned())
-                    } else if now.is_some() {
-                        Some("La Mac ya está grabando un plugin.".to_owned())
-                    } else {
-                        self.record_bank(ctx, &uid, trial.then_some(TRIAL));
-                        now = self.bank_told();
-                        // Why it did not start goes to who asked, not to a window nobody is at.
-                        (now.is_none()).then(|| {
-                            let lines = self.files.message.take().unwrap_or_default();
-                            lines.join(". ")
-                        })
-                    };
-                    if let Some(why) = why {
-                        answers.push(serde_json::json!({ "refused": why }));
-                    }
-                }
+            if ask == Ask::Plugins {
+                self.discord.told = None;
             }
+            answers.extend(self.bank_asked(ctx, ask));
         }
+        let now = self.bank_told();
         if self.discord.told.as_ref() != Some(&now) {
             answers.push(serde_json::json!({ "recording": now }));
             self.discord.told = Some(now);

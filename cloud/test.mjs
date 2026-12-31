@@ -398,9 +398,9 @@ test("a shared folder's sounds are copied into the user's Drive, past a full dat
 test("a recorded plugin is shared, listed for the editor, and answers a friend's request", async () => {
   const ana = await signUp("ana");
   const beto = await signUp("beto");
-  const make = async (more = {}) => {
+  const make = async (more = {}, seed = 2) => {
     const files = [];
-    for (const [path, bytes] of [["Pad.sfz", noise(50, 1)], ["Pad/C3 40.ogg", noise(80, 2)]]) {
+    for (const [path, bytes] of [["Pad.sfz", noise(50, 1)], ["Pad/C3 40.ogg", noise(80, seed)]]) {
       await ok(await ana("PUT", `blobs/${sha(bytes)}`, bytes));
       files.push({ path, hash: sha(bytes) });
     }
@@ -408,6 +408,7 @@ test("a recorded plugin is shared, listed for the editor, and answers a friend's
   };
   await make();
   await make();
+  await make({}, 4);
   const font = noise(90, 3);
   await ok(await ana("PUT", `blobs/${sha(font)}`, font));
   const { plugin } = await ok(await ana("POST", "plugins", { name: "Keys", source: "Instalado", files: [{ path: "Keys.sf2", hash: sha(font) }] }));
@@ -1154,4 +1155,34 @@ test("a song's versions, link, cover and photo", async () => {
   await ok(await ana("DELETE", `shares/${share.id}`));
   assert.equal((await bob("GET", `songs/${id}/room`)).status, 404);
   assert.notEqual(await room(ana), was);
+});
+
+test("a recorded preset goes in its one plugin, and is not there twice", async () => {
+  const eva = await signUp("evaplug");
+  let seed = 90;
+  const keep = async (body, wave = noise(20, seed++)) => {
+    const sfz = Buffer.from(`<region> sample=${body.name}/a.ogg`);
+    for (const b of [sfz, wave]) await ok(await eva("PUT", `blobs/${sha(b)}`, b));
+    return ok(await eva("POST", "plugins", { files: [{ path: `${body.name}.sfz`, hash: sha(sfz) }, { path: `${body.name}/a.ogg`, hash: sha(wave) }], ...body }));
+  };
+  const list = async () => (await ok(await eva("GET", "plugins"))).plugins.map((p) => [p.source, p.name, p.category]).sort();
+  const wave = noise(20, 80);
+  const first = await keep({ source: "Purity", name: "Glass", category: "Bell", identity: "vst2 50757269" }, wave);
+  // Sent again after its answer was lost.
+  assert.equal((await keep({ source: "Purity", name: "Glass", category: "Bell" }, wave)).plugin.id, first.plugin.id);
+  await keep({ source: "Purity (VST)", name: "Hall", category: "Strings" });
+  await keep({ source: "NexSynth", name: "Lead", category: "Lead", identity: "vst2 50757269" });
+  // Recorded anew, in its place; the same name in another category is another.
+  assert.equal((await keep({ source: "Purity", name: "Glass", category: "Bell" })).plugin.id, first.plugin.id);
+  await keep({ source: "Purity", name: "Glass", category: "Perc" });
+  // What the app records by itself of a track follows it; what was asked for stays.
+  await keep({ source: "Purity", name: "Coros", itself: true });
+  await keep({ source: "Purity", name: "Coros", itself: true });
+  await keep({ source: "Twin 2", name: "Coros" });
+  await keep({ source: "Twin 3", name: "Coros" });
+  assert.deepEqual(await list(), [
+    ["Purity", "Coros", null], ["Purity", "Glass", "Bell"], ["Purity", "Glass", "Perc"], ["Purity", "Hall", "Strings"], ["Purity", "Lead", "Lead"], ["Twin 2", "Coros", null], ["Twin 3", "Coros", null],
+  ]);
+  await ok(await eva("DELETE", "plugins/whole", { sources: ["Purity", "Twin 2"] }));
+  assert.deepEqual(await list(), [["Twin 3", "Coros", null]]);
 });

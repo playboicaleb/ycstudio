@@ -30,6 +30,8 @@ struct Said {
     voice: Option<String>,
     /// What a panel asks of the song (`app/panels.rs`).
     act: Option<String>,
+    /// What it asks about this Mac's instruments ([`Ask`]).
+    mac: Option<serde_json::Value>,
     /// What the library makes with a file of this Mac: `beat`.
     create: Option<String>,
     /// The cloud song with this id went back to an earlier version: what the editor has of it is the past.
@@ -72,6 +74,11 @@ pub(super) struct Pane {
     /// The column is open over the song.
     #[cfg(target_os = "macos")]
     over: bool,
+    /// How far the recording was when the page was last told, once it asked.
+    #[cfg(target_os = "macos")]
+    told: Option<Option<serde_json::Value>>,
+    #[cfg(target_os = "macos")]
+    asks: bool,
     /// The page did not open: why.
     failed: Option<String>,
 }
@@ -85,6 +92,18 @@ impl Cloud {
     /// Whether the page is the whole library here: only the user's Drive, with the cloud away, is the app's to show.
     pub(super) fn whole_page(&self) -> bool {
         self.in_page() && !self.page_away && self.api.as_ref().is_some_and(|api| !api.drive_only())
+    }
+
+    /// The page asks which categories of the plugin `uid` to record. False where there is no page.
+    #[cfg_attr(not(target_os = "macos"), expect(unused_variables))]
+    pub(super) fn pick_categories(&mut self, uid: &str) -> bool {
+        #[cfg(target_os = "macos")]
+        if self.in_page() {
+            let uid = serde_json::Value::from(uid);
+            self.pane.waiting = Some(format!("ycPane.categories({uid})"));
+            return true;
+        }
+        false
     }
 
     /// The page shows the song `id`, which was just left.
@@ -169,6 +188,12 @@ impl Cloud {
         Ok(())
     }
 
+    fn tell_mac(&self, answer: &serde_json::Value) {
+        if let Some(page) = &self.pane.page {
+            page.run(&format!("ycPane.mac({answer})"));
+        }
+    }
+
     /// What `app/panels.rs` tells the page: a panel to open beside the song, or the answer to what one asked.
     pub(in crate::app) fn panel(&mut self, state: &serde_json::Value) {
         if !state["open"].is_null() {
@@ -192,6 +217,11 @@ impl HoneydewApp {
                 Ok(said) => self.page_said(ctx, said),
                 Err(err) => eprintln!("web pane: {err}"),
             }
+        }
+        let now = self.bank_told();
+        if self.cloud.pane.asks && self.cloud.pane.told.as_ref() != Some(&now) {
+            (self.cloud).tell_mac(&serde_json::json!({ "recording": now }));
+            self.cloud.pane.told = Some(now);
         }
         let at = self.cloud.page_at.take();
         let page = self.cloud.pane.failed.is_none() && self.cloud.whole_page();
@@ -288,6 +318,14 @@ impl HoneydewApp {
         {
             self.files.saved();
             (self.cloud.bound, self.cloud.unsaved_new) = (None, false);
+        }
+        if let Some(ask) = said.mac.as_ref().and_then(Ask::read) {
+            if ask == Ask::Plugins {
+                (self.cloud.pane.asks, self.cloud.pane.told) = (true, None);
+            }
+            if let Some(answer) = self.bank_asked(ctx, ask) {
+                self.cloud.tell_mac(&answer);
+            }
         }
         if let Some(ask) = said.act {
             crate::app::panels::act(ask);

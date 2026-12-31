@@ -16,17 +16,147 @@ use super::api::Api;
 use super::{Tab, uploads_path, waiting};
 use crate::app::HoneydewApp;
 use crate::app::capture::Captured;
-use crate::plugins::mapping::bank::{self, Entry, FOLDER, Named, Recorded, SAMPLE, Source, Status};
+use crate::plugins::mapping::bank::{
+    self, Category, Entry, FOLDER, Named, Plan, Recorded, SAMPLE, Source, Status,
+};
 use crate::plugins::mapping::{Open, Remote};
 use crate::ui::main_menu::library::FORBIDDEN;
 
 /// How many recorded presets may wait on this disk to be uploaded before the recording waits for them.
 const WAITING: usize = 20;
 
+/// What the user's browser, or the page in the Mac app, asks about the instruments of this Mac.
+#[derive(Clone, Debug, PartialEq)]
+pub(in crate::app) enum Ask {
+    Plugins,
+    /// What there is to choose of the plugin `uid`.
+    Categories {
+        uid: String,
+    },
+    Record {
+        uid: String,
+        pick: Pick,
+    },
+    Stop,
+}
+
+/// Which of a bank to record.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(in crate::app) struct Pick {
+    /// By [`Category::id`]; all of them without any.
+    pub categories: Vec<String>,
+    /// Only a few of each.
+    pub trial: Option<usize>,
+}
+
+impl Ask {
+    pub(in crate::app) fn read(said: &serde_json::Value) -> Option<Self> {
+        let uid = || said["uid"].as_str().map(str::to_owned);
+        match said["do"].as_str()? {
+            "plugins" => Some(Self::Plugins),
+            "categories" => Some(Self::Categories { uid: uid()? }),
+            "record" => {
+                let categories: Vec<_> = (said["categories"].as_array().into_iter().flatten())
+                    .filter_map(|c| c.as_str().map(str::to_owned))
+                    .collect();
+                // A page from before categories says whether it is a trial.
+                let trial = categories.is_empty() && said["trial"].as_bool().unwrap_or(true);
+                Some(Self::Record {
+                    uid: uid()?,
+                    pick: Pick {
+                        categories,
+                        trial: trial.then_some(super::TRIAL),
+                    },
+                })
+            }
+            "stop-recording" => Some(Self::Stop),
+            _ => None,
+        }
+    }
+}
+
+/// The instruments of this Mac.
+fn instruments() -> Vec<serde_json::Value> {
+    (crate::plugins::available().into_iter())
+        .filter(|p| p.kind == crate::plugins::PluginKind::Instrument)
+        .take(400)
+        .map(|p| serde_json::json!({ "uid": p.uid, "name": p.name, "vendor": p.vendor, "format": p.format }))
+        .collect()
+}
+
+/// The installed plugin `uid`, and the same one in the other formats that are here: its maker may only tell of its
+/// presets in one.
+struct Installed {
+    opens: Vec<Open>,
+    name: String,
+    vendor: String,
+}
+
+impl Installed {
+    fn of(uid: &str) -> Result<Self, String> {
+        let (open, name, vendor) = crate::plugins::opening(uid)?;
+        let mut opens = vec![open];
+        for other in crate::plugins::available() {
+            let same = other.kind == crate::plugins::PluginKind::Instrument
+                && other.uid != uid
+                && crate::plugins::cloud::plain(&other.name) == crate::plugins::cloud::plain(&name);
+            if same && let Ok((open, ..)) = crate::plugins::opening(&other.uid) {
+                opens.push(open);
+            }
+        }
+        Ok(Self {
+            opens,
+            name,
+            vendor,
+        })
+    }
+
+    /// Its presets, and the format they are had by.
+    fn presets(&self, program: &Path, stop: &Arc<AtomicBool>) -> Result<(Open, Source), String> {
+        Source::find(program, self.opens.clone(), &self.name, &self.vendor, stop)
+    }
+}
+
+/// The categories of a plugin, being asked for by a thread of their own: it may have to open the plugin.
+pub(super) struct Looking {
+    uid: String,
+    found: Receiver<Result<Vec<Category>, String>>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Drop for Looking {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+impl Looking {
+    fn at(uid: &str, ctx: &egui::Context) -> Result<Self, String> {
+        let installed = Installed::of(uid)?;
+        let program = std::env::current_exe().map_err(|e| e.to_string())?;
+        let (tell, found) = channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let (stopped, ctx) = (stop.clone(), ctx.clone());
+        std::thread::Builder::new()
+            .name("categories".into())
+            .spawn(move || {
+                let found = installed.presets(&program, &stopped);
+                let _ = tell.send(found.map(|(_, source)| source.categories()));
+                ctx.request_repaint();
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(Self {
+            uid: uid.to_owned(),
+            found,
+            stop,
+        })
+    }
+}
+
 /// How far a bank is.
 #[derive(Clone, Default)]
 struct Progress {
-    /// How many presets it has, once that is known.
+    /// How many presets there are to record, as far as that is known.
     count: usize,
     recorded: usize,
     left_out: usize,
@@ -56,13 +186,59 @@ impl Drop for Banking {
 }
 
 impl HoneydewApp {
-    /// Starts on the presets of the installed instrument `uid`: all of them that are not recorded yet, or at most `trial`.
-    pub(in crate::app) fn record_bank(
+    /// Answers what a page asks about this Mac's instruments.
+    pub(in crate::app) fn bank_asked(
         &mut self,
         ctx: &egui::Context,
-        uid: &str,
-        trial: Option<usize>,
-    ) {
+        ask: Ask,
+    ) -> Option<serde_json::Value> {
+        let refused = |why: String| serde_json::json!({ "refused": why });
+        match ask {
+            Ask::Plugins => Some(serde_json::json!({ "plugins": instruments() })),
+            Ask::Categories { uid } => {
+                if (self.cloud.looking.as_ref()).is_none_or(|l| l.uid != uid) {
+                    match Looking::at(&uid, ctx) {
+                        Ok(looking) => self.cloud.looking = Some(looking),
+                        Err(why) => return Some(refused(why)),
+                    }
+                }
+                let found = match self.cloud.looking.as_ref()?.found.try_recv() {
+                    Ok(found) => found,
+                    // The page asks again.
+                    Err(TryRecvError::Empty) => {
+                        return Some(serde_json::json!({ "looking": uid }));
+                    }
+                    Err(TryRecvError::Disconnected) => Err("Se interrumpió".into()),
+                };
+                self.cloud.looking = None;
+                Some(match found {
+                    Ok(list) => serde_json::json!({ "uid": uid, "categories": list }),
+                    Err(why) => refused(why),
+                })
+            }
+            Ask::Stop => {
+                self.stop_bank();
+                None
+            }
+            Ask::Record { .. } if self.cloud.api.is_none() => Some(refused(
+                "YC Studio en la Mac no ha entrado a tu cuenta.".into(),
+            )),
+            Ask::Record { .. } if self.cloud.banking.is_some() => {
+                Some(refused("La Mac ya está grabando un plugin.".into()))
+            }
+            Ask::Record { uid, pick } => {
+                self.record_bank(ctx, &uid, pick);
+                // Why it did not start goes to who asked, not to a window nobody is at.
+                self.cloud.banking.is_none().then(|| {
+                    let lines = self.files.message.take().unwrap_or_default();
+                    refused(lines.join(". "))
+                })
+            }
+        }
+    }
+
+    /// Starts on the presets of the installed instrument `uid` that `pick` takes and are not in the account yet.
+    pub(in crate::app) fn record_bank(&mut self, ctx: &egui::Context, uid: &str, pick: Pick) {
         let Some(api) = self
             .cloud
             .api
@@ -71,22 +247,19 @@ impl HoneydewApp {
         else {
             return;
         };
-        let started = crate::plugins::opening(uid).and_then(|(open, name, vendor)| {
-            let source = Source::of(&open, &name, &vendor)?;
+        let started = Installed::of(uid).and_then(|installed| {
+            let name = installed.name.clone();
             let program = std::env::current_exe().map_err(|e| e.to_string())?;
             let uploads = uploads_path().ok_or("No hay dónde guardar los presets")?;
             let (tell, told) = channel();
-            let progress = Arc::new(Mutex::new(Progress {
-                count: source.count(),
-                ..Progress::default()
-            }));
+            let progress = Arc::new(Mutex::new(Progress::default()));
             let stop = Arc::new(AtomicBool::new(false));
             let work = Work {
                 program,
-                open,
+                open: installed.opens[0].clone(),
                 name: name.clone(),
-                source,
-                trial,
+                presets: Presets::Of(installed),
+                pick,
                 account: Some(api),
                 list: list_path(&uploads, uid),
                 uploads,
@@ -182,10 +355,6 @@ impl HoneydewApp {
         }
     }
 
-    pub(in crate::app) fn cloud_away(&self) -> bool {
-        self.cloud.api.is_none()
-    }
-
     /// How far the bank under way is, and `Detener`.
     pub(super) fn bank_ui(&self, ui: &mut egui::Ui) {
         let Some(banking) = &self.cloud.banking else {
@@ -203,9 +372,12 @@ impl HoneydewApp {
                 banking.stop.store(true, Ordering::Relaxed);
             }
             let mut line = format!(
-                "● Presets de «{}»: {} grabados de {}",
-                banking.name, done.recorded, done.count
+                "● Presets de «{}»: {} grabados",
+                banking.name, done.recorded
             );
+            if done.count > 0 {
+                line += &format!(" de {}", done.count);
+            }
             if done.left_out > 0 {
                 line += &format!(" · {} fuera", done.left_out);
             }
@@ -244,13 +416,21 @@ fn note(path: &Path, entry: &Entry) -> std::io::Result<()> {
     writeln!(file, "{}", serde_json::to_string(entry)?)
 }
 
+/// The presets to record: still to be found, or had by a format.
+enum Presets {
+    Of(Installed),
+    #[cfg(test)]
+    Are(Vec<(Named, honeydew_mapper::remote::Load)>),
+}
+
 /// What the recording's thread has.
 struct Work {
     program: PathBuf,
+    /// The plugin, as what is recorded is said to be of.
     open: Open,
     name: String,
-    source: Source,
-    trial: Option<usize>,
+    presets: Presets,
+    pick: Pick,
     account: Option<Api>,
     list: PathBuf,
     uploads: PathBuf,
@@ -262,7 +442,12 @@ struct Work {
 
 impl Work {
     fn run(self) {
-        let ended = self.record();
+        let found = match &self.presets {
+            Presets::Of(installed) => installed.presets(&self.program, &self.stop),
+            #[cfg(test)]
+            Presets::Are(list) => Ok((self.open.clone(), Source::List(list.clone()))),
+        };
+        let ended = found.and_then(|(open, source)| self.record(open, &source));
         self.tell(Told::Ended(ended));
     }
 
@@ -271,19 +456,38 @@ impl Work {
         self.ctx.request_repaint();
     }
 
-    fn record(&self) -> Result<(), String> {
+    fn record(&self, by: Open, source: &Source) -> Result<(), String> {
         // Without the account's answer the bank goes on, with none asked for.
         let wanted = self.account.as_ref().map(|a| a.wanted_presets(&self.name));
         let wanted: HashSet<(String, String)> =
             wanted.and_then(Result::ok).into_iter().flatten().collect();
         let mut list = read_list(&self.list);
-        let done: Vec<Entry> = list.values().cloned().collect();
-        let (mut remote, _) =
-            Remote::open(self.program.clone(), self.open.clone(), self.stop.clone())?;
+        // What the account has is what is not recorded again: this Mac's list alone would leave out what was deleted
+        // there since. Without its answer, the list.
+        let identity = format!("{} {}", self.open.format, self.open.id);
+        let has = (self.account.as_ref())
+            .and_then(|a| a.presets_of(&self.name, &identity).ok())
+            .map(|has| {
+                has.into_iter()
+                    .chain(
+                        on_their_way()
+                            .into_iter()
+                            .map(|(c, n)| (cleaned_category(&c), cleaned(&n))),
+                    )
+                    .collect::<HashSet<_>>()
+            });
+        let had = |p: &Named| has.as_ref().is_some_and(|has| has.contains(&key(p)));
+        let done: Vec<Entry> = (list.values())
+            .filter(|e| has.is_none() || e.status != Status::Recorded)
+            .cloned()
+            .collect();
+        let (mut remote, _) = Remote::open(self.program.clone(), by, self.stop.clone())?;
         let mut trouble = None;
         let mut ended = |entry: Entry, recorded: Option<Recorded>| {
             let kept = match recorded {
-                Some(recorded) => captured(&self.name, recorded).keep(&self.uploads).map(Some),
+                Some(recorded) => captured(&self.name, &self.open, recorded)
+                    .keep(&self.uploads)
+                    .map(Some),
                 None => Ok(None),
             };
             let kept = kept.and_then(|kept| note(&self.list, &entry).map(|()| kept));
@@ -311,15 +515,20 @@ impl Work {
             }
             !self.stopped()
         };
-        let asked = |p: &Named| wanted.contains(&(p.category.clone(), p.name.clone()));
-        let recorded = bank::record(
-            &mut remote,
-            &self.source,
-            &done,
-            &asked,
-            self.trial,
-            &mut ended,
-        );
+        let asked = |p: &Named| wanted.contains(&key(p));
+        let count = |count| {
+            if let Ok(mut progress) = self.progress.lock() {
+                progress.count = count;
+            }
+        };
+        let plan = Plan {
+            categories: self.pick.categories.iter().cloned().collect(),
+            trial: self.pick.trial,
+            wanted: Some(&asked),
+            had: Some(&had),
+            count: Some(&count),
+        };
+        let recorded = bank::record(&mut remote, source, &done, &plan, &mut ended);
         if let Some(account) = &self.account {
             // All of them each time: the account may have missed the last.
             let left_out: Vec<_> = (list.into_values())
@@ -341,8 +550,39 @@ impl Work {
     }
 }
 
+/// A name as the account keeps it (`cleanName` of `cloud/functions/api/[[path]].js`).
+fn cleaned(name: &str) -> String {
+    let bad = |c: char| c.is_ascii_control() || c == '/' || c == '\\';
+    let name: String = name.chars().filter(|c| !bad(*c)).collect();
+    name.trim().chars().take(100).collect()
+}
+
+/// `preset` as the account tells of it: its category (`cleanCategory`) and its name.
+fn key(preset: &Named) -> (String, String) {
+    (cleaned_category(&preset.category), cleaned(&preset.name))
+}
+
+fn cleaned_category(category: &str) -> String {
+    let parts: Vec<String> = (category.split(['/', '\\']))
+        .filter(|part| !part.trim().is_empty())
+        .map(cleaned)
+        .collect();
+    parts.join("/")
+}
+
+/// The category and name of the recorded presets that wait on this disk to be uploaded.
+fn on_their_way() -> Vec<(String, String)> {
+    let about = |folder: PathBuf| {
+        let about = std::fs::read(folder.join(super::ABOUT)).ok()?;
+        let about: serde_json::Value = serde_json::from_slice(&about).ok()?;
+        let text = |i: usize| about[i].as_str().map(str::to_owned);
+        Some((text(5)?, text(0)?))
+    };
+    waiting().into_iter().filter_map(about).collect()
+}
+
 /// A recorded preset of the plugin `source` as the account takes it.
-fn captured(source: &str, recorded: Recorded) -> Captured {
+fn captured(source: &str, open: &Open, recorded: Recorded) -> Captured {
     let Recorded {
         preset,
         text,
@@ -373,6 +613,8 @@ fn captured(source: &str, recorded: Recorded) -> Captured {
         alike: None,
         request: None,
         category: Some(preset.category),
+        identity: Some(format!("{} {}", open.format, open.id)),
+        itself: false,
     }
 }
 
@@ -414,13 +656,40 @@ mod tests {
     }
 
     #[test]
+    fn a_preset_is_known_by_the_name_the_account_gave_it() {
+        let mut preset = entry("Lead 1/2 ", Status::Recorded).preset;
+        preset.category = "Synth/ Lead\\Hot/".into();
+        let kept = ("Synth/Lead/Hot".to_owned(), "Lead 12".to_owned());
+        assert_eq!(key(&preset), kept);
+    }
+
+    #[test]
+    fn a_page_asks_for_categories_or_as_before_them() {
+        let record = |said: serde_json::Value| match Ask::read(&said) {
+            Some(Ask::Record { uid, pick }) => Some((uid, pick.categories, pick.trial)),
+            _ => None,
+        };
+        let json = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
+        let some = json(r#"{"do":"record","uid":"vst2:1","categories":["Piano","Strings"]}"#);
+        let list = vec!["Piano".to_owned(), "Strings".to_owned()];
+        assert_eq!(record(some), Some(("vst2:1".into(), list, None)));
+        let all = json(r#"{"do":"record","uid":"vst3:1","trial":false}"#);
+        assert_eq!(record(all), Some(("vst3:1".into(), Vec::new(), None)));
+        let few = json(r#"{"do":"record","uid":"vst3:1"}"#);
+        let few = record(few).unwrap();
+        assert_eq!(few.2, Some(super::super::TRIAL));
+        assert_eq!(record(json(r#"{"do":"record"}"#)), None, "of nothing");
+        assert_eq!(Ask::read(&json(r#"{"do":"start"}"#)), None);
+    }
+
+    #[test]
     fn a_presets_files_have_names_any_folder_takes() {
         let recorded = Recorded {
             preset: entry("..Lead 1/2: \"Hot\"", Status::Recorded).preset,
             text: format!("<region> sample={FOLDER}/{SAMPLE}"),
             sample: vec![1],
         };
-        let kept = captured("Purity", recorded);
+        let kept = captured("Purity", &Open::default(), recorded);
         assert_eq!(kept.name, "..Lead 1/2: \"Hot\"");
         let (sfz, text) = &kept.files[0];
         let folder = sfz.strip_suffix(".sfz").unwrap();
@@ -479,8 +748,11 @@ mod tests {
                 program: program.clone(),
                 open: open.clone(),
                 name: "Synth".into(),
-                source: Source::List(list.map(|(c, n)| preset(c, n)).into()),
-                trial,
+                presets: Presets::Are(list.map(|(c, n)| preset(c, n)).into()),
+                pick: Pick {
+                    trial,
+                    ..Pick::default()
+                },
                 account: None,
                 list: list_path(&uploads, "synth"),
                 uploads: uploads.clone(),

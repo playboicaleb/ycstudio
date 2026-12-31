@@ -64,6 +64,7 @@ const INFINITE_TAIL: u32 = u32::MAX;
 
 /// Parameter flags.
 const CAN_AUTOMATE: i32 = 1;
+const IS_PROGRAM_CHANGE: i32 = 1 << 15;
 const IS_READ_ONLY: i32 = 2;
 const IS_LIST: i32 = 8;
 const IS_HIDDEN: i32 = 16;
@@ -532,6 +533,14 @@ pub struct Plugin {
 // SAFETY: the instance is used behind a mutex (`os_host::SharedPlugin`); main-thread calls come from the UI thread only.
 unsafe impl Send for Plugin {}
 
+/// Honeydew (vendored addition): a program list, and the parameter that picks from it.
+struct ProgramList {
+    param: u32,
+    /// The names of the units it is in.
+    path: Vec<String>,
+    names: Vec<String>,
+}
+
 impl Plugin {
     /// Creates and initialises class `id` of `module`; buses are set up, not active yet.
     pub fn new(module: &Arc<Module>, id: &str) -> Result<Plugin, String> {
@@ -693,6 +702,52 @@ impl Plugin {
         // An effect's input copy, so the audio thread does not allocate.
         let max = self.max_frames as usize;
         self.fx_in = (Vec::with_capacity(max), Vec::with_capacity(max));
+    }
+
+    /// Honeydew (vendored addition): the program lists that a parameter picks from, in the order the plugin tells them.
+    fn program_lists(&self) -> Vec<ProgramList> {
+        let Some(c) = &self.controller else { return Vec::new() };
+        let Some(u) = c.cast::<dyn IUnitInfo>() else { return Vec::new() };
+        let mut found: Vec<ProgramList> = Vec::new();
+        unsafe {
+            let mut units: Vec<(i32, i32)> = Vec::new();
+            for i in 0..u.get_unit_count().clamp(0, 4096) {
+                let mut info: UnitInfo = std::mem::zeroed();
+                if u.get_unit_info(i, &mut info) == kResultOk {
+                    units.push((info.id, info.program_list_id));
+                }
+            }
+            let mut lists: Vec<(i32, String, i32)> = Vec::new();
+            for i in 0..u.get_program_list_count().clamp(0, 4096) {
+                let mut info: vst3_sys::vst::ProgramListInfo = std::mem::zeroed();
+                if u.get_program_list_info(i, &mut info) == kResultOk {
+                    lists.push((info.id, from_utf16(&info.name.map(|c| c as i16)), info.program_count));
+                }
+            }
+            for i in 0..c.get_parameter_count().max(0) {
+                let mut info: ParameterInfo = std::mem::zeroed();
+                if c.get_parameter_info(i, &mut info) != kResultOk || info.flags & IS_PROGRAM_CHANGE == 0 {
+                    continue;
+                }
+                // The parameter's unit names its list.
+                let of = units.iter().find(|u| u.0 == info.unit_id).map(|u| u.1);
+                let Some((id, name, count)) = lists.iter().find(|l| Some(l.0) == of).or(lists.first().filter(|_| lists.len() == 1)) else { continue };
+                let names = (0..(*count).clamp(0, 4096))
+                    .map(|n| {
+                        let mut name = [0u16; 128];
+                        let ok = u.get_program_name(*id, n, name.as_mut_ptr()) == kResultOk;
+                        if ok { from_utf16(&name.map(|c| c as i16)) } else { String::new() }
+                    })
+                    .collect();
+                let unit = self.units.iter().find(|u| u.0 == info.unit_id).map(|u| u.1.clone()).unwrap_or_default();
+                let mut path: Vec<String> = unit.split('/').filter(|p| !p.is_empty()).map(str::to_owned).collect();
+                if lists.len() > 1 && !name.trim().is_empty() {
+                    path.push(name.trim().to_owned());
+                }
+                found.push(ProgramList { param: info.id, path, names });
+            }
+        }
+        found
     }
 
     /// Group names of the controller's units (IUnitInfo): parent path, root unit left out.
@@ -1303,6 +1358,21 @@ impl os_host::Plugin for Plugin {
 
     fn load_state(&mut self, data: &[u8]) -> bool {
         Plugin::load_state(self, data)
+    }
+
+    fn own_presets(&self) -> Vec<os_host::own_presets::OwnPreset> {
+        self.program_lists().into_iter().enumerate().flat_map(|(i, l)| os_host::own_presets::listed(i as u32, &l.path, l.names)).collect()
+    }
+
+    fn load_own(&mut self, at: &os_host::own_presets::At) -> bool {
+        let os_host::own_presets::At::Program { list, program } = *at else { return false };
+        let Some(l) = self.program_lists().into_iter().nth(list as usize) else { return false };
+        let value = f64::from(program) / (l.names.len() - 1).max(1) as f64;
+        if let (Some(c), true) = (&self.controller, self.separate) {
+            // As the host does when the user picks one: some change program only when it comes from there.
+            unsafe { c.set_param_normalized(l.param, value) };
+        }
+        os_host::Plugin::set_param(self, l.param, value)
     }
 
     fn latency(&self) -> u32 {

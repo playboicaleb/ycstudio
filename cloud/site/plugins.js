@@ -11,14 +11,15 @@ globalThis.ycPlugins = (() => {
   const icon = {
     play: '<svg width="18" height="18" viewBox="0 0 18 18"><path d="M4 2l12 7-12 7z" fill="currentColor"/></svg>',
     stop: '<svg width="18" height="18"><rect x="3" y="3" width="12" height="12" rx="2" fill="currentColor"/></svg>',
-    close: '<svg width="18" height="18" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M3 3l12 12M15 3L3 15"/></svg>',
+    back: '<svg width="24" height="24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg>',
+    plus: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
+    bin: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13"/></svg>',
     prev: '<svg width="30" height="30" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><path d="M19 5L9 15l10 10"/></svg>',
     next: '<svg width="30" height="30" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5l10 10-10 10"/></svg>',
     heart: '<svg width="22" height="22" viewBox="0 0 24 24"><path d="M12 21C5 15.5 2 12 2 8a5 5 0 0 1 10-2 5 5 0 0 1 10 2c0 4-3 7.5-10 13z" fill="currentColor"/></svg>',
     more: '<svg width="20" height="20" fill="currentColor"><circle cx="3" cy="10" r="2"/><circle cx="10" cy="10" r="2"/><circle cx="17" cy="10" r="2"/></svg>',
     find: '<svg width="18" height="18" fill="none" stroke="#a3acba" stroke-width="2" stroke-linecap="round"><circle cx="8" cy="8" r="5.5"/><path d="M12 12l4 4"/></svg>',
   };
-  const INK = "#101114";
 
   let tools; // the library page's: api, toast, sheet, item, confirm, menu(preset), add(), requests, user
   let home; // the section's element
@@ -70,20 +71,33 @@ globalThis.ycPlugins = (() => {
   const guessed = (name) => KINDS.find(([, words]) => words.test(name.toLowerCase()))?.[0] ?? "Otros";
   const COLORS = ["#7cc7ff", "#ff9a4d", "#c5a1ff", "#5fe0b5", "#ffd84d", "#ff8fb1", "#9fe06a", "#f2a6ff"];
   const LOOKS = [[/purity/, "keys", 0], [/xpand/, "mixer", 1], [/hybrid|twin|absynth|serum|synth/, "synth", 2], [/tune|melodyne/, "tune", 3], [/pro-?q|\beq/, "eq", 4], [/pro-?ds|de-?ess|vox|comp|cla/, "level", 5]];
+  // As `plainPlugin` of the API.
+  const plugin = (name) => String(name ?? "").normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().replace(/\b(vst ?[23]?i?|clap|au|x64|x86|(32|64) ?-?bits?)\b/g, " ").replace(/[^\p{L}\p{N}]+/gu, "") || String(name ?? "").trim().toLowerCase();
   function group(data) {
+    // One plugin is one card: told by its identifier, and by its name for what does not say it (a recording from before).
     const by = new Map();
     for (const p of data.plugins) {
-      const key = p.identity ?? `${p.source.trim().toLowerCase()}${p.fx ? " fx" : ""}`;
-      if (!by.has(key)) by.set(key, { key, source: p.source, fx: !!p.fx, presets: [] });
-      by.get(key).presets.push(p);
+      const name = `${plugin(p.source)}${p.fx ? " fx" : ""}`;
+      const [a, b] = [by.get(name), p.identity && by.get(p.identity)];
+      const g = a ?? b ?? { key: p.identity ?? name, source: p.source, fx: !!p.fx, presets: [], names: new Map() };
+      if (a && b && a !== b) {
+        a.presets.push(...b.presets);
+        for (const [n, c] of b.names) a.names.set(n, (a.names.get(n) ?? 0) + c);
+        for (const [k, x] of by) if (x === b) by.set(k, a);
+      }
+      by.set(name, g);
+      if (p.identity) by.set(p.identity, g);
+      g.presets.push(p);
+      g.names.set(p.source, (g.names.get(p.source) ?? 0) + 1);
     }
+    for (const g of by.values()) g.source = [...g.names].sort((a, b) => b[1] - a[1] || a[0].length - b[0].length)[0][0];
     const left = new Map(data.skipped.map((s) => [s.source.trim().toLowerCase(), s]));
-    return [...by.values()].map((g) => {
+    return [...new Set(by.values())].map((g) => {
       const name = g.source === "Instalado" ? "Instalados" : g.source;
       const look = LOOKS.find(([words]) => words.test(name.toLowerCase()));
       const hue = [...name].reduce((n, c) => n + c.charCodeAt(), 0) % COLORS.length;
       const says = g.fx && { tune: "Afina la voz", eq: "Ecualiza la voz", level: "Controla la voz" }[look?.[1]];
-      for (const p of g.presets) p.kind = p.category || (g.fx ? "" : guessed(p.name));
+      for (const p of g.presets) p.kind = p.category?.replace(/\s*[/\\]\s*/g, " › ") || (g.fx ? "" : guessed(p.name));
       g.presets.sort((a, b) => (b.name === "General") - (a.name === "General") || (a.kind === "Otros") - (b.kind === "Otros") || a.kind.localeCompare(b.kind) || a.name.localeCompare(b.name, "es", { numeric: true }));
       g.presets.forEach((p, i) => Object.assign(p, { i, group: g }));
       return Object.assign(g, { name, says, look: look?.[1] ?? (g.fx ? "level" : "keys"), color: COLORS[look?.[2] ?? hue], skipped: left.get(g.source.trim().toLowerCase()), kinds: [...new Set(g.presets.map((p) => p.kind))] });
@@ -92,19 +106,7 @@ globalThis.ycPlugins = (() => {
   const all = () => groups.flatMap((g) => g.presets);
   const presetOf = (id) => all().find((p) => p.id === id);
 
-  // A picture of each plugin's kind, not of its maker's window.
-  function face(g) {
-    const c = g.color;
-    const draw = {
-      keys: () => `<rect x="22" y="18" width="116" height="26" rx="4" fill="${INK}"/><path d="M30 31q6-12 12 0t12 0 12 0 12 0 12 0 12 0 12 0 12 0" fill="none" stroke="${c}" stroke-width="2.5"/>${[...Array(9)].map((_, i) => `<rect x="${22 + i * 13}" y="52" width="11.5" height="60" fill="#fff"/>`).join("")}${[0, 1, 3, 4, 5, 7].map((i) => `<rect x="${31 + i * 13}" y="52" width="7" height="28" fill="${INK}"/>`).join("")}`,
-      mixer: () => [0, 1, 2, 3].map((i) => `<rect x="${20 + i * 31}" y="16" width="27" height="84" rx="4" fill="${INK}"/><circle cx="${33.5 + i * 31}" cy="33" r="8" fill="none" stroke="${c}" stroke-width="3"/><path d="M${33.5 + i * 31} 33l${[5, -5, 2, 6][i]} ${[-6, -5, -8, 2][i]}" stroke="#fff" stroke-width="3"/><rect x="${31.5 + i * 31}" y="50" width="4" height="50" fill="#444"/><rect x="${25 + i * 31}" y="${[58, 72, 64, 80][i]}" width="17" height="8" rx="2" fill="#fff"/>`).join(""),
-      synth: () => `<rect x="16" y="16" width="60" height="42" rx="4" fill="${INK}"/><rect x="84" y="16" width="60" height="42" rx="4" fill="${INK}"/><path d="M22 46l12-20v20l12-20v20l12-20v20l12-20" fill="none" stroke="${c}" stroke-width="2.5"/><path d="M90 46v-18h13v18h13v-18h13v18h9" fill="none" stroke="#fff" stroke-width="2.5"/>${[0, 1, 2, 3, 4].map((i) => `<circle cx="${28 + i * 26}" cy="80" r="9" fill="${INK}"/><path d="M${28 + i * 26} 80l${[4, -5, 0, 5, -3][i]} -6" stroke="#fff" stroke-width="2.5"/>`).join("")}`,
-      tune: () => `${[25, 42, 59, 76].map((y) => `<path d="M0 ${y}h160" stroke="#1011142e" stroke-width="1.5"/>`).join("")}<path d="M8 82c12-4 14-22 26-20s12 10 22-2 10-26 22-22 10 14 22 6 14-26 26-22 14 10 28 0" fill="none" stroke="#fff" stroke-width="3"/><path d="M8 76h20l4-17h26l5-17h36l6-17h50" fill="none" stroke="${INK}" stroke-width="5" stroke-linejoin="round"/>`,
-      eq: () => `<path d="M0 100C14 100 18 58 34 56s18-20 30-20 16 34 30 34 18-40 34-40 14 12 32 12V100z" fill="${INK}"/>${[[34, 56], [64, 36], [94, 70], [128, 30]].map(([x, y]) => `<circle cx="${x}" cy="${y}" r="5.5" fill="#fff"/>`).join("")}`,
-      level: () => [16, 30, 44, 26, 18, 70, 78, 66, 22, 36, 48, 30, 20, 74, 68, 24, 40, 28, 16].map((h, i) => `<rect x="${9 + i * 7.6}" y="${50 - h / 2}" width="5" height="${h}" rx="2.5" fill="${h > 60 ? "#fff" : INK}"/>${h > 60 ? `<rect x="${9 + i * 7.6}" y="28" width="5" height="44" rx="2.5" fill="${INK}"/>` : ""}`).join(""),
-    }[g.look];
-    return `<svg class="face" viewBox="0 0 160 100" preserveAspectRatio="xMidYMid slice" aria-hidden="true">${draw()}</svg>`;
-  }
+  const tile = (g) => `<i class="yp-tile" style="--c:${g.color}">${esc(g.name.replace(/^FabFilter /i, "")[0]?.toUpperCase() ?? "?")}</i>`;
 
   // ---- Files ----
   const SAVED = "yc-plugins"; // the presets saved on this device
@@ -366,23 +368,39 @@ globalThis.ycPlugins = (() => {
   // ---- The section ----
   const playIt = (p) => `<button class="yp-pb" data-yp-play="${esc(p.id)}" data-yp="play" aria-label="Oír ${esc(p.name)}">${icon.play}</button>`;
   const presetRow = (p, away) =>
-    `<li style="--c:${p.group.color}" data-id="${esc(p.id)}"><i class="yp-sw"></i><button class="yp-t" data-yp="${away ? "go" : "pick"}" data-id="${esc(p.id)}"><span>${esc(p.name)}</span><small>${esc([away && p.group.name, p.kind, p.owner_id !== tools.user().id && `@${p.owner}`].filter(Boolean).join(" · "))}</small></button><button class="yp-heart ${p.starred ? "on" : ""}" data-yp="star" data-id="${esc(p.id)}" aria-label="Favorito" aria-pressed="${!!p.starred}">${icon.heart}</button>${p.group.fx ? "" : playIt(p)}</li>`;
+    `<li style="--c:${p.group.color}" data-id="${esc(p.id)}">${p.group.fx ? tile(p.group) : playIt(p)}<button class="yp-t" data-yp="${away ? "go" : "pick"}" data-id="${esc(p.id)}"><span>${esc(p.name)}</span><small>${esc([away && p.group.name, p.kind, p.owner_id !== tools.user().id && `@${p.owner}`].filter(Boolean).join(" · "))}</small></button><button class="yp-heart ${p.starred ? "on" : ""}" data-yp="star" data-id="${esc(p.id)}" aria-label="Favorito" aria-pressed="${!!p.starred}">${icon.heart}</button>${away ? "" : `<button class="yp-plus" data-yp="use" data-id="${esc(p.id)}" aria-label="Usar ${esc(p.name)} en una canción">${icon.plus}</button>`}</li>`;
   const presetsSay = (g) => `${num(g.presets.length)} ${g.presets.length === 1 ? "preset" : "presets"}`;
-  function card(g) {
-    const knobs = g.presets.some((p) => p.presetHash);
-    return `<button class="yp-card" data-yp="open" data-key="${esc(g.key)}" style="--c:${g.color}">${face(g)}<span><strong>${esc(g.name)}</strong><small>${g.says ? `${g.says} · ` : ""}${presetsSay(g)}${knobs && !g.fx ? " y perillas" : ""}</small></span></button>`;
-  }
+  // The categories the plugin itself has them in, the outermost ones; none for one that told nothing of them.
+  const topOf = (kind) => kind.split(" › ")[0];
+  const tops = (g) => [...new Set(g.presets.filter((p) => p.category).map((p) => topOf(p.kind)))];
+  const says = (g, where = "guardadas") => {
+    if (g.says) return `${g.says} · ${presetsSay(g)}`;
+    const has = tops(g);
+    return has.length > 3 ? `${num(has.length)} categorías ${where}` : has.length ? new Intl.ListFormat("es").format(has) : presetsSay(g);
+  };
+  const mine = (g) => g.presets.filter((p) => p.owner_id === tools.user().id);
+  const pluginRow = (g) => `<li class="yp-plug"><button class="yp-t" data-yp="open" data-key="${esc(g.key)}">${tile(g)}<div><span>${esc(g.name)}</span><small>${esc(says(g))}</small></div></button><button class="yp-plus" data-yp="about" data-key="${esc(g.key)}" aria-label="Más de ${esc(g.name)}">${icon.more}</button></li>`;
+  let shelf = "Todos";
   function draw() {
     const last = presetOf(kept("ycPluginLast"));
     const stars = all().filter((p) => p.starred);
+    const shared = groups.filter((g) => mine(g).length < g.presets.length);
     const [play, voice] = [groups.filter((g) => !g.fx), groups.filter((g) => g.fx)];
-    home.innerHTML = `<label class="yp-find">${icon.find}<input id="yp-q" type="search" placeholder="Busca en todos: bell, pad, dark" autocomplete="off"></label><button class="make yp-add" id="yp-add">+ Agregar</button>
+    const shelves = ["Todos", play.length && "Instrumentos", voice.length && "Voz", stars.length && "Favoritos", shared.length && "De amigos"].filter(Boolean);
+    if (!shelves.includes(shelf)) shelf = "Todos";
+    const on = (name) => shelf === "Todos" || shelf === name;
+    const list = (title, rows) => (rows.length ? `<h2>${title}</h2><ul class="yp-rows">${rows.join("")}</ul>` : "");
+    home.innerHTML = `<label class="yp-find">${icon.find}<input id="yp-q" type="search" placeholder="Buscar plugin o preset" aria-label="Buscar plugin o preset" autocomplete="off"></label>
       <div id="yp-found"></div><div id="yp-base">
+      ${shelves.length > 2 ? `<nav class="yp-chips" aria-label="Cuáles">${shelves.map((x) => `<button class="yp-pill ${x === shelf ? "on" : ""}" data-yp="shelf" data-shelf="${x}">${x}</button>`).join("")}</nav>` : ""}
       <div id="yp-asked"></div>
-      ${last ? `<h2>Sigue donde ibas</h2><ul class="yp-rows">${presetRow(last, true)}</ul>` : ""}
-      ${play.length ? `<h2>Para tocar</h2><div class="yp-grid">${play.map(card).join("")}</div>` : ""}
-      ${voice.length ? `<h2>Para la voz</h2><div class="yp-grid">${voice.map(card).join("")}</div>` : ""}
-      ${groups.length ? `<h2>Favoritos</h2><ul class="yp-rows">${stars.map((p) => presetRow(p, true)).join("") || '<li class="yp-dim">Toca el corazón de un preset para tenerlo aquí.</li>'}</ul>` : '<p class="yp-dim yp-none">Aquí salen los plugins que grabes en la Mac. Toca Agregar para pedir uno o hacerlo desde un audio.</p>'}
+      ${on("Instrumentos") ? list("Instrumentos", play.map(pluginRow)) : ""}
+      ${on("Voz") ? list("Voz y efectos", voice.map(pluginRow)) : ""}
+      ${shelf === "Favoritos" ? list("Favoritos", stars.map((p) => presetRow(p, true))) : ""}
+      ${shelf === "De amigos" ? list("De amigos", shared.map(pluginRow)) : ""}
+      ${groups.length ? "" : '<p class="yp-dim yp-none">Aquí salen los plugins que traigas de tu Mac, con las categorías que escojas.</p>'}
+      ${shelf === "Todos" && last ? list("Sigue donde ibas", [presetRow(last, true)]) : ""}
+      <button class="yp-more" data-yp="fromMac">${icon.plus} Agregar desde mi Mac</button><button class="yp-link" id="yp-add">Otras formas de agregar</button>
       <div id="yp-mine"></div></div>`;
     const input = home.querySelector("#yp-q");
     input.value = query;
@@ -399,7 +417,8 @@ globalThis.ycPlugins = (() => {
     const found = home.querySelector("#yp-found");
     if (!words.length) return found.replaceChildren();
     const hits = all().filter((p) => { const t = plain(`${p.name} ${p.kind} ${p.group.name} ${p.group.look === "tune" ? "autotune" : ""}`); return words.every((w) => t.includes(w)); });
-    found.innerHTML = `<h2>${hits.length ? `${num(hits.length)} ${hits.length === 1 ? "preset" : "presets"}` : "Ningún preset se llama así"}</h2><ul class="yp-rows">${hits.slice(0, 60).map((p) => presetRow(p, true)).join("")}</ul>${hits.length > 60 ? '<p class="yp-dim">Salen los primeros 60. Escribe algo más para afinar.</p>' : ""}`;
+    const named = groups.filter((g) => words.every((w) => plain(g.name).includes(w)));
+    found.innerHTML = `${named.length ? `<h2>Plugins</h2><ul class="yp-rows">${named.map(pluginRow).join("")}</ul>` : ""}<h2>${hits.length ? `${num(hits.length)} ${hits.length === 1 ? "preset" : "presets"}` : "Ningún preset se llama así"}</h2><ul class="yp-rows">${hits.slice(0, 60).map((p) => presetRow(p, true)).join("")}</ul>${hits.length > 60 ? '<p class="yp-dim">Salen los primeros 60. Escribe algo más para afinar.</p>' : ""}`;
     mark(marked.id);
   }
 
@@ -413,7 +432,7 @@ globalThis.ycPlugins = (() => {
     root.style.setProperty("--c", g.color);
     document.body.append(root);
     document.body.classList.add("yp-open");
-    view = { g, root, preset: preset ?? (last?.group === g ? last : g.presets[0]), kind: "Todos", shown: 60, octave: 4, wet: true };
+    view = { g, root, preset: preset ?? (last?.group === g ? last : g.presets[0]), kind: "Todas", find: "", shown: 60, octave: 4, wet: true };
     root.addEventListener("click", act);
     if (!tools.pane) history.pushState({ yp: 1 }, "");
     if (g.fx) effect();
@@ -436,44 +455,84 @@ globalThis.ycPlugins = (() => {
   const leave = () => (tools.pane || !history.state?.yp ? shut() : history.back());
   addEventListener("popstate", shut);
 
-  const inKind = (kind) => (kind === "Todos" ? view.g.presets : kind === "Favoritos" ? view.g.presets.filter((p) => p.starred) : view.g.presets.filter((p) => p.kind === kind));
+  const inKind = (kind) => {
+    const of = view.g.presets;
+    if (kind === "Todas") return of;
+    if (kind === "Favoritos") return of.filter((p) => p.starred);
+    return of.filter((p) => p.kind === kind || p.kind.startsWith(`${kind} › `));
+  };
+  // What the list shows: of the category, what is looked for.
+  function shownNow() {
+    const words = plain(view.find).split(/\s+/).filter(Boolean);
+    return inKind(view.kind).filter((p) => { const t = plain(`${p.name} ${p.kind}`); return words.every((w) => t.includes(w)); });
+  }
   function bar() {
-    const { g, preset } = view;
-    return `<div class="yp-bar"><button class="yp-ic" data-yp="leave" aria-label="Volver">${icon.close}</button><h1>${esc(g.name)}</h1>${preset.presetHash && !tools.pane ? '<button class="yp-pill" data-yp="knobs">Perillas</button>' : ""}<button class="yp-ic" data-yp="menu" aria-label="Más">${icon.more}</button></div>`;
+    const { preset } = view;
+    return `<div class="yp-bar"><button class="yp-ic" data-yp="leave" aria-label="Volver">${icon.back}</button><span></span>${preset.presetHash && !tools.pane ? '<button class="yp-pill" data-yp="knobs">Perillas</button>' : ""}<button class="yp-ic" data-yp="menu" aria-label="Más">${icon.more}</button></div>`;
+  }
+  function head() {
+    const { g } = view;
+    return `<div class="yp-head">${tile(g)}<div><h1>${esc(g.name)}</h1><small>${esc(says(g, "en tu nube"))}</small></div></div>
+      <div class="yp-do"><button class="yp-main" data-yp="use">Usar en una canción</button>${mine(g).length ? `<button class="yp-ic yp-bin" data-yp="remove" aria-label="Borrar ${esc(g.name)}">${icon.bin}</button>` : ""}</div>`;
   }
   const nowBox = () => `<div class="yp-now"><button data-yp="prev" aria-label="Preset anterior">${icon.prev}</button><div aria-live="polite"><h2></h2><p></p><small></small></div><button data-yp="next" aria-label="Preset siguiente">${icon.next}</button></div>`;
+  // The categories to pick from, and those in the one that is picked.
+  function chips() {
+    const { g, kind, root } = view;
+    const line = (list, on) => list.map((k) => `<button class="yp-pill ${k === on ? "on" : ""}" data-yp="kind" data-kind="${esc(k)}">${esc(k.split(" › ").at(-1))}</button>`).join("");
+    const top = topOf(kind);
+    const all = [...new Set(g.kinds.map(topOf))];
+    const inside = g.kinds.filter((k) => k.startsWith(`${top} › `));
+    const left = g.skipped?.count;
+    const [first, second] = root.querySelectorAll(".yp-chips");
+    first.innerHTML = line(["Todas", ...(g.presets.some((p) => p.starred) ? ["Favoritos"] : []), ...(all.length > 1 ? all : [])], top) + (left ? `<button class="yp-pill" data-yp="skipped">Fuera ${num(left)}</button>` : "");
+    second.innerHTML = line(inside, kind);
+    second.classList.toggle("hidden", !inside.length);
+    first.querySelector(".on")?.scrollIntoView({ block: "nearest", inline: "center" });
+  }
+  const KEYS = "ycPluginKeys";
   function instrument() {
     const { g, root } = view;
-    const kinds = ["Todos", "Favoritos", ...(g.kinds.length > 1 ? g.kinds : [])];
-    const pick = (cls, count) => kinds.map((k) => `<button class="${cls} ${k === view.kind ? "on" : ""}" data-yp="kind" data-kind="${esc(k)}">${esc(k)}${count ? `<small>${num(inKind(k).length)}</small>` : ""}</button>`).join("");
-    const left = g.skipped?.count;
-    root.innerHTML = `<div class="yp-in">${bar()}${nowBox()}
-      <nav class="yp-kinds">${pick("", true)}${left ? `<button data-yp="skipped">Quedaron fuera<small>${num(left)}</small></button>` : ""}</nav>
-      <div class="yp-opts"><div class="yp-chips">${pick("yp-pill", false)}${left ? `<button class="yp-pill" data-yp="skipped">Fuera ${num(left)}</button>` : ""}</div>
-      <div class="yp-auto"><span>Al cambiar suena</span><div class="yp-seg">${["Nada", "Acorde", "Melodía"].map((a) => `<button data-yp="auto" data-how="${a}" class="${a === auto() ? "on" : ""}">${a}</button>`).join("")}</div></div></div>
-      <div class="yp-list"><ul class="yp-rows"></ul><p class="yp-dim"></p></div>
-      <div class="yp-foot"><div class="yp-tools"><button class="yp-oct" data-yp="down" aria-label="Octava abajo">−</button><span></span><button class="yp-oct" data-yp="up" aria-label="Octava arriba">+</button><button class="yp-pill red" data-yp="use">Usar en una canción</button></div><div class="yp-kb"></div></div></div>`;
+    root.innerHTML = `<div class="yp-in">${bar()}
+      <div class="yp-list">${head()}
+      <label class="yp-find">${icon.find}<input type="search" placeholder="Buscar en ${esc(g.name)}" aria-label="Buscar en ${esc(g.name)}" autocomplete="off" value="${esc(view.find)}"></label>
+      <nav class="yp-chips" aria-label="Categorías"></nav><nav class="yp-chips in" aria-label="Categorías adentro"></nav>
+      <div class="yp-of"><h2></h2><small></small></div><ul class="yp-rows"></ul><p class="yp-dim"></p>
+      <button class="yp-more" data-yp="fromMac">${icon.plus} Agregar más categorías</button></div>
+      <div class="yp-foot">${nowBox()}<div class="yp-tools"><button class="yp-pill" data-yp="keys" aria-expanded="false">Teclado</button><button class="yp-oct" data-yp="down" aria-label="Octava abajo">−</button><span></span><button class="yp-oct" data-yp="up" aria-label="Octava arriba">+</button></div><div class="yp-kb"></div></div></div>`;
     const list = root.querySelector(".yp-list");
     list.addEventListener("scroll", () => {
-      if (list.scrollTop + list.clientHeight > list.scrollHeight - 400 && view.shown < inKind(view.kind).length) {
+      if (list.scrollTop + list.clientHeight > list.scrollHeight - 600 && view.shown < shownNow().length) {
         view.shown += 60;
         rows();
       }
     });
+    root.querySelector(".yp-find input").addEventListener("input", (e) => { Object.assign(view, { find: e.target.value, shown: 60 }); rows(); });
+    keys();
     keyboard();
+    chips();
     rows();
     now();
   }
+  function keys() {
+    const on = kept(KEYS) !== "no";
+    view.root.querySelector(".yp-in").classList.toggle("nokeys", !on);
+    const b = view.root.querySelector('[data-yp="keys"]');
+    b.classList.toggle("on", on);
+    b.setAttribute("aria-expanded", String(on));
+  }
   function rows() {
-    const list = inKind(view.kind);
+    const list = shownNow();
     view.root.querySelector(".yp-list ul").innerHTML = list.slice(0, view.shown).map((p) => presetRow(p)).join("");
-    view.root.querySelector(".yp-list p").textContent = list.length ? "" : "Toca el corazón de un preset para tenerlo aquí.";
+    view.root.querySelector(".yp-of h2").textContent = view.kind === "Todas" ? "Todos los presets" : view.kind;
+    view.root.querySelector(".yp-of small").textContent = `${num(list.length)} ${list.length === 1 ? "preset" : "presets"}`;
+    view.root.querySelector(".yp-list p").textContent = list.length ? "" : view.find ? "Ninguno se llama así." : "Toca el corazón de un preset para tenerlo aquí.";
     mark(marked.id);
     now();
   }
   function now() {
     const { preset, g, root } = view;
-    const list = inKind(view.kind);
+    const list = shownNow();
     const at = list.indexOf(preset);
     root.querySelector(".yp-now h2").textContent = preset.name;
     root.querySelector(".yp-now small").textContent = ycLib.likeness(preset);
@@ -484,7 +543,7 @@ globalThis.ycPlugins = (() => {
     view.preset = p;
     keep("ycPluginLast", p.id);
     if (view.g.fx) return effect(true);
-    const list = inKind(view.kind);
+    const list = shownNow();
     const at = list.indexOf(p);
     if (at >= view.shown) {
       view.shown = at + 30;
@@ -508,7 +567,7 @@ globalThis.ycPlugins = (() => {
     }, 500);
   }
   function step(by) {
-    const list = inKind(view.kind);
+    const list = shownNow();
     if (!list.length) return;
     const at = list.indexOf(view.preset);
     choose(list[at < 0 ? 0 : (at + by + list.length) % list.length]);
@@ -749,14 +808,16 @@ globalThis.ycPlugins = (() => {
     const { g, root, preset } = view;
     if (sound) view.made = null;
     const source = (id, title, says) => `<button data-yp="voice" data-from="${id}" class="${from === id ? "on" : ""}">${title}<small>${esc(says)}</small></button>`;
-    root.innerHTML = `<div class="yp-in fx">${bar()}${nowBox()}<div class="yp-fx">${picture()}
+    root.innerHTML = `<div class="yp-in fx">${bar()}<div class="yp-fx">${head()}${g.presets.length > 1 ? nowBox() : ""}${picture()}
       <div class="yp-ab"><button data-yp="dry" class="${view.wet ? "" : "on"}">Sin efecto</button><button data-yp="wet" class="${view.wet ? "on" : ""}">Con efecto</button></div>
       <h2>Pruébalo con</h2><div class="yp-from">${source("mine", "Tu voz", voices.mine ? "Tocar para grabar otra" : "Graba 10 segundos")}${source("song", "Una canción", voices.song?.says ?? "Escoge la pista de voz")}${source("made", "Voz de ejemplo", "Hecha por computadora")}</div></div>
-      <div class="yp-foot"><div class="yp-tools tall"><button class="yp-pb ${round || view.working ? "on" : ""}" data-yp="sing" aria-label="Oír la voz">${round || view.working ? icon.stop : icon.play}</button><small>${view.working ? "Preparando…" : round ? "Suena en bucle" : "Oír la voz"}</small><button class="yp-pill red" data-yp="use">Usar en una canción</button></div></div></div>`;
+      <div class="yp-foot"><div class="yp-tools tall"><button class="yp-pb ${round || view.working ? "on" : ""}" data-yp="sing" aria-label="Oír la voz">${round || view.working ? icon.stop : icon.play}</button><small>${view.working ? "Preparando…" : round ? "Suena en bucle" : "Oír la voz"}</small></div></div></div>`;
     const list = g.presets;
-    root.querySelector(".yp-now h2").textContent = preset.name;
-    root.querySelector(".yp-now small").textContent = ycLib.likeness(preset);
-    root.querySelector(".yp-now p").textContent = `${num(preset.i + 1)} de ${num(list.length)}`;
+    if (list.length > 1) {
+      root.querySelector(".yp-now h2").textContent = preset.name;
+      root.querySelector(".yp-now small").textContent = ycLib.likeness(preset);
+      root.querySelector(".yp-now p").textContent = `${num(preset.i + 1)} de ${num(list.length)}`;
+    }
     if (sound) voicePlay();
   }
 
@@ -948,8 +1009,7 @@ globalThis.ycPlugins = (() => {
   }
 
   // ---- What the buttons do ----
-  function useIt() {
-    const p = view.preset;
+  function useIt(p = view.preset) {
     hush();
     voiceStop();
     if (tools.pane) return tools.sheet(`Usar ${p.name}`, (box, close) => {
@@ -1035,22 +1095,47 @@ globalThis.ycPlugins = (() => {
       tools.toast(err.name === "QuotaExceededError" ? `Este aparato se quedó sin espacio. Se guardaron ${num(done)}.` : err.message, 5000);
     }
   }
-  function menu() {
-    const { g, preset } = view;
+  // The plugin's menu, from its page or from the list.
+  function menu(g = view.g) {
+    const preset = view?.g === g ? view.preset : null;
     tools.sheet(g.name, (box, close) => {
       const stars = g.presets.filter((p) => p.starred);
-      tools.item(box, `Compartir, renombrar o borrar "${preset.name}"`, () => { close(); tools.menu(preset); });
+      if (!g.fx) tools.item(box, "Agregar más categorías", () => { close(); ycMacPlugins.open(g.source); });
+      if (preset && !g.fx) tools.item(box, `Al cambiar de preset suena: ${auto().toLowerCase()}`, () => { close(); sounds(); });
+      if (preset) tools.item(box, `Compartir, renombrar o borrar "${preset.name}"`, () => { close(); tools.menu(preset); });
       if (window.caches) {
         if (stars.length) tools.item(box, `Guardar tus favoritos en este aparato (${num(stars.length)})`, () => { close(); save(stars); });
         tools.item(box, `Guardar todos en este aparato (${num(g.presets.length)})`, () => { close(); save(g.presets); });
       }
+      if (mine(g).length) tools.item(box, `Borrar ${g.name}`, () => { close(); remove(g); }, true);
       tools.item(box, "Cancelar", close);
+    });
+  }
+  function sounds() {
+    tools.sheet("Al cambiar de preset suena", (box, close) => {
+      for (const how of ["Melodía", "Acorde", "Nada"]) tools.item(box, `${how === auto() ? "✓  " : ""}${how}`, () => {
+        close();
+        keep("ycPluginAuto", how);
+        if (how === "Nada") hush();
+        else phrase(view.preset, how);
+      });
+      tools.item(box, "Cancelar", close);
+    });
+  }
+  // The whole plugin, out of the account.
+  function remove(g) {
+    const own = mine(g);
+    const what = own.length === 1 ? "su preset" : `sus ${num(own.length)} presets`;
+    tools.confirm(`¿Borrar ${g.name} y ${what} de tu nube? Las canciones que ya lo usan no cambian. Lo puedes recuperar por 30 días en la Papelera.`, `Borrar ${g.name}`, async () => {
+      await tools.api("plugins/whole", { method: "DELETE", json: { sources: [...new Set(own.map((p) => p.source))] } });
+      if (view) leave();
+      tools.toast(`${g.name} se borró`);
+      tools.reload();
     });
   }
   async function star(p) {
     p.starred = p.starred ? 0 : 1;
-    const count = document.querySelector('.yp-kinds [data-kind="Favoritos"] small');
-    if (count) count.textContent = num(inKind("Favoritos").length);
+    if (view && !view.g.fx) chips();
     for (const b of document.querySelectorAll('[data-yp="star"]')) if (b.dataset.id === p.id) { b.classList.toggle("on", !!p.starred); b.setAttribute("aria-pressed", String(!!p.starred)); }
     try {
       await tools.api("plugins/stars", { method: "PUT", json: { id: p.id, on: !!p.starred } });
@@ -1070,22 +1155,22 @@ globalThis.ycPlugins = (() => {
       if (view) { view.preset = p; keep("ycPluginLast", p.id); now(); }
       phrase(p, auto() === "Nada" ? "Melodía" : auto());
     },
-    leave, menu, skipped, use: useIt,
+    leave, skipped,
+    menu: () => menu(),
+    about: (b) => menu(groups.find((g) => g.key === b.dataset.key)),
+    remove: () => remove(view.g),
+    fromMac: () => ycMacPlugins.open(view?.g.source),
+    shelf(b) { shelf = b.dataset.shelf; draw(); },
+    use: (b) => useIt(b.dataset.id ? presetOf(b.dataset.id) : undefined),
+    keys: () => { keep(KEYS, kept(KEYS) === "no" ? "yes" : "no"); keys(); },
     prev: () => step(-1),
     next: () => step(1),
     kind(b) {
       Object.assign(view, { kind: b.dataset.kind, shown: 60 });
-      for (const x of view.root.querySelectorAll('[data-yp="kind"]')) x.classList.toggle("on", x.dataset.kind === view.kind);
+      chips();
       rows();
-      view.root.querySelector(".yp-list").scrollTop = 0;
-      const list = inKind(view.kind);
+      const list = shownNow();
       if (list.length && !list.includes(view.preset)) choose(list[0]);
-    },
-    auto(b) {
-      keep("ycPluginAuto", b.dataset.how);
-      for (const x of view.root.querySelectorAll('[data-yp="auto"]')) x.classList.toggle("on", x === b);
-      if (b.dataset.how === "Nada") hush();
-      else phrase(view.preset, b.dataset.how);
     },
     up: () => { view.octave = Math.min(6, view.octave + 1); keyboard(); },
     down: () => { view.octave = Math.max(1, view.octave - 1); keyboard(); },
@@ -1138,6 +1223,12 @@ globalThis.ycPlugins = (() => {
   }
   return {
     mount, stop, leave: () => view && leave(), regionsOf, about,
+    // How many presets the account has of each category of a plugin.
+    has(name) {
+      const of = new Map();
+      for (const p of groups.find((g) => plugin(g.source) === plugin(name))?.presets ?? []) if (p.category) of.set(plain(p.category), (of.get(plain(p.category)) ?? 0) + 1);
+      return of;
+    },
     read, plain, songs, hear, remark: () => mark(marked.id), filesOf: async (p) => (p.presetHash ? mappedFiles(p) : bytesOf(p)),
     get groups() { return groups; },
     set given(value) { tools = { ...tools, ...value }; },

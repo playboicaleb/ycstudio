@@ -80,6 +80,9 @@ function cleanName(name, max = 100) {
   return s.slice(0, max);
 }
 
+// "Synth/Lead": a category in another.
+const cleanCategory = (category) => String(category).split(/[/\\]/).filter((part) => part.trim()).map((part) => cleanName(part)).join("/").slice(0, 300);
+
 async function route(request, env, path, user, later) {
   const [head, id, sub] = path;
   const method = request.method;
@@ -1786,7 +1789,8 @@ async function onePluginFiles(env, user, id) {
 // Keeps an instrument whose files are uploaded: `files` are { path, hash }, the SFZ (or SoundFont) at the top and its samples beside
 // it or in a folder. Made for a request of a friend's, it is shared with them and the request is done.
 async function createPlugin(request, env, user) {
-  const { name, source, percent: said, measured: how, category, files, request: asked } = await body(request);
+  const { name, source, percent: said, measured: how, category, files, request: asked, identity: told, itself } = await body(request);
+  if (told != null && !/^[^\u0000-\u001f\u007f]{1,200}$/.test(told)) fail(400, "Datos no válidos");
   const part = /^[^/\\:\u0000-\u001f\u007f]{1,100}$/;
   if (!Array.isArray(files) || !files.length || files.length > PLUGIN_FILES) fail(400, "Datos no válidos");
   for (const f of files) {
@@ -1804,10 +1808,15 @@ async function createPlugin(request, env, user) {
   const wish = asked ? await env.DB.prepare("SELECT * FROM plugin_requests WHERE id = ? AND to_id = ? AND state = 'open'").bind(asked, user.id).first() : null;
   if (asked && !wish) fail(404, "Ese pedido ya no está");
   // A preset saved again (a plugin mapped again) takes the place of the one it was: its folder, and who it is shared with, stay.
-  const again = files.length === 1 && /\.flmpst$/i.test(files[0].path) ? await pluginPreset(env, user, source, name, files[0].hash) : null;
+  const mapped = files.length === 1 && /\.flmpst$/i.test(files[0].path);
+  const identity = mapped ? await presetIdentity(env, files[0].hash) : told ?? null;
+  // A recording is told by its plugin's name for it, never by the name of the file: of a bank, or made by itself of a track.
+  const of = await pluginCalled(env, user, cleanName(source), identity);
+  const old = mapped ? await pluginPreset(env, user, source, name, files[0].hash) : await recordedPreset(env, user, of, { name: cleanName(name), category: category ? cleanCategory(category) : null, itself, files });
+  if (old?.same && !wish) return json({ plugin: { id: old.id } }, 201);
+  const again = mapped ? old : old?.id ?? null;
   const id = again ?? newId();
   const t = now();
-  const of = again || files.length !== 1 ? null : await pluginCalled(env, user, source, files[0]);
   const statements = again ? [
     env.DB.prepare("DELETE FROM sounds WHERE folder_id = ? AND owner_id = ?").bind(id, user.id),
     env.DB.prepare("UPDATE plugins SET percent = ? WHERE folder_id = ?").bind(percent, id),
@@ -1815,7 +1824,7 @@ async function createPlugin(request, env, user) {
     env.DB.prepare("INSERT INTO sound_folders (id, owner_id, parent_id, name, color, created, updated) VALUES (?, ?, NULL, ?, ?, ?, ?)").bind(
       id, user.id, cleanName(name), crypto.getRandomValues(new Uint8Array(1))[0] % 8, t, t,
     ),
-    env.DB.prepare("INSERT INTO plugins (folder_id, source, percent, category, created) VALUES (?, ?, ?, ?, ?)").bind(id, of ?? cleanName(source), percent, category ? cleanName(category) : null, t),
+    env.DB.prepare("INSERT INTO plugins (folder_id, source, percent, category, created) VALUES (?, ?, ?, ?, ?)").bind(id, of, percent, category ? cleanCategory(category) : null, t),
   ];
   statements.push(
     // A sound's name holds no "/": a sample's folder goes in it with ":" (pluginFiles).
@@ -1830,26 +1839,51 @@ async function createPlugin(request, env, user) {
       env.DB.prepare("UPDATE plugin_requests SET state = 'done' WHERE id = ?").bind(wish.id),
     );
   // One that had been left out is here now.
-  statements.push(env.DB.prepare("DELETE FROM plugin_skipped WHERE user_id = ? AND source = ? AND name = ?").bind(user.id, of ?? cleanName(source), cleanName(name)));
+  statements.push(env.DB.prepare("DELETE FROM plugin_skipped WHERE user_id = ? AND source = ? AND name = ?").bind(user.id, of, cleanName(name)));
   await env.DB.batch(statements);
   // By itself: a database without the column yet still keeps the plugin, and its percent reads as not measured.
   await env.DB.prepare("UPDATE plugins SET measured = ? WHERE folder_id = ?").bind(measured, id).run().catch(() => {});
+  if (identity) await env.DB.prepare("UPDATE plugins SET identity = ? WHERE folder_id = ?").bind(identity, id).run().catch(() => {});
   return json({ plugin: { id } }, 201);
 }
 
-// What the user's library calls the plugin whose preset `file` is, told by its identifier: one plugin that shows another name
-// (a new version of it, another format's) stays one. Null for one it does not have.
-async function pluginCalled(env, user, source, file) {
-  if (!/\.flmpst$/i.test(file.path)) return null;
-  const identity = await presetIdentity(env, file.hash);
-  if (!identity) return null;
+// A plugin's name without what tells its formats apart: "Purity (VST)", "Purity x64" and "purity" are one.
+const plainPlugin = (name) => String(name ?? "").normalize("NFD").replace(/\p{M}/gu, "").toLowerCase()
+  .replace(/\b(vst ?[23]?i?|clap|au|x64|x86|(32|64) ?-?bits?)\b/g, " ").replace(/[^\p{L}\p{N}]+/gu, "") || String(name ?? "").trim().toLowerCase();
+
+// What the user's library calls the plugin of identifier `identity` (its format and id), or the one of its name: one plugin
+// that shows another name (a new version of it, another format's) stays one. `source` itself for one it does not have.
+async function pluginCalled(env, user, source, identity) {
+  if (identity) {
+    // A database without the column yet: told by its presets, below.
+    const known = await env.DB.prepare(
+      "SELECT p.source FROM plugins p JOIN sound_folders f ON f.id = p.folder_id WHERE f.owner_id = ? AND p.identity = ? ORDER BY p.source != ?, p.created LIMIT 1",
+    ).bind(user.id, identity, source).first().catch(() => null);
+    if (known) return known.source;
+  }
   // One preset tells each plugin.
   const { results } = await env.DB.prepare(
-    `SELECT p.source, s.hash, MIN(p.created) AS first FROM plugins p JOIN sound_folders f ON f.id = p.folder_id JOIN sounds s ON s.folder_id = f.id
-     WHERE f.owner_id = ? AND s.name LIKE '%.flmpst' GROUP BY p.source ORDER BY p.source != ?, first`,
-  ).bind(user.id, cleanName(source)).all();
-  for (const p of results) if ((await presetIdentity(env, p.hash)) === identity) return p.source;
-  return null;
+    `SELECT p.source, MAX(CASE WHEN s.name LIKE '%.flmpst' THEN s.hash END) AS hash, MIN(p.created) AS first FROM plugins p JOIN sound_folders f ON f.id = p.folder_id
+     LEFT JOIN sounds s ON s.folder_id = f.id WHERE f.owner_id = ? GROUP BY p.source ORDER BY p.source != ?, first`,
+  ).bind(user.id, source).all();
+  if (identity) for (const p of results) if (p.hash && (await presetIdentity(env, p.hash).catch(() => null)) === identity) return p.source;
+  return results.find((p) => plainPlugin(p.source) === plainPlugin(source))?.source ?? source;
+}
+
+// The recorded preset that this one is again: the very same files (`same`), the plugin's own preset recorded once more, or
+// what a track of this name sounded like before (`itself`: the app recorded it, nobody asked). Null for a new one.
+async function recordedPreset(env, user, source, { name, category, itself, files }) {
+  const { results } = await env.DB.prepare(
+    `SELECT f.id, p.category, (SELECT json_group_array(s.hash) FROM sounds s WHERE s.folder_id = f.id) AS hashes,
+       EXISTS (SELECT 1 FROM sounds s WHERE s.folder_id = f.id AND s.name LIKE '%.flmpst') AS mapped
+     FROM plugins p JOIN sound_folders f ON f.id = p.folder_id WHERE f.owner_id = ? AND p.source = ? AND f.name = ? ORDER BY p.created`,
+  ).bind(user.id, source, name).all();
+  const all = (list) => [...list].sort().join();
+  const theirs = results.filter((p) => !p.mapped);
+  const same = theirs.find((p) => all(JSON.parse(p.hashes)) === all(files.map((f) => f.hash)));
+  if (same) return { id: same.id, same: true };
+  if (category) return theirs.find((p) => p.category === category) ?? null;
+  return itself ? theirs.find((p) => !p.category) ?? null : null;
 }
 
 // Which plugin the preset file `hash` is of: its format and identifier.
@@ -1883,7 +1917,7 @@ async function presetIdentity(env, hash) {
         return i <= view.byteLength ? new TextDecoder().decode(new Uint8Array(view.buffer,i-n,n)) : "";
       }
       const format = read(), id = read();
-      return format && id ? JSON.stringify([format,id]) : null;
+      return format && id ? `${format} ${id}` : null;
     }
     at = end;
   }
@@ -1924,10 +1958,11 @@ async function deletePluginPreset(request, env, user) {
 
 // A whole plugin, with every preset and map of it that is the user's own.
 async function deletePlugin(request, env, user) {
-  const { source } = await body(request);
-  const { results } = await env.DB.prepare("SELECT folder_id FROM plugins JOIN sound_folders f ON f.id = folder_id WHERE f.owner_id = ? AND source = ?").bind(user.id, String(source ?? "")).all();
+  const { source, sources = [source] } = await body(request);
+  if (!Array.isArray(sources) || sources.length > 50) fail(400, "Datos no válidos");
+  const { results } = await env.DB.prepare("SELECT folder_id FROM plugins JOIN sound_folders f ON f.id = folder_id WHERE f.owner_id = ? AND source IN (SELECT value FROM json_each(?))").bind(user.id, JSON.stringify(sources.map(String))).all();
   if (!results.length) fail(404, "Ese plugin ya no está");
-  await bin.throwAway(env, user.id, "plugin", results.map((p) => p.folder_id), String(source));
+  await bin.throwAway(env, user.id, "plugin", results.map((p) => p.folder_id), String(source ?? sources[0]));
   return json({ ok: true, presets: results.length });
 }
 
@@ -1957,7 +1992,7 @@ async function skippedPresets(request, env, user) {
 async function addSkipped(request, env, user) {
   const { source, skipped } = await body(request);
   if (!Array.isArray(skipped) || skipped.length > 5000) fail(400, "Datos no válidos");
-  const rows = skipped.map((s) => ({ category: s?.category ? cleanName(s.category) : "", name: cleanName(s?.name), reason: String(s?.reason ?? "").slice(0, 200) }));
+  const rows = skipped.map((s) => ({ category: s?.category ? cleanCategory(s.category) : "", name: cleanName(s?.name), reason: String(s?.reason ?? "").slice(0, 200) }));
   await env.DB.prepare(
     `INSERT INTO plugin_skipped (user_id, source, category, name, reason)
      SELECT ?1, ?2, value ->> 'category', value ->> 'name', value ->> 'reason' FROM json_each(?3) WHERE true

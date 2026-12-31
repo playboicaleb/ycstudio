@@ -724,8 +724,25 @@ impl Api {
             "name":plugin.name, "source":plugin.source, "files":files,
             "percent":plugin.alike.map(|a| a.percent), "measured":plugin.alike.map(|a| a.measured),
             "request":plugin.request, "category":plugin.category,
+            "identity":plugin.identity, "itself":plugin.itself,
         })))?;
         Ok(())
+    }
+
+    /// The category and name of the recorded presets that the account has of the plugin `source`, or of its identifier.
+    pub fn presets_of(&self, source: &str, identity: &str) -> Result<Vec<(String, String)>> {
+        let answer: serde_json::Value = send(self.client.get(format!("{BASE}/plugins")))?.json()?;
+        let list = answer["plugins"].as_array().ok_or("Respuesta no válida")?;
+        let text = |v: &serde_json::Value| v.as_str().map(str::to_owned);
+        let theirs = |p: &&serde_json::Value| {
+            p["presetHash"].is_null()
+                && (p["identity"] == identity
+                    || (p["source"].as_str())
+                        .is_some_and(|s| crate::plugins::cloud::one(s, source)))
+        };
+        Ok((list.iter().filter(theirs))
+            .filter_map(|p| Some((text(&p["category"])?, text(&p["name"])?)))
+            .collect())
     }
 
     /// The presets of the plugin `source` that were left out and the user asked for since: their categories and names.

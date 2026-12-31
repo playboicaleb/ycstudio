@@ -27,14 +27,32 @@ pub enum Load {
     File(std::path::PathBuf),
     /// The bank's high and low byte (control changes 0 and 32) and the program.
     Midi([u8; 3]),
+    /// The program of one of the plugin's own lists.
+    Program { list: u32, program: u32 },
+    /// Where a CLAP plugin says a preset of its is ([`os_host::own_presets::At::Place`]).
+    Place {
+        kind: u32,
+        place: Option<String>,
+        key: Option<String>,
+    },
 }
 
-/// What the child is asked once it is open. [`Self::Load`] is answered with the state it is in then; `None` when it could
-/// not.
+/// A preset the plugin itself tells of.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Own {
+    /// The categories it is in, the outermost first.
+    pub category: Vec<String>,
+    pub name: String,
+    pub load: Load,
+}
+
+/// What the child is asked once it is open. [`Self::Load`] is answered with the state it is in then, `None` when it could
+/// not; [`Self::Presets`] with every [`Own`].
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Request {
     Take(Ask),
     Load(Load),
+    Presets,
 }
 
 /// The child's answer to [`Open`].

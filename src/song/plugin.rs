@@ -106,6 +106,12 @@ impl PluginRef {
         self.format == other.format && self.id == other.id
     }
 
+    /// Which plugin it is, for the account: its format and id, as a preset file says them.
+    pub fn identity(&self) -> Option<String> {
+        let known = !self.id.is_empty() && !self.format.is_empty();
+        known.then(|| format!("{} {}", self.format, self.id))
+    }
+
     pub fn uid(&self) -> String {
         format!("{}:{}", self.format, self.id)
     }

@@ -9,6 +9,7 @@
 
 pub mod bank;
 pub mod child;
+mod files;
 pub mod map;
 mod player;
 pub mod remote;
