@@ -182,7 +182,8 @@ export function beat_files(rack) {
 }
 
 /**
- * What to look a saved rack's plugin up by: the plugin's name, then the names its preset may have, the likeliest first.
+ * What to look a saved rack's plugin up by: the plugin's name (empty where it does not say), then the names its
+ * preset may have, the likeliest first.
  * @param {Uint8Array} rack
  * @returns {string[]}
  */
