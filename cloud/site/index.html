@@ -2189,6 +2189,8 @@
       putBeat: async (song, file) => say({ into: song.id, beat: await encode(file) }),
       // Opens a song in the app's editor; null where the app does not know how.
       open: params.has("all") ? (id, voice) => say({ open: id, voice }) : null,
+      // The song it opens is on its way: how far, or "" once it is there or did not come.
+      opening: (words) => ycProjects.opening(words),
       create: (what) => say({ create: what }),
       restored: (id) => say({ restored: id }),
       save: async (blob, name) => say({ save: [name, await encode(blob)] }),

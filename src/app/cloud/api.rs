@@ -4,9 +4,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     io::{BufRead, BufReader, Read, Write},
     net::TcpListener,
+    path::{Path, PathBuf},
+    sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -22,6 +27,12 @@ pub(super) fn site() -> &'static str {
 }
 const PART: usize = 1_000_000;
 const LIMIT: usize = 64 << 20;
+/// Sounds of a song that come at the same time.
+const AT_ONCE: usize = 8;
+/// The most that the sounds of opened songs take on the disk, in bytes: past it the oldest go.
+pub(super) const KEPT: u64 = 1 << 30;
+/// Of the song that is opening: the sounds that are here, and all of them.
+pub(super) static OPENING: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
 
 /// A signed-in client: every request carries the session cookie, and the user's own Google Drive for when the cloud's
 /// database is away (`cloud/functions/_songs.js`). [`Api::kept`] gives both back so that the next launch can
@@ -631,7 +642,74 @@ impl Api {
             send(self.client.get(format!("{BASE}/songs/{id}/file")))?,
             song.size,
         )?;
-        Self::packed(song, data, |hash| self.download_blob(hash))
+        let mut sounds = self.sounds_of(&song, super::sounds_path().as_deref())?;
+        let shared = song.sounds.len() != sounds.len();
+        Self::packed(song, data, |hash| {
+            let found = match shared {
+                true => sounds.get(hash).cloned(),
+                false => sounds.remove(hash),
+            };
+            found.ok_or_else(|| "Falta un sonido".into())
+        })
+    }
+
+    /// The sounds of `song` by their hash, [`AT_ONCE`] at a time. Each stays in `dir`, so that the next time it is here.
+    fn sounds_of(&self, song: &SongInfo, dir: Option<&Path>) -> Result<BTreeMap<String, Vec<u8>>> {
+        let wanted: BTreeSet<&str> = song.sounds.iter().map(|s| s.hash.as_str()).collect();
+        OPENING[0].store(0, Ordering::Relaxed);
+        OPENING[1].store(wanted.len(), Ordering::Relaxed);
+        let left = Mutex::new(wanted.into_iter());
+        let found = Mutex::new(Ok(BTreeMap::new()));
+        std::thread::scope(|scope| {
+            for _ in 0..AT_ONCE {
+                scope.spawn(|| {
+                    loop {
+                        let next = left.lock().unwrap_or_else(|e| e.into_inner()).next();
+                        let Some(hash) = next else { return };
+                        let sound = self.kept_sound(hash, dir);
+                        let mut found = found.lock().unwrap_or_else(|e| e.into_inner());
+                        let Ok(sounds) = found.as_mut() else { return };
+                        match sound {
+                            Ok(bytes) => {
+                                sounds.insert(hash.to_owned(), bytes);
+                            }
+                            Err(err) => {
+                                *found = Err(err);
+                                return;
+                            }
+                        }
+                        OPENING[0].fetch_add(1, Ordering::Relaxed);
+                    }
+                });
+            }
+        });
+        OPENING[1].store(0, Ordering::Relaxed);
+        if let Some(dir) = dir {
+            prune(dir, KEPT);
+        }
+        found.into_inner().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The sound `hash` from `dir` when it is there whole, else from the cloud and then there too.
+    fn kept_sound(&self, hash: &str, dir: Option<&Path>) -> Result<Vec<u8>> {
+        // A hash names the file: nothing else does.
+        let plain = hash.len() == 64 && hash.bytes().all(|c| c.is_ascii_hexdigit());
+        let path: Option<PathBuf> = dir.filter(|_| plain).map(|dir| dir.join(hash));
+        if let Some(bytes) = path.as_ref().and_then(|p| std::fs::read(p).ok())
+            && digest(&bytes) == hash
+        {
+            return Ok(bytes);
+        }
+        // One that fails on the way is asked for once more.
+        let bytes = (self.download_blob(hash)).or_else(|_| self.download_blob(hash))?;
+        if let (Some(path), Some(dir)) = (path, dir) {
+            // Whole or not at all; without it the song opens all the same.
+            let part = path.with_extension("part");
+            let _ = std::fs::create_dir_all(dir)
+                .and_then(|()| std::fs::write(&part, &bytes))
+                .and_then(|()| std::fs::rename(&part, &path));
+        }
+        Ok(bytes)
     }
 
     /// A song's project `data` with its sounds, as the editor opens them.
@@ -1032,9 +1110,49 @@ impl Api {
     }
 }
 
+/// Leaves at most `most` bytes of files in `dir`: the oldest go.
+fn prune(dir: &Path, most: u64) {
+    let Ok(list) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut files: Vec<_> = (list.flatten())
+        .filter_map(|f| {
+            let about = f.metadata().ok().filter(|m| m.is_file())?;
+            Some((about.modified().ok()?, about.len(), f.path()))
+        })
+        .collect();
+    files.sort_by_key(|f| std::cmp::Reverse(f.0));
+    let mut total = 0;
+    for (_, size, path) in files {
+        total += size;
+        if total > most {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_sounds_kept_here_stay_whole_and_the_oldest_go() {
+        let dir = std::env::temp_dir().join(format!("yc-song-sounds-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = std::time::SystemTime::now() - Duration::from_secs(60);
+        for (name, age) in [("old", Some(old)), ("new", None)] {
+            std::fs::write(dir.join(name), [0; 10]).unwrap();
+            let file = std::fs::File::options().append(true).open(dir.join(name));
+            if let Some(at) = age {
+                file.unwrap().set_modified(at).unwrap();
+            }
+        }
+        prune(&dir, 20);
+        assert!(dir.join("old").exists());
+        prune(&dir, 15);
+        assert!(!dir.join("old").exists() && dir.join("new").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     /// Against a server of its own: `YC_API=http://127.0.0.1:8799/api`, with `/ctl?away=1` to take its database away.
     #[test]

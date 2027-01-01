@@ -180,6 +180,8 @@ pub(super) struct Cloud {
     asking: Option<Receiver<usize>>,
     /// Where the page of Beats or Solicitudes goes in this frame.
     page_at: Option<egui::Rect>,
+    /// The song asked for last ([`Cloud::open_song`]).
+    opening: String,
     pane: pane::Pane,
     /// `.ycbeat` files of the page for the open song.
     pub(super) beats: Vec<Vec<u8>>,
@@ -230,6 +232,9 @@ fn store_session(token: Option<&str>) {
     }
 }
 
+/// The status of a song on its way, and the page's.
+const OPENING: &str = "Abriendo…";
+
 fn has_clips(song: &Song) -> bool {
     let mut lanes = song.channels.iter().flat_map(|c| &c.lanes);
     lanes.any(|lane| !lane.clips.is_empty())
@@ -238,6 +243,20 @@ fn has_clips(song: &Song) -> bool {
 /// Where recorded plugins wait to be uploaded, a folder each.
 fn uploads_path() -> Option<PathBuf> {
     Some(session_path()?.with_file_name("plugin-uploads"))
+}
+
+/// Where the sounds of opened songs stay, so that they come once ([`api::KEPT`] of them at most).
+fn sounds_path() -> Option<PathBuf> {
+    Some(session_path()?.with_file_name("song-sounds"))
+}
+
+/// What is said while a song opens: how many of its sounds are here.
+fn opening() -> String {
+    let [got, all] = [0, 1].map(|i| api::OPENING[i].load(std::sync::atomic::Ordering::Relaxed));
+    match all {
+        0 => OPENING.into(),
+        _ => format!("{OPENING} {got} de {all}"),
+    }
 }
 
 /// The folders that wait there, the oldest first.
@@ -456,11 +475,18 @@ impl Cloud {
     /// Opens the cloud song `id` in the editor.
     fn open_song(&mut self, ctx: &egui::Context, id: String) {
         let Some(api) = self.api.clone() else { return };
+        // Pressed again while it comes: starting over each time, it would never be here.
+        let on_its_way = self.pending.is_some() && self.status.starts_with(OPENING);
+        if on_its_way && self.opening == id {
+            return;
+        }
+        self.opening.clone_from(&id);
         self.start(ctx, move || {
             api.open(&id)
                 .map(|(song, name, data)| Reply::Open(song, name, data))
         });
-        self.status = "Abriendo…".into();
+        self.status = OPENING.into();
+        ctx.request_repaint();
     }
 
     fn show_tab(&mut self, ctx: &egui::Context, tab: Tab) {
@@ -482,6 +508,10 @@ impl Cloud {
 
     fn poll(&mut self, ctx: &egui::Context) -> Polled {
         let mut polled = Polled::default();
+        if self.pending.is_some() && self.status.starts_with(OPENING) {
+            self.status = opening();
+            ctx.request_repaint_after_secs(0.3);
+        }
         if let Some(asked) = self.asking.as_ref().and_then(|a| a.try_recv().ok()) {
             (self.asked, self.asking) = (asked, None);
         }

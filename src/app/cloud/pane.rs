@@ -80,6 +80,9 @@ pub(super) struct Pane {
     told: Option<Option<serde_json::Value>>,
     #[cfg(target_os = "macos")]
     asks: bool,
+    /// What the page says of a song on its way; empty for none.
+    #[cfg(target_os = "macos")]
+    opening: String,
     /// The page did not open: why.
     failed: Option<String>,
 }
@@ -292,6 +295,15 @@ impl HoneydewApp {
         let Some(page) = &mut pane.page else { return };
         page.show(bounds);
         if let Some(shows) = pane.shows {
+            // The page covers the app's own words.
+            let opening = match cloud.status.starts_with(super::OPENING) {
+                true => cloud.status.as_str(),
+                false => "",
+            };
+            if pane.opening != opening {
+                opening.clone_into(&mut pane.opening);
+                page.run(&format!("ycPane.opening?.({})", serde_json::json!(opening)));
+            }
             if let Some(script) = pane.waiting.take() {
                 page.run(&script);
             } else if !pane.over && shows != tab {

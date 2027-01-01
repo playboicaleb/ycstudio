@@ -310,6 +310,10 @@ Songs in the user's Drive too (2026-12-28): `cloud/functions/_songs.js`, `api/aw
    the playhead stays while playing, with a pause sign (`timeline::PlayheadKnob`). The Mac looks for a new build every 15
    minutes, and the library's page leaves room for its notice.
 
+6y3. DONE The Mac opens a cloud song with 8 sounds at a time and keeps them (`song-sounds` beside the session, 1 GB at most;
+   `sounds_of` in `src/app/cloud/api.rs`); the page says how many are here (`ycPane.opening`), and a second press on
+   Studio no longer starts the download over, which could leave a song at "Abriendo…" for good.
+
 ## Task details
 
 ### 5. "Canción desde un beat"
