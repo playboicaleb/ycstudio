@@ -6239,6 +6239,13 @@ globalThis.ycProjects = (() => {
     if (id) show(id);
     else if (open) hide(false);
   });
+  // A song on its way to the Mac's editor: how far it is.
+  const way = el("div", "pj-opening hidden");
+  function opening(words) {
+    if (!way.isConnected) document.body.append(way);
+    way.replaceChildren(el("i", "pj-wait"), words);
+    way.classList.toggle("hidden", !words);
+  }
   const openStudio = (song) => { stop(); T.openSong(song.id); };
 
   function draw() {
@@ -6461,6 +6468,7 @@ globalThis.ycProjects = (() => {
   .pj-mini { position: fixed; z-index: 15; left: 10px; right: 10px; bottom: calc(80px + env(safe-area-inset-bottom)); max-width: 680px; margin: auto; display: flex; align-items: center; gap: 12px; background: #232730; border-radius: 16px; padding: 9px; box-shadow: 0 8px 30px rgba(0,0,0,.45); cursor: pointer; } .pj-mini .pj-cover { width: 42px; height: 42px; border-radius: 9px; } .pj-mini b { font-size: 14.5px; }
   .pj-whole { z-index: 17; display: flex; flex-direction: column; padding-bottom: calc(22px + env(safe-area-inset-bottom)); } .pj-whole .pj-head b { flex: 1; text-align: center; font-size: 15px; } .pj-whole > .pj-cover { width: min(100%, 46vh); aspect-ratio: 1; margin: 8px auto 18px; font-size: 120px; border-radius: 18px; } .pj-whole .pj-line b { font-size: 20px; } .pj-whole .pj-dim { text-align: center; } .pj-whole .pj-go { width: 100%; margin-top: auto; flex: none; }
   .pj-whole input { width: 100%; height: 28px; margin: 6px 0 0; appearance: none; -webkit-appearance: none; background: none; } .pj-whole input::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: linear-gradient(90deg, #fff var(--at, 0%), #3a3f49 0); } .pj-whole input::-webkit-slider-thumb { -webkit-appearance: none; width: 16px; height: 16px; margin-top: -6px; border-radius: 50%; background: #fff; } .pj-times { display: flex; justify-content: space-between; color: var(--dim); font-size: 13px; font-variant-numeric: tabular-nums; }
+  .pj-opening { position: fixed; z-index: 60; left: 50%; top: 42%; transform: translate(-50%, -50%); display: flex; align-items: center; gap: 14px; background: #232730; border-radius: 16px; padding: 18px 24px; box-shadow: 0 8px 30px rgba(0,0,0,.5); font-size: 17px; font-weight: 600; white-space: nowrap; pointer-events: none; } .pj-opening.hidden { display: none; }
   .pj-keys { display: flex; justify-content: center; align-items: center; gap: 36px; margin: 14px 0; } .pj-keys .pj-round { width: 56px; height: 56px; } .pj-keys .big { width: 76px; height: 76px; background: #f2f4f7; color: #0f1115; } .pj-keys .big svg { width: 30px; height: 30px; }
   .pj-wait { width: 20px; height: 20px; border-radius: 50%; border: 3px solid currentColor; border-right-color: transparent; animation: pj-turn .8s linear infinite; display: block; } @keyframes pj-turn { to { transform: rotate(1turn); } }
   .pj-mid { width: 72px; height: 72px; margin: 12px auto; font-size: 30px; border-radius: 14px; } .pj-acts { display: grid; gap: 10px; padding: 8px 18px; } .pj-acts button { border: 0; }
@@ -6474,7 +6482,7 @@ globalThis.ycProjects = (() => {
       document.head.append(el("style", "", css));
       document.body.append(small);
     },
-    when, show, me, join, lookBack, hearAll, account, coverSheet, dress, face, stop, isOpen: () => Boolean(open), refresh: () => open && show(open.id),
+    when, show, me, join, lookBack, hearAll, opening, account, coverSheet, dress, face, stop, isOpen: () => Boolean(open), refresh: () => open && show(open.id),
     close: () => { if (open) { open.el.remove(); open = null; history.replaceState(null, "", "./"); } document.querySelectorAll(".pj-page").forEach((page) => page.remove()); whole = null; },
     gone: (id) => { if (P.song?.id === id) stop(); if (open?.id === id) hide(); },
   };
@@ -8478,6 +8486,8 @@ globalThis.ycProjects = (() => {
       putBeat: async (song, file) => say({ into: song.id, beat: await encode(file) }),
       // Opens a song in the app's editor; null where the app does not know how.
       open: params.has("all") ? (id, voice) => say({ open: id, voice }) : null,
+      // The song it opens is on its way: how far, or "" once it is there or did not come.
+      opening: (words) => ycProjects.opening(words),
       create: (what) => say({ create: what }),
       restored: (id) => say({ restored: id }),
       save: async (blob, name) => say({ save: [name, await encode(blob)] }),
