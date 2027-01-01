@@ -318,6 +318,10 @@ Songs in the user's Drive too (2026-12-28): `cloud/functions/_songs.js`, `api/aw
    once, told by the recording's own file or by the names the sharer's page writes on the rack (`plugin`, from `beat_plugin`,
    in `complete` of beats.js). A page gives what it has when it is accepted; beats added later bring none.
 
+6y5. DONE The Plugins panel has two tabs (`plugins` in cloud/site/panels.js): Normales (what this computer has installed, and the
+   app's own) and Mapeados, each preset with its percent and what it was measured on. A real effect takes the map of its
+   plugin into the song (`carry_maps`), so the browser plays it; one never mapped is silent there, and the row says so.
+
 ## Task details
 
 ### 5. "Canción desde un beat"

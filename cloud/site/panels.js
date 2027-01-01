@@ -97,6 +97,7 @@ const ycUI = (() => {
     .pn-tiles, .pn-chips { display: flex; gap: 14px; overflow-x: auto; margin: 14px -18px 0; padding: 5px 18px 2px; scrollbar-width: none; flex: none; } .pn-tiles::-webkit-scrollbar, .pn-chips::-webkit-scrollbar { display: none; }
     .pn .pn-tiles button { flex: none; width: 68px; display: grid; justify-items: center; gap: 6px; font-size: 12.5px; font-weight: 600; color: #9aa3b2; } .pn-tiles .pn-tile { width: 58px; height: 58px; border-radius: 14px; font-size: 22px; } .pn-tiles button span:last-child { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .pn-tiles .on { color: #f2f4f7 !important; } .pn-tiles .on .pn-tile { box-shadow: 0 0 0 3px #111317, 0 0 0 5px #f2f4f7; }
     .pn-chips, .yv-chips { gap: 8px; } .pn .pn-chips button, .yv .yv-chips button { flex: none; height: 40px; padding: 0 16px; border-radius: 20px; background: #262a32; font-weight: 600; font-size: 14px; white-space: nowrap; } .pn .pn-chips .on, .yv .yv-chips .on { background: #f2f4f7; color: #111317; }
+    .pn-two { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; background: #1b1e25; border-radius: 14px; padding: 4px; margin-bottom: 12px; } .pn .pn-two button { height: 40px; border-radius: 11px; font-weight: 650; text-align: center; color: #9aa3b2; } .pn .pn-two .on { background: #f2f4f7; color: #111317; } .pn-like { flex: none; min-width: 42px; text-align: right; font-size: 15px; font-variant-numeric: tabular-nums; }
     .pn-sheetin .pn-chips { margin-bottom: 8px; }
     .pn .pn-main, .yv .pn-main { background: #e0294a; color: #fff; font-weight: 700; border-radius: 25px; min-height: 48px; padding: 0 22px; } .pn form .pn-main { width: 100%; margin-top: 12px; } .pn .pn-side, .yv .pn-side { background: #2a2f38; font-weight: 700; border-radius: 25px; min-height: 48px; padding: 0 20px; } .pn footer .grow { flex: 1; } .pn .main { background: #e0294a; }
     .pn-in { width: 100%; box-sizing: border-box; height: 50px; border-radius: 14px; border: 0; background: #2a2f38; color: #f2f4f7; font: inherit; font-size: 16px; padding: 0 16px; margin-top: 6px; -webkit-user-select: text; user-select: text; }
@@ -386,6 +387,9 @@ globalThis.ycPanels = (() => {
 
   // ---- Plugins ----
   const PC = "pc", OURS = "ours";
+  // What its percent was measured on, as the app says it (`Alike::says`).
+  const MEASURED = { setting: "con estos ajustes", knobs: "en promedio al mover sus perillas", recording: "la grabación" };
+  const alike = (p) => (p.percent != null && MEASURED[p.measured] ? `igual al real, ${MEASURED[p.measured]}` : "sin medir");
   const kindOf = (p) => (p.fx ? "Efecto" : "Instrumento");
   async function plugins(at = null, fx = null) {
     const s = sheet("Plugins", { tall: true, closed: () => ycPlugins.stop() });
@@ -399,53 +403,53 @@ globalThis.ycPanels = (() => {
     }
     if (!s.root.isConnected) return;
     // Those of this computer and the ones that come with the app have no presets of the library: each is a row.
-    const plain = (key, name, color, list) => list.length && all.push({ key, name, color, plugin: true, kinds: [...new Set(list.map(kindOf))], presets: list.map((p) => ({ ...p, id: p.uid, kind: kindOf(p), says: p.format })) });
-    // One that is here and has copies in the library too: the real one goes before them.
+    const plain = (key, name, color, list) => list.length && all.push({ key, name, color, plugin: true, kinds: [...new Set(list.map(kindOf))], presets: list.map((p) => ({ ...p, id: p.uid, kind: kindOf(p), says: [p.format, key === PC && mute(p) ? "en el navegador no suena hasta mapearlo" : null].filter(Boolean).join(" · ") })) });
+    // An effect of this computer is heard in the browser by its map, once it has one; an instrument, by the recording that
+    // the app makes of it while it is used.
     const ending = (name) => ` ${ycPlugins.plain(name).split(/[^a-z0-9]+/).filter(Boolean).join(" ")}`;
     const same = (a, b) => { const [x, y] = [ending(a), ending(b)]; return x.length > 1 && y.length > 1 && (x.endsWith(y) || y.endsWith(x)); };
-    all = all.map((g) => {
-      const here = state.installed.filter((p) => Boolean(p.fx) === Boolean(g.fx) && (same(p.name, g.name) || same(p.name, g.source ?? g.name)));
-      if (!here.length) return g;
-      const own = { ...g };
-      own.presets = [...here.map((p) => ({ ...p, id: p.uid, kind: null, says: ["El plugin de tu Mac", p.format].filter(Boolean).join(" · "), here: true, group: own })), ...g.presets];
-      return own;
-    });
+    const mute = (p) => p.fx && !all.some((g) => !g.plugin && g.fx && (same(p.name, g.name) || same(p.name, g.source ?? g.name)));
     plain(PC, "Tu Mac", "#8f98ff", state.installed);
     plain(OURS, "De YC Studio", "#e0294a", state.ours);
     // On a voice it is an effect that is looked for.
     const voiced = fx ?? trackOf(state.channel)?.kind === "voice";
-    // All that is installed on this computer comes first, whatever was mapped.
-    all.sort((a, b) => (b.key === PC) - (a.key === PC) || Boolean(a.plugin) - Boolean(b.plugin) || (voiced ? b.fx - a.fx : a.fx - b.fx) || 0);
+    all.sort((a, b) => (voiced ? b.fx - a.fx : a.fx - b.fx) || 0);
     if (!all.length) {
       s.body.innerHTML = '<p class="pn-dim">Todavía no tienes plugins. En la app de Mac, abre la Biblioteca y toca Plugins para agregar los tuyos.</p>';
       return;
     }
+    // Two tabs: the real ones, of this computer and of the app, and those mapped or recorded, which say how alike they are.
     const last = recent().map((id) => all.find((g) => g.presets.some((p) => p.id === id))).find(Boolean);
-    let g = all.find((x) => at && x.name.toLowerCase() === at.toLowerCase()) ?? all.find((x) => at && x.source?.toLowerCase() === at.toLowerCase()) ?? (fx === null && !voiced ? last : null) ?? all[0];
+    let g = all.find((x) => at && x.name.toLowerCase() === at.toLowerCase()) ?? all.find((x) => at && x.source?.toLowerCase() === at.toLowerCase()) ?? (fx === null && !voiced && !state.installed.length ? last : null);
+    let mapped = g ? !g.plugin : kept("yc-mapped", !state.installed.length);
+    const inTab = () => all.filter((x) => !x.plugin === mapped);
+    if (!inTab().length) mapped = !mapped;
+    g ??= inTab()[0];
     const first = (x) => (x.plugin && x.kinds.length > 1 && (voiced || fx === false) ? (voiced ? "Efecto" : "Instrumento") : null);
-    let kind = first(g), query = "", shown = 60, picked = null;
-    s.body.innerHTML = `<label class="pn-find">${ICON.find}<input type="search" placeholder="Buscar plugin o preset" autocomplete="off" aria-label="Buscar plugin o preset"></label><div class="base"><nav class="pn-tiles" aria-label="Plugins"></nav><nav class="pn-chips" aria-label="Categorías"></nav></div><div class="rows"></div>`;
+    let kind = g ? first(g) : null, query = "", shown = 60, picked = null;
+    s.body.innerHTML = `<nav class="pn-two" aria-label="Cuáles"><button data-do="tab" data-tab="">Normales</button><button data-do="tab" data-tab="1">Mapeados</button></nav><label class="pn-find">${ICON.find}<input type="search" placeholder="Buscar plugin o preset" autocomplete="off" aria-label="Buscar plugin o preset"></label><div class="base"><nav class="pn-tiles" aria-label="Plugins"></nav><nav class="pn-chips" aria-label="Categorías"></nav></div><div class="rows"></div>`;
     const [rows, input] = [s.body.querySelector(".rows"), s.body.querySelector("input")];
     const words = () => ycPlugins.plain(query).split(/\s+/).filter(Boolean);
     const list = () => {
       const w = words();
-      if (!w.length) return g.presets.filter((p) => !kind || p.kind === kind);
-      return all.flatMap((x) => x.presets.map((p) => [x, p])).filter(([x, p]) => { const t = ycPlugins.plain(`${p.name} ${p.kind} ${x.name}`); return w.every((v) => t.includes(v)); }).map(([, p]) => p).filter((p, i, found) => found.findIndex((q) => q.id === p.id) === i);
+      if (!w.length) return (g?.presets ?? []).filter((p) => !kind || p.kind === kind);
+      return inTab().flatMap((x) => x.presets.map((p) => [x, p])).filter(([x, p]) => { const t = ycPlugins.plain(`${p.name} ${p.kind} ${x.name}`); return w.every((v) => t.includes(v)); }).map(([, p]) => p);
     };
     const groupOf = (p) => p.group ?? all.find((x) => x.plugin && x.presets.includes(p));
     const find = (id) => all.flatMap((x) => x.presets).find((p) => p.id === id);
     function draw(top = true) {
       const searching = words().length > 0;
       s.body.querySelector(".base").hidden = searching;
-      s.body.querySelector(".pn-tiles").innerHTML = all.map((x) => `<button data-do="plugin" data-key="${esc(x.key)}" class="${x === g ? "on" : ""}">${tile(x)}<span>${esc(x.name.replace(/^FabFilter /i, ""))}</span></button>`).join("");
-      const kinds = g.kinds.filter(Boolean);
+      for (const b of s.body.querySelectorAll(".pn-two button")) b.classList.toggle("on", Boolean(b.dataset.tab) === mapped);
+      s.body.querySelector(".pn-tiles").innerHTML = inTab().map((x) => `<button data-do="plugin" data-key="${esc(x.key)}" class="${x === g ? "on" : ""}">${tile(x)}<span>${esc(x.name.replace(/^FabFilter /i, ""))}</span></button>`).join("");
+      const kinds = (g?.kinds ?? []).filter(Boolean);
       s.body.querySelector(".pn-chips").innerHTML = kinds.length > 1 ? [null, ...kinds].map((k) => `<button data-do="kind" data-kind="${esc(k ?? "")}" class="${k === kind ? "on" : ""}">${esc(k ?? "Todas")}</button>`).join("") : "";
       const found = list();
       rows.innerHTML = found.slice(0, shown).map((p) => {
         const x = groupOf(p);
-        const heard = x.plugin || x.fx || p.here ? tile(x.plugin ? { ...x, name: p.name } : x) : `<button class="pn-pb" data-do="play" data-id="${esc(p.id)}" data-yp-play="${esc(p.id)}" aria-label="Oír ${esc(p.name)}">${ICON.play}</button>`;
-        return `<div class="pn-item">${heard}${say(p.name, searching ? [p.here ? null : x.name, p.kind, p.says].filter(Boolean).join(" · ") : x.plugin || p.here ? p.says || p.kind : p.kind || x.says || x.name)}<button class="pn-add" data-do="add" data-id="${esc(p.id)}" aria-label="Agregar ${esc(p.name)}">${ICON.plus}</button></div>`;
-      }).join("") || `<p class="pn-dim">${searching ? "Nada se llama así." : "Este plugin no tiene presets guardados."}</p>`;
+        const heard = x.plugin || x.fx ? tile(x.plugin ? { ...x, name: p.name } : x) : `<button class="pn-pb" data-do="play" data-id="${esc(p.id)}" data-yp-play="${esc(p.id)}" aria-label="Oír ${esc(p.name)}">${ICON.play}</button>`;
+        return `<div class="pn-item">${heard}${say(p.name, [searching && x.name, x.plugin ? searching && p.kind : p.kind || (!searching && x.says), x.plugin ? p.says : alike(p)].filter(Boolean).join(" · ") || p.kind)}${x.plugin ? "" : `<b class="pn-like">${p.percent != null && MEASURED[p.measured] ? `${p.percent}%` : "—"}</b>`}<button class="pn-add" data-do="add" data-id="${esc(p.id)}" aria-label="Agregar ${esc(p.name)}">${ICON.plus}</button></div>`;
+      }).join("") || `<p class="pn-dim">${searching ? "Nada se llama así." : g ? "Este plugin no tiene presets guardados." : mapped ? "Todavía no has mapeado ninguno." : "Los plugins de tu computadora salen en la app de Mac."}</p>`;
       if (top) s.body.scrollTop = 0;
       ycPlugins.remark();
     }
@@ -454,6 +458,7 @@ globalThis.ycPanels = (() => {
     });
     input.addEventListener("input", () => { query = input.value; shown = 60; draw(); });
     s.on = (what, b) => {
+      if (what === "tab") { mapped = Boolean(b.dataset.tab); keep("yc-mapped", mapped); g = inTab()[0]; kind = g ? first(g) : null; shown = 60; return draw(); }
       if (what === "plugin") { g = all.find((x) => x.key === b.dataset.key); kind = first(g); shown = 60; draw(); return s.body.querySelector(".pn-tiles .on")?.scrollIntoView({ block: "nearest", inline: "center" }); }
       if (what === "kind") { kind = b.dataset.kind || null; shown = 60; return draw(); }
       if (what === "take") { s.close(); return add(picked); }
@@ -473,7 +478,7 @@ globalThis.ycPanels = (() => {
     if (!p) return;
     const on = g.fx || p.fx ? trackOf(state.channel) : null;
     try {
-      if (g.plugin || p.here) await act({ do: "plugin", uid: p.uid, channel: on?.id ?? 0 });
+      if (g.plugin) await act({ do: "plugin", uid: p.uid, channel: on?.id ?? 0 });
       else {
         keep("yc-recent", [p.id, ...recent().filter((id) => id !== p.id)].slice(0, 12));
         tools.toast(`Poniendo ${p.name}…`);

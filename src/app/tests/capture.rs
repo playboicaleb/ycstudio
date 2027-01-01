@@ -778,3 +778,36 @@ fn an_flp_finds_its_samples_in_the_cloud() {
         );
     }
 }
+
+/// A real effect whose plugin the user mapped takes its map in the song; one that was never mapped stays as it is.
+#[test]
+fn a_mapped_plugins_real_effect_carries_its_map() {
+    use crate::plugins::cloud::{Kind, register, title};
+    use crate::project_files::CLOUD_PLUGINS;
+    use crate::song::ModuleInstance;
+    use crate::song::plugin::{PLUGIN_EFFECT, PluginRef};
+
+    let effect = |id: &str| {
+        let mut module = ModuleInstance::new(PLUGIN_EFFECT, 9);
+        module.file.plugin = Some(Box::new(PluginRef {
+            format: "vst3".into(),
+            id: id.into(),
+            name: id.into(),
+            ..Default::default()
+        }));
+        module
+    };
+    let mut map = effect("CARRY");
+    map.file.preset_name = "General".into();
+    map.file.custom_data = Some([honeydew_audio::eqmap::MAGIC, b"x"].concat());
+    let path = format!("{CLOUD_PLUGINS}CARRY/General/General.flmpst");
+    let kind = Kind::Preset(std::sync::Arc::new(map.clone()));
+    register(&path, &title("CARRY", "General"), false, kind);
+    let mut rig = Rig::with_synth();
+    let modules = &mut rig.app.song.channels[1].rack.modules;
+    modules.extend([effect("CARRY"), effect("OTHER")]);
+    rig.app.carry_maps();
+    let modules = &rig.app.song.channels[1].rack.modules;
+    let data = |i: usize| modules[modules.len() - i].file.custom_data.clone();
+    assert_eq!((data(2), data(1)), (map.file.custom_data, None));
+}

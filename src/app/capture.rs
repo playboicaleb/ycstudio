@@ -731,6 +731,7 @@ impl HoneydewApp {
             return;
         }
         self.auto_capture.looked = now;
+        self.carry_maps();
         let Some(list) = self.recorded_list() else {
             return;
         };
@@ -784,6 +785,26 @@ impl HoneydewApp {
         if let Some((index, sound)) = next.filter(|_| self.settings.record_plugins) {
             self.auto_capture.tried.insert(sound);
             self.capture(index, Whose::Itself);
+        }
+    }
+
+    /// The effects that run here and whose plugin the user has mapped carry their map: it is what plays, with these very
+    /// settings, in the browser and for friends.
+    pub(super) fn carry_maps(&mut self) {
+        let modules = (self.song.channels.iter_mut()).flat_map(|c| &mut c.rack.modules);
+        let mut carried = false;
+        for module in modules {
+            if module.type_id == crate::song::plugin::PLUGIN_EFFECT
+                && module.file.custom_data.is_none()
+                && freeze::third_party(module)
+            {
+                carried |= crate::plugins::maps::complete(module);
+            }
+        }
+        if carried {
+            // No undo step: nothing the user did.
+            self.files.song_changed();
+            self.history.sync(&self.song);
         }
     }
 
