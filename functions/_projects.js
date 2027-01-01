@@ -3,6 +3,8 @@
 // studio leaves (`keepVersion`). `song_info.edited` says that there are changes no version has: with nobody inside, the
 // studio was closed without leaving it. A version's file and audio are blobs, as sounds are.
 
+import { fromHex, markedHash } from "./_bytes.js";
+
 const now = () => Date.now();
 const newId = () => crypto.randomUUID();
 const hex = (n) => [...crypto.getRandomValues(new Uint8Array(n))].map((x) => x.toString(16).padStart(2, "0")).join("");
@@ -77,9 +79,11 @@ export async function versions(env, id) {
 export async function oneVersion(env, song, id, blobs) {
   const [, t] = /^copy-(\d+)$/.exec(id) ?? [];
   if (t) {
-    const { results } = await env.DB.prepare("SELECT ext, data FROM song_backups WHERE song_id = ? AND created = ? ORDER BY idx").bind(song.id, Number(t)).all();
+    const { results } = await env.DB.prepare("SELECT ext, hex(data) AS data FROM song_backups WHERE song_id = ? AND created = ? ORDER BY idx").bind(song.id, Number(t)).all();
     if (!results.length) return null;
-    const bytes = new Uint8Array(await new Blob(results.map((r) => new Uint8Array(r.data))).arrayBuffer());
+    const kept = fromHex(...results.map((r) => r.data));
+    const hash = markedHash(kept);
+    const bytes = hash ? await blobs.read(hash) : kept;
     // What it played was not written down: the song's own list has most of it.
     return { ext: results[0].ext, sounds: song.sounds, bytes, name: null, created: Number(t) };
   }
