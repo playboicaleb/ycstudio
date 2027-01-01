@@ -378,9 +378,10 @@ impl HoneydewApp {
             "stop" => {
                 self.hush();
                 self.main_screen.playing = false;
-                self.audio.send(AudioCommand::Stop);
+                self.audio.send(honeydew_audio::device::AudioCommand::Stop);
                 self.stop_notes();
-                self.audio.send(AudioCommand::ResetSound);
+                self.audio
+                    .send(honeydew_audio::device::AudioCommand::ResetSound);
             }
             "starts" => return Ok(json!({ "starts": voice::starts() })),
             "keep" => {

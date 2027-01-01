@@ -1209,18 +1209,20 @@ test("a song's versions, link, cover and photo", async () => {
   const [ana, bob] = [await signUp("ana"), await signUp("beto")];
   const jpeg = new Uint8Array([0xff, 0xd8, 1, 2, 3]);
   const pic = (await ok(await ana("POST", "pictures", jpeg))).id;
-  // A first photo is the cover of the songs there were; another one takes its place where it is, not a song's own.
-  const [was, own] = [await makeSong(ana, "Antes", "a", []), await makeSong(ana, "Propia", "b", [])];
-  const cover = async (song) => (await ok(await ana("GET", `songs/${song}`))).song.cover;
-  const other = (await ok(await ana("POST", "pictures", new Uint8Array([0xff, 0xd8, 9])))).id;
-  await ok(await ana("PUT", `songs/${own}/cover`, { picture: other }));
-  const before = (await ok(await ana("POST", "pictures", new Uint8Array([0xff, 0xd8, 7])))).id;
-  const beto = await makeSong(bob, "De beto", "c", []);
-  await ok(await ana("PUT", "photo", { picture: before }));
-  assert.deepEqual([await cover(was), await cover(own)], [before, other]);
-  await ok(await ana("PUT", "photo", { picture: pic }));
-  assert.deepEqual([await cover(was), await cover(own)], [pic, other]);
-  assert.equal((await ok(await bob("GET", `songs/${beto}`))).song.cover, null);
+  {
+    // A first photo is the cover of the songs there were; another one takes its place where it is, not a song's own.
+    const [was, own] = [await makeSong(ana, "Antes", "a", []), await makeSong(ana, "Propia", "b", [])];
+    const cover = async (song) => (await ok(await ana("GET", `songs/${song}`))).song.cover;
+    const other = (await ok(await ana("POST", "pictures", new Uint8Array([0xff, 0xd8, 9])))).id;
+    await ok(await ana("PUT", `songs/${own}/cover`, { picture: other }));
+    const before = (await ok(await ana("POST", "pictures", new Uint8Array([0xff, 0xd8, 7])))).id;
+    const beto = await makeSong(bob, "De beto", "c", []);
+    await ok(await ana("PUT", "photo", { picture: before }));
+    assert.deepEqual([await cover(was), await cover(own)], [before, other]);
+    await ok(await ana("PUT", "photo", { picture: pic }));
+    assert.deepEqual([await cover(was), await cover(own)], [pic, other]);
+    assert.equal((await ok(await bob("GET", `songs/${beto}`))).song.cover, null);
+  }
   await ok(await ana("PUT", "photo", { picture: pic }));
   assert.equal((await ok(await ana("GET", "me"))).user.photo, pic);
   assert.equal((await bob("PUT", "photo", { picture: pic })).status, 404, "not theirs");
