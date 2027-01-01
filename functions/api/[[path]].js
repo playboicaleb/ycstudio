@@ -199,6 +199,7 @@ async function route(request, env, path, user, later) {
     if (id && sub === "name" && method === "PUT") return renameBeat(request, env, user, id);
     if (id && sub === "history" && method === "GET") return beatHistory(env, user, id);
   }
+  if (head === "unheard" && method === "GET") return json({ songs: await projects.unheard(env, user.id) });
   if (head === "join" && id && method === "POST") return json({ song: (await projects.join(env, user.id, id)) ?? fail(404, "Ese enlace ya no sirve. Pide uno nuevo.") });
   if (head === "pictures") {
     if (!id && method === "POST") return json({ id: (await projects.putPicture(env, user.id, new Uint8Array(await request.arrayBuffer()))) ?? fail(400, "Esa imagen no se puede usar") }, 201);
@@ -741,7 +742,7 @@ async function project(request, env, user, [, id, sub, which, act], later) {
   const reads = method === "GET" && sub !== "room" && sub !== "link";
   const song = await (reads ? readableSong : editableSong)(env, user, id);
   const files = versionFiles(env, song.owner_id);
-  const keep = async (name = null) => projects.keepVersion(env, song, await songBytes(env, id), files, { name, by: user.username });
+  const keep = async (first = false) => projects.keepVersion(env, song, await songBytes(env, id), files, { by: user.username, first });
   const version = async () => (await projects.oneVersion(env, song, which, files)) ?? fail(404, "Esa versión ya no está");
   if (sub === "people" && method === "GET") return json({ people: await projects.people(env, song) });
   if (sub === "room" && method === "GET") return json({ room: await projects.room(env, id) });
@@ -757,7 +758,7 @@ async function project(request, env, user, [, id, sub, which, act], later) {
   if (sub !== "versions") fail(404, "No existe");
   if (!which && method === "GET") return json({ song, ...(await projects.versions(env, id)), people: await projects.people(env, song) });
   // Leaving the studio, or keeping what there was when it was closed without that.
-  if (!which && method === "POST") return json({ id: await keep() }, 201);
+  if (!which && method === "POST") return json({ id: await keep((await body(request).catch(() => ({}))).first === true) }, 201);
   if (which && !act && method === "GET") {
     const { bytes, ...v } = await version();
     return json({ version: { id: which, created: v.created, name: v.name, ext: v.ext, audio: v.audio ?? null, sounds: v.sounds } });
