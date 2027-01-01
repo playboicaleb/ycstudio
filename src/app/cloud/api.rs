@@ -953,7 +953,15 @@ impl Api {
     /// What changed in the song `id` since its last version becomes one.
     pub fn keep_version(&self, id: &str) -> Result<()> {
         let url = format!("{BASE}/songs/{id}/versions");
-        send(self.client.post(url).json(&json!({}))).map(drop)
+        let mut tries = 0;
+        loop {
+            // Without it the song counts as closed without leaving it, so a stumble of the cloud is not the last word.
+            match send(self.client.post(&url).json(&json!({}))) {
+                Err(_) if tries < 2 => tries += 1,
+                done => return done.map(drop),
+            }
+            std::thread::sleep(Duration::from_secs(2));
+        }
     }
 
     /// The next song whose newest version has no audio made by this app, but those in `not`, with all it plays.

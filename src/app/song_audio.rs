@@ -31,6 +31,24 @@ pub fn render_song(
     })
 }
 
+/// The instruments of the project that only play where they are installed and have no copy in it, by name: its audio made
+/// here would be without them.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen::prelude::wasm_bindgen)]
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub fn lacks_plugins(project: &[u8]) -> String {
+    let Ok(song) = crate::flm::read(project) else {
+        return String::new();
+    };
+    let names: std::collections::BTreeSet<&str> = (song.channels.iter())
+        .flat_map(|c| &c.rack.modules)
+        .filter(|m| m.type_id == crate::song::plugin::PLUGIN_INSTRUMENT)
+        .filter(|m| crate::song::freeze::third_party(m) && m.file.custom_data.is_none())
+        .filter_map(|m| m.file.plugin.as_deref())
+        .map(|p| p.name.as_str())
+        .collect();
+    names.into_iter().collect::<Vec<_>>().join(", ")
+}
+
 /// The song of `project` with its samples. `files` by their path in the user folder, as the song has them.
 pub(super) fn prepare(project: &[u8], files: &[Entry]) -> Result<(Song, SampleCache), String> {
     let mut song = crate::flm::read(project).map_err(|e| e.to_string())?;

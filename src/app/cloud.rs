@@ -1023,7 +1023,8 @@ impl HoneydewApp {
             });
             ui.separator();
         }
-        if !self.cloud.status.is_empty() && !(whole && self.cloud.status_is_quiet()) {
+        let quiet = self.cloud.status.is_empty() || whole && self.cloud.status_is_quiet();
+        if !quiet {
             ui.horizontal(|ui| {
                 if whole && ui.button("×").clicked() {
                     self.cloud.status.clear();
@@ -1858,7 +1859,6 @@ impl HoneydewApp {
         }
     }
 
-    /// Saves the open song back to its cloud song a while after a change, like the web's autosave.
     /// Does what waits ([`Cloud::leaving`]) once no song is open: one that is closes first ([`Self::close_song`]).
     fn cloud_leave(&mut self, ctx: &egui::Context) {
         if self.cloud.leaving.is_none() {
@@ -2276,5 +2276,45 @@ mod tests {
         assert_eq!((kept.files, kept.category), (files, None));
         assert_eq!((kept.identity, kept.itself), (None, false));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+/// The library of a server of its own, for the app's tests.
+#[cfg(test)]
+pub(super) mod trial {
+    use super::*;
+
+    impl HoneydewApp {
+        pub fn trial_enter(&mut self, ctx: &egui::Context, name: &str) {
+            let api = Api::login(name.into(), "12345678".into()).unwrap();
+            (self.cloud.started, self.cloud.home) = (true, false);
+            self.cloud.signed_in(ctx, api, name.into());
+            self.cloud.home = false;
+        }
+        /// The library's part of a frame, once somebody is in it.
+        pub fn trial_frame(&mut self, ctx: &egui::Context) {
+            if self.cloud.api.is_some() {
+                self.cloud_ui(ctx);
+            }
+        }
+        pub fn trial_new(&mut self) {
+            self.cloud.unsaved_new = true;
+        }
+        pub fn trial_leave(&mut self, ctx: &egui::Context) {
+            self.leave_studio(ctx);
+        }
+        pub fn trial_open(&mut self, ctx: &egui::Context, id: &str) {
+            self.cloud.open_song(ctx, id.into());
+        }
+        pub fn trial_map(&mut self, ctx: &egui::Context, uid: &str) {
+            self.imitate(ctx, uid, None);
+        }
+        /// What is open, and whether anything is still on its way.
+        pub fn trial_state(&self) -> (Option<String>, bool, bool) {
+            let c = &self.cloud;
+            let busy = c.closing.is_some() || c.pending.is_some() || c.saving.is_some();
+            let open = c.bound.as_ref().map(|s| s.name.clone());
+            (open, c.home, busy || c.leaving.is_some())
+        }
     }
 }

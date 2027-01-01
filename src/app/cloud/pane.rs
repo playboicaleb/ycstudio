@@ -39,9 +39,11 @@ struct Said {
     restored: Option<String>,
     /// `Cerrar sesión`.
     #[serde(default)]
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     logout: bool,
     /// `Conectar a Discord`.
     #[serde(default)]
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     discord: bool,
     /// A file to keep on this Mac: its name and its bytes in base64.
     save: Option<(String, String)>,
@@ -62,6 +64,7 @@ struct Preset {
     #[serde(default)]
     fresh: bool,
     /// The id of the cloud song it is for, which opens first.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     into: Option<String>,
     /// Picked in the studio's panel: the id of the channel it is for, 0 for a new one.
     channel: Option<i32>,

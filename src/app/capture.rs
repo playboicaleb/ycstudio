@@ -543,8 +543,8 @@ impl HoneydewApp {
         let mapped = crate::plugins::maps::link(&mut self.song);
         if self.link_copies() || mapped {
             crate::plugins::copied(&self.song);
-            // No undo step: nothing the user did.
-            self.files.song_changed();
+            // No undo step and nothing to save: nothing the user did. Just looking at a song where its plugins are not
+            // made a version of it, with what stands in for them.
             self.history.sync(&self.song);
             self.rebuild_as(tick, crate::audio_link::Handover::Quiet);
         }

@@ -3503,6 +3503,7 @@ mod tests {
                     *opens += 1;
                     (!*no_device).then(|| Box::new(rec.clone()) as Box<dyn AudioSink>)
                 });
+                app.trial_frame(ctx);
             });
         }
 
@@ -4050,6 +4051,107 @@ mod tests {
         rig.frame(vec![]);
         assert!(!rig.app.main_screen.playing);
         assert!(rig.take().contains(&"Stop".to_owned()));
+    }
+
+    /// Against the library's functions on a server of their own: `YC_API=http://127.0.0.1:8799/api`, with `/ctl?sql=` to
+    /// look at its database.
+    #[test]
+    #[ignore = "needs the API, not in the repository"]
+    fn leaving_the_studio_closes_the_song() {
+        let site = "http://127.0.0.1:8799";
+        let web = reqwest::blocking::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap();
+        let sql = |q: &str| -> serde_json::Value {
+            let url = reqwest::Url::parse_with_params(&format!("{site}/ctl"), [("sql", q)]);
+            let text = web.get(url.unwrap()).send().unwrap().text().unwrap();
+            serde_json::from_str(&text).unwrap()
+        };
+        let user = format!("t{}", std::process::id());
+        let account = serde_json::json!({"username":user,"password":"12345678"});
+        web.post(format!("{site}/api/signup"))
+            .json(&account)
+            .send()
+            .unwrap();
+        fn settle(rig: &mut Rig) {
+            for _ in 0..600 {
+                rig.frame(vec![]);
+                if !rig.app.trial_state().2 {
+                    return rig.frame(vec![]);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            panic!("still busy: {:?}", rig.app.trial_state());
+        }
+        let mine = format!("SELECT id FROM users WHERE username = '{user}'");
+        let songs = || {
+            sql(&format!(
+                "SELECT name, edited IS NULL AS whole, (SELECT count(*) FROM song_versions WHERE song_id = songs.id) AS versions FROM songs JOIN song_info ON song_id = songs.id WHERE owner_id = ({mine}) ORDER BY songs.created"
+            ))
+        };
+        let row = |name: &str, versions: i32| serde_json::json!({"name":name,"whole":1,"versions":versions});
+        let mut rig = Rig::with_synth();
+        let ctx = rig.ctx.clone();
+        rig.app.trial_enter(&ctx, &user);
+        rig.app.trial_new();
+        rig.app.song.title = "Uno".into();
+        rig.app.song_edited(SongEdit::Final, 0);
+        settle(&mut rig);
+        rig.click(PLAY);
+        rig.take();
+        // Out of the studio: silent at once, saved, a version, and no song open.
+        rig.app.trial_leave(&ctx);
+        rig.frame(vec![]);
+        assert!(!rig.app.main_screen.playing);
+        assert!(rig.take().contains(&"Stop".to_owned()));
+        settle(&mut rig);
+        assert_eq!(rig.app.trial_state(), (None, true, false));
+        let kinds = |rig: &Rig| rig.app.song.channels.len();
+        let blank = kinds(&rig);
+        assert!(!rig.app.files.modified() && rig.app.song.title != "Uno");
+        assert_eq!(songs(), serde_json::json!([row("Uno", 1)]));
+        // What is typed there is held back from the studio.
+        assert!(rig.app.covered());
+        // Back in, changed, out and into another one without waiting.
+        let id = |n: &str| {
+            sql(&format!(
+                "SELECT id FROM songs WHERE name = '{n}' AND owner_id = ({mine})"
+            ))[0]["id"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        let uno = id("Uno");
+        rig.app.trial_open(&ctx, &uno);
+        settle(&mut rig);
+        assert_eq!(rig.app.trial_state(), (Some("Uno".into()), false, false));
+        assert_eq!(rig.app.song.title, "Uno");
+        rig.app
+            .add_bare_channel(ChannelKind::Synth(SynthKind::MiniSynth), 0);
+        rig.app.trial_leave(&ctx);
+        rig.app.trial_open(&ctx, &uno);
+        settle(&mut rig);
+        assert_eq!(rig.app.trial_state().0.as_deref(), Some("Uno"));
+        assert_eq!(songs(), serde_json::json!([row("Uno", 2)]));
+        // Mapping: on no song of the user's.
+        rig.app
+            .add_bare_channel(ChannelKind::Synth(SynthKind::MiniSynth), 0);
+        let uid = crate::plugins::available().first().map(|p| p.uid.clone());
+        rig.app.trial_map(&ctx, uid.as_deref().unwrap_or("none"));
+        settle(&mut rig);
+        assert_eq!(rig.app.trial_state(), (None, true, false));
+        // The plugin, where there is one, is alone on the workbench.
+        assert_eq!(kinds(&rig), blank + usize::from(uid.is_some()));
+        eprintln!("mapped: {uid:?}");
+        assert_eq!(songs(), serde_json::json!([row("Uno", 3)]));
+        // Quitting with a song open is leaving it.
+        rig.app.trial_open(&ctx, &uno);
+        settle(&mut rig);
+        rig.app
+            .add_bare_channel(ChannelKind::Synth(SynthKind::MiniSynth), 0);
+        rig.app.close_at_exit();
+        assert_eq!(songs(), serde_json::json!([row("Uno", 4)]));
     }
 
     #[test]

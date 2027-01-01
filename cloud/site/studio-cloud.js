@@ -85,6 +85,8 @@
   let going = false; // on the way out
   let gone = false; // out: this page is over
   let changed = false; // this visit saved something that no version has yet
+  let met = false; // somebody else was in, who may have saved and left
+  ycLive.listen((s) => (met ||= s.here.length > 1));
   // Closed without the way back (the tab, another address): with all of it in the cloud, that is leaving too. With
   // something still on its way no version is made, and the library asks.
   addEventListener("pagehide", () => {
@@ -99,7 +101,8 @@
   async function left(stays) {
     if (!songId || away || !songOpen) return "./";
     const page = `./?project=${encodeURIComponent(songId)}`;
-    if (readOnly) return page;
+    // Looked at and left as it was: what there was stays the current one.
+    if (readOnly || (!changed && !met)) return page;
     setStatus("Creando la versión…");
     if (!stays) await api(`songs/${encodeURIComponent(songId)}/versions`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }).catch((err) => console.warn("version:", err.message));
     return `${page}&left=1`;

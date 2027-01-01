@@ -377,6 +377,22 @@ Songs in the user's Drive too (2026-12-28): `cloud/functions/_songs.js`, `api/aw
 6y14. DONE The Mac made no previews (Caleb, 2027-01-01, build 103). The app's own list (`Cloud::library`) stays empty while
     the library's page shows it all (`whole_page`), and `hear_frame` took that for the cloud being away. Linux has no page,
     so the trial of 6y13 missed it; now tried with the page's path forced on: nothing before, both songs after.
+6y15. DONE The studio apart from the library (Caleb, 2027-01-01). Leaving used to cover the song only. `Cloud::closing`
+    (`close_song`): it is hushed, its take ends, it leaves the room, is saved, becomes a version, and the editor is blank;
+    whatever waits (`leaving`: another song, `Mapear`) goes after. The same at exit (`close_at_exit`, 12 s at most) and for
+    a song replaced in the editor (`detached`). Under the library nothing typed or played reaches the studio (`covered`).
+    `Mapear` has a workbench of its own, never a song. The app's own header is gone where the page is the whole library,
+    and a cloud that stumbled is looked for again (`look_for_cloud`).
+    Web: the way out stops the sound; a closed tab makes the version (`pagehide`); a visit that saved nothing makes none.
+    `link_maps` no longer marks the song as changed: looking at a song on a phone made a version of it with stand-ins.
+    The browser no longer keeps as a version's audio one that lacks plugins (`lacks_plugins`): the Mac makes it.
+    "Se cerró sin salir" is a banner (`waits`) and a sheet before opening, until one of the two is picked.
+    503 on recovering (song of 3 MB): versions and big copies are made by the database alone (`ofSong`, `lighten`), and
+    their parts go to the Drive one at a time (`lightenBlobs`). Such a blob's name is not the hash of its bytes.
+    Songs without a cover take the profile photo; the whole player fits any window; artists and cover on the lock screen.
+    The Mac workflow's jobs publish together without leaving a zip and a number that do not match.
+    Trial of leaving, mapping and quitting: `leaving_the_studio_closes_the_song` (ignored, needs the API at `YC_API`).
+    Tried on Linux (real app with amsynth, web build in Chromium). Not on a real Mac or iPhone.
 
 ## Task details
 
