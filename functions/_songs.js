@@ -126,7 +126,7 @@ export async function catchUp(env, user, most = 3) {
   ).bind(user.id).all();
   let left = lacking.results.length;
   for (const { id } of lacking.results.slice(0, most)) if (await mirror(env, id).catch((err) => (console.error("song copy", err.message), false))) left--;
-  const gone = await env.DB.prepare("SELECT song_id FROM drive_songs WHERE user_id = ? AND NOT EXISTS (SELECT 1 FROM songs WHERE id = song_id) LIMIT 5").bind(user.id).all();
+  const gone = await env.DB.prepare("SELECT song_id FROM drive_songs WHERE user_id = ? AND NOT EXISTS (SELECT 1 FROM songs WHERE id = song_id AND owner_id != 'nobody') LIMIT 5").bind(user.id).all();
   const access = gone.results.length && (await accessToken(env, row));
   for (const { song_id } of access ? gone.results : []) {
     const files = (await find(access, user.id, { id: song_id })).filter((f) => !f.out);
