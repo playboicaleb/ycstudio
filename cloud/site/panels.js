@@ -386,6 +386,7 @@ globalThis.ycPanels = (() => {
 
   // ---- Plugins ----
   const PC = "pc", OURS = "ours";
+  const kindOf = (p) => (p.fx ? "Efecto" : "Instrumento");
   async function plugins(at = null, fx = null) {
     const s = sheet("Plugins", { tall: true, closed: () => ycPlugins.stop() });
     s.body.innerHTML = '<p class="pn-dim">Abriendo tus plugins…</p>';
@@ -398,26 +399,38 @@ globalThis.ycPanels = (() => {
     }
     if (!s.root.isConnected) return;
     // Those of this computer and the ones that come with the app have no presets of the library: each is a row.
-    const plain = (key, name, color, list) => list.length && all.push({ key, name, color, plugin: true, kinds: [], presets: list.map((p) => ({ ...p, id: p.uid, kind: p.fx ? "Efecto" : "Instrumento" })) });
-    plain(PC, "Esta Mac", "#8f98ff", state.installed);
+    const plain = (key, name, color, list) => list.length && all.push({ key, name, color, plugin: true, kinds: [...new Set(list.map(kindOf))], presets: list.map((p) => ({ ...p, id: p.uid, kind: kindOf(p), says: p.format })) });
+    // One that is here and has copies in the library too: the real one goes before them.
+    const ending = (name) => ` ${ycPlugins.plain(name).split(/[^a-z0-9]+/).filter(Boolean).join(" ")}`;
+    const same = (a, b) => { const [x, y] = [ending(a), ending(b)]; return x.length > 1 && y.length > 1 && (x.endsWith(y) || y.endsWith(x)); };
+    all = all.map((g) => {
+      const here = state.installed.filter((p) => Boolean(p.fx) === Boolean(g.fx) && (same(p.name, g.name) || same(p.name, g.source ?? g.name)));
+      if (!here.length) return g;
+      const own = { ...g };
+      own.presets = [...here.map((p) => ({ ...p, id: p.uid, kind: null, says: ["El plugin de tu Mac", p.format].filter(Boolean).join(" · "), here: true, group: own })), ...g.presets];
+      return own;
+    });
+    plain(PC, "Tu Mac", "#8f98ff", state.installed);
     plain(OURS, "De YC Studio", "#e0294a", state.ours);
     // On a voice it is an effect that is looked for.
     const voiced = fx ?? trackOf(state.channel)?.kind === "voice";
-    all.sort((a, b) => Boolean(a.plugin) - Boolean(b.plugin) || (voiced ? b.fx - a.fx : a.fx - b.fx) || 0);
+    // All that is installed on this computer comes first, whatever was mapped.
+    all.sort((a, b) => (b.key === PC) - (a.key === PC) || Boolean(a.plugin) - Boolean(b.plugin) || (voiced ? b.fx - a.fx : a.fx - b.fx) || 0);
     if (!all.length) {
       s.body.innerHTML = '<p class="pn-dim">Todavía no tienes plugins. En la app de Mac, abre la Biblioteca y toca Plugins para agregar los tuyos.</p>';
       return;
     }
     const last = recent().map((id) => all.find((g) => g.presets.some((p) => p.id === id))).find(Boolean);
     let g = all.find((x) => at && x.name.toLowerCase() === at.toLowerCase()) ?? all.find((x) => at && x.source?.toLowerCase() === at.toLowerCase()) ?? (fx === null && !voiced ? last : null) ?? all[0];
-    let kind = null, query = "", shown = 60, picked = null;
+    const first = (x) => (x.plugin && x.kinds.length > 1 && (voiced || fx === false) ? (voiced ? "Efecto" : "Instrumento") : null);
+    let kind = first(g), query = "", shown = 60, picked = null;
     s.body.innerHTML = `<label class="pn-find">${ICON.find}<input type="search" placeholder="Buscar plugin o preset" autocomplete="off" aria-label="Buscar plugin o preset"></label><div class="base"><nav class="pn-tiles" aria-label="Plugins"></nav><nav class="pn-chips" aria-label="Categorías"></nav></div><div class="rows"></div>`;
     const [rows, input] = [s.body.querySelector(".rows"), s.body.querySelector("input")];
     const words = () => ycPlugins.plain(query).split(/\s+/).filter(Boolean);
     const list = () => {
       const w = words();
       if (!w.length) return g.presets.filter((p) => !kind || p.kind === kind);
-      return all.flatMap((x) => x.presets.map((p) => [x, p])).filter(([x, p]) => { const t = ycPlugins.plain(`${p.name} ${p.kind} ${x.name}`); return w.every((v) => t.includes(v)); }).map(([, p]) => p);
+      return all.flatMap((x) => x.presets.map((p) => [x, p])).filter(([x, p]) => { const t = ycPlugins.plain(`${p.name} ${p.kind} ${x.name}`); return w.every((v) => t.includes(v)); }).map(([, p]) => p).filter((p, i, found) => found.findIndex((q) => q.id === p.id) === i);
     };
     const groupOf = (p) => p.group ?? all.find((x) => x.plugin && x.presets.includes(p));
     const find = (id) => all.flatMap((x) => x.presets).find((p) => p.id === id);
@@ -430,8 +443,8 @@ globalThis.ycPanels = (() => {
       const found = list();
       rows.innerHTML = found.slice(0, shown).map((p) => {
         const x = groupOf(p);
-        const heard = x.plugin || x.fx ? tile(x) : `<button class="pn-pb" data-do="play" data-id="${esc(p.id)}" data-yp-play="${esc(p.id)}" aria-label="Oír ${esc(p.name)}">${ICON.play}</button>`;
-        return `<div class="pn-item">${heard}${say(p.name, searching ? [x.name, p.kind].filter(Boolean).join(" · ") : p.kind || x.says || x.name)}<button class="pn-add" data-do="add" data-id="${esc(p.id)}" aria-label="Agregar ${esc(p.name)}">${ICON.plus}</button></div>`;
+        const heard = x.plugin || x.fx || p.here ? tile(x.plugin ? { ...x, name: p.name } : x) : `<button class="pn-pb" data-do="play" data-id="${esc(p.id)}" data-yp-play="${esc(p.id)}" aria-label="Oír ${esc(p.name)}">${ICON.play}</button>`;
+        return `<div class="pn-item">${heard}${say(p.name, searching ? [p.here ? null : x.name, p.kind, p.says].filter(Boolean).join(" · ") : x.plugin || p.here ? p.says || p.kind : p.kind || x.says || x.name)}<button class="pn-add" data-do="add" data-id="${esc(p.id)}" aria-label="Agregar ${esc(p.name)}">${ICON.plus}</button></div>`;
       }).join("") || `<p class="pn-dim">${searching ? "Nada se llama así." : "Este plugin no tiene presets guardados."}</p>`;
       if (top) s.body.scrollTop = 0;
       ycPlugins.remark();
@@ -441,7 +454,7 @@ globalThis.ycPanels = (() => {
     });
     input.addEventListener("input", () => { query = input.value; shown = 60; draw(); });
     s.on = (what, b) => {
-      if (what === "plugin") { g = all.find((x) => x.key === b.dataset.key); kind = null; shown = 60; draw(); return s.body.querySelector(".pn-tiles .on")?.scrollIntoView({ block: "nearest", inline: "center" }); }
+      if (what === "plugin") { g = all.find((x) => x.key === b.dataset.key); kind = first(g); shown = 60; draw(); return s.body.querySelector(".pn-tiles .on")?.scrollIntoView({ block: "nearest", inline: "center" }); }
       if (what === "kind") { kind = b.dataset.kind || null; shown = 60; return draw(); }
       if (what === "take") { s.close(); return add(picked); }
       const p = find(b.dataset.id);
@@ -460,7 +473,7 @@ globalThis.ycPanels = (() => {
     if (!p) return;
     const on = g.fx || p.fx ? trackOf(state.channel) : null;
     try {
-      if (g.plugin) await act({ do: "plugin", uid: p.uid, channel: on?.id ?? 0 });
+      if (g.plugin || p.here) await act({ do: "plugin", uid: p.uid, channel: on?.id ?? 0 });
       else {
         keep("yc-recent", [p.id, ...recent().filter((id) => id !== p.id)].slice(0, 12));
         tools.toast(`Poniendo ${p.name}…`);

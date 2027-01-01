@@ -276,7 +276,7 @@ impl HoneydewApp {
         let installed: Vec<_> = (crate::plugins::available().into_iter())
             .map(|p| {
                 let instrument = p.kind == crate::plugins::PluginKind::Instrument;
-                json!({ "uid": p.uid, "name": p.name, "fx": !instrument })
+                json!({ "uid": p.uid, "name": p.name, "format": p.format, "fx": !instrument })
             })
             .collect();
         let ours: Vec<_> = (crate::plugins::builtin::all().iter())
