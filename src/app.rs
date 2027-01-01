@@ -2082,6 +2082,9 @@ impl HoneydewApp {
             }
         }
         self.hidden = true;
+        // The page may never show again: what changed goes to the cloud now.
+        #[cfg(target_arch = "wasm32")]
+        self.files.keep_recent(&self.song, f64::INFINITY, true);
     }
 
     /// The song has changes its file does not hold: the web page asks before it is closed or reloaded (`lib.rs`'s
@@ -2168,15 +2171,30 @@ fn setup_context(ctx: &egui::Context) {
     ctx.options_mut(|o| o.zoom_with_keyboard = false);
 }
 
+/// What the keyboard says.
+#[cfg(desktop)]
+fn is_typed(event: &egui::Event) -> bool {
+    use egui::Event::{Copy, Cut, Ime, Key, Paste, Text};
+    matches!(event, Key { .. } | Text(_) | Ime(_) | Copy | Cut | Paste(_))
+}
+
 impl eframe::App for HoneydewApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         #[cfg(target_os = "android")]
         crate::android_text::begin_frame(ctx);
         let sound_mode = self.settings.sound_mode;
         let low_latency = self.settings.low_latency;
+        // What is typed in the library is not for the studio under it: its Space would play the song.
+        #[cfg(desktop)]
+        let typed: Vec<egui::Event> = match self.covered() {
+            true => ctx.input_mut(|i| i.events.extract_if(.., |e| is_typed(e)).collect()),
+            false => Vec::new(),
+        };
         self.frame(ctx, |song, samples| {
             open_device_with_mode(song, samples, buffer_mode(sound_mode, low_latency))
         });
+        #[cfg(desktop)]
+        ctx.input_mut(|i| i.events.extend(typed));
         #[cfg(target_os = "android")]
         crate::android_text::end_frame(ctx);
         #[cfg(desktop)]
@@ -2258,9 +2276,7 @@ impl HoneydewApp {
     fn exit(&mut self) {
         // A cloud save cut short here is tried again at the next start.
         #[cfg(desktop)]
-        if self.cloud.is_saving() {
-            self.files.song_changed();
-        }
+        self.close_at_exit();
         // What the recent state has not taken yet, written before the app goes (#72).
         self.files.keep_recent(&self.song, f64::INFINITY, true);
         #[cfg(not(target_arch = "wasm32"))]
@@ -2322,6 +2338,10 @@ impl HoneydewApp {
         // fails tries again a second later (Honeydew change). The web starts audio only from a gesture.
         let failed = snapshot.as_ref().is_some_and(|s| s.stream_failed);
         let retries = failed && !cfg!(target_arch = "wasm32");
+        // A plugin on the workbench is played from its own window, where no click is this one's.
+        #[cfg(desktop)]
+        let retries = retries || self.on_workbench();
+        let failed = failed || retries;
         let rerouted = retries && self.now >= self.reopen_at;
         if !self.audio.running() && (rerouted || ctx.input(|i| audio_gesture(i, START_ON_RELEASE)))
         {
@@ -2357,6 +2377,8 @@ impl HoneydewApp {
         // (its tap, Space) go out after its reset. A Stop or an arming in this frame starts nothing.
         let start_armed = self.main_screen.armed && !self.main_screen.playing;
         self.audio.hold_notes(true);
+        #[cfg(desktop)]
+        let hidden = hidden || self.covered();
         self.midi_input(
             ctx,
             hidden,
@@ -2371,9 +2393,9 @@ impl HoneydewApp {
         if matches!(self.calibration, Some(input::Calibrating::Running(_))) {
             self.main_screen.playing = false;
         }
-        // The library covers the song: it stops, a take with it. A beat listened to there plays on.
+        // The library covers the song: it stops, a take with it.
         #[cfg(desktop)]
-        if self.cloud.home && self.listen.is_none() {
+        if self.cloud.home {
             self.main_screen.playing = false;
         }
         // A call, another app taking the sound, or the app leaving the screen ended Android's take there and then

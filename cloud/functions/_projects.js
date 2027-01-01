@@ -185,7 +185,14 @@ export async function setCover(env, user, song, id) {
 }
 export async function setPhoto(env, user, id) {
   const pic = await mine(env, user, id);
-  if (pic) await env.DB.prepare("INSERT INTO user_info (user_id, photo) VALUES (?1, ?2) ON CONFLICT (user_id) DO UPDATE SET photo = ?2").bind(user, pic.id).run();
+  if (pic) {
+    // The songs with no picture of their own take it: those with none, and those with the photo there was.
+    const old = await photo(env, user);
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO user_info (user_id, photo) VALUES (?1, ?2) ON CONFLICT (user_id) DO UPDATE SET photo = ?2").bind(user, pic.id),
+      env.DB.prepare("INSERT INTO song_info (song_id, cover) SELECT id, ?2 FROM songs WHERE owner_id = ?1 ON CONFLICT (song_id) DO UPDATE SET cover = ?2 WHERE cover IS NULL OR cover = ?3").bind(user, pic.id, old),
+    ]);
+  }
   return Boolean(pic);
 }
 export const photo = async (env, user) => (await env.DB.prepare("SELECT photo FROM user_info WHERE user_id = ?").bind(user).first())?.photo ?? null;

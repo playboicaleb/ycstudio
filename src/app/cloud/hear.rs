@@ -107,7 +107,7 @@ impl HoneydewApp {
             return hearing.stop();
         }
         // Until the plugins are known, every one of them seems to be missing.
-        let waits = cloud.version_due || cloud.versioning.is_some() || cloud.saving.is_some();
+        let waits = cloud.closing.is_some() || cloud.saving.is_some();
         if waits || plugins::scanning() {
             return;
         }

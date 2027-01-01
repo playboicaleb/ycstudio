@@ -37,6 +37,12 @@ struct Said {
     create: Option<String>,
     /// The cloud song with this id went back to an earlier version: what the editor has of it is the past.
     restored: Option<String>,
+    /// `Cerrar sesión`.
+    #[serde(default)]
+    logout: bool,
+    /// `Conectar a Discord`.
+    #[serde(default)]
+    discord: bool,
     /// A file to keep on this Mac: its name and its bytes in base64.
     save: Option<(String, String)>,
     /// The cloud does not answer.
@@ -55,6 +61,8 @@ struct Preset {
     /// For a new song, not the open one.
     #[serde(default)]
     fresh: bool,
+    /// The id of the cloud song it is for, which opens first.
+    into: Option<String>,
     /// Picked in the studio's panel: the id of the channel it is for, 0 for a new one.
     channel: Option<i32>,
     files: Vec<(String, String)>,
@@ -124,6 +132,19 @@ impl Cloud {
         #[cfg(target_os = "macos")]
         if self.whole_page() {
             self.pane.waiting = Some(format!("ycPane.project({})", serde_json::Value::from(id)));
+        }
+    }
+
+    /// The song `id` closed: the page shows what there is of it now, where it has it.
+    #[cfg_attr(
+        not(target_os = "macos"),
+        expect(unused_variables, clippy::unused_self)
+    )]
+    pub(super) fn page_left(&self, id: &str) {
+        #[cfg(target_os = "macos")]
+        if let Some(page) = &self.pane.page {
+            let id = serde_json::Value::from(id);
+            page.run(&format!("globalThis.ycPane?.left?.({id})"));
         }
     }
 
@@ -279,7 +300,10 @@ impl HoneydewApp {
         // The page is over all that the app draws: a question, or a menu over the song, goes before it.
         let asks = match cloud.pane.over {
             true => !self.nav.overlays.is_empty(),
-            false => matches!(self.nav.overlays.last(), Some(Overlay::Message { .. })),
+            false => {
+                self.discord.open
+                    || matches!(self.nav.overlays.last(), Some(Overlay::Message { .. }))
+            }
         };
         let at = at.filter(|_| !asks);
         let pane = &mut cloud.pane;
@@ -317,13 +341,19 @@ impl HoneydewApp {
         page.show(bounds);
         if let Some(shows) = pane.shows {
             // The page covers the app's own words.
-            let opening = match cloud.status.starts_with(super::OPENING) {
-                true => cloud.status.as_str(),
-                false => "",
+            let closing = (cloud.closing.is_some() && cloud.home).then(|| cloud.bound.as_ref());
+            let opening = match closing {
+                _ if cloud.status.starts_with(super::OPENING) => cloud.status.clone(),
+                Some(Some(song)) => format!("Guardando «{}»…", song.name),
+                Some(None) => "Guardando…".into(),
+                None => String::new(),
             };
             if pane.opening != opening {
-                opening.clone_into(&mut pane.opening);
-                page.run(&format!("ycPane.opening?.({})", serde_json::json!(opening)));
+                // The song that closes is not one that somebody forgot in the studio.
+                let id = closing.flatten().map(|song| song.id.as_str());
+                let said = serde_json::json!([opening, id]);
+                page.run(&format!("ycPane.opening?.(...{said})"));
+                pane.opening = opening;
             }
             if let Some(script) = pane.waiting.take() {
                 page.run(&script);
@@ -349,6 +379,7 @@ impl HoneydewApp {
         }
         if said.away && !self.cloud.page_away {
             self.cloud.page_away = true;
+            self.cloud.away_until = ctx.input(|i| i.time) + super::AWAY_SECS;
             self.cloud.show_tab(ctx, Tab::Projects);
         }
         if let Some(id) = said.restored
@@ -374,7 +405,7 @@ impl HoneydewApp {
             match &self.cloud.bound {
                 // It is the one in the editor, with what it may not have saved yet.
                 Some(song) if song.id == id && song.drive.is_none() => {
-                    self.cloud.home = false;
+                    self.cloud.back_to_song();
                     if let Some((_, voice)) = self.cloud.voice_into.take() {
                         crate::app::panels::voice(voice);
                     }
@@ -386,6 +417,15 @@ impl HoneydewApp {
         if said.create.as_deref() == Some("beat") {
             self.cloud.leaving = Some(Action::Beat);
             self.cloud_leave(ctx);
+        }
+        if said.logout
+            && let Some(api) = self.cloud.api.clone()
+        {
+            self.cloud
+                .start(ctx, move || api.logout().map(|()| Reply::Logout));
+        }
+        if said.discord {
+            self.discord.press(ctx);
         }
         if let Some((name, data)) = said.save {
             self.keep_file(&name, &data);
@@ -426,7 +466,7 @@ impl HoneydewApp {
     fn beat_for(&mut self, ctx: &egui::Context, id: String, beat: Vec<u8>) {
         if self.cloud.bound.as_ref().is_some_and(|song| song.id == id) {
             self.cloud.beats.push(beat);
-            self.cloud.home = false;
+            self.cloud.back_to_song();
             return;
         }
         self.cloud.beat_into = Some((id.clone(), beat));
@@ -460,7 +500,10 @@ impl HoneydewApp {
             }
         };
         self.files.list_mapped();
-        if preset.fresh {
+        if let Some(id) = preset.into {
+            self.cloud.preset_into = Some((id.clone(), path));
+            self.cloud.open_song(ctx, id);
+        } else if preset.fresh || self.cloud.home {
             self.cloud.leaving = Some(Action::FromPlugin(preset.name, path));
             self.cloud_leave(ctx);
         } else {
@@ -468,7 +511,6 @@ impl HoneydewApp {
                 self.panel_place(channel);
             }
             self.files.use_plugin(path);
-            self.cloud.home = false;
         }
     }
 }

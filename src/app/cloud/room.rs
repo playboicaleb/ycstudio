@@ -207,7 +207,7 @@ impl HoneydewApp {
             self.cloud.lived |= status.here.len() > 1;
         }
         // Leaving is `leave_room`'s, before the version; any other way out is at once.
-        if here == song || (song.is_none() && self.cloud.version_due) {
+        if here == song || (song.is_none() && self.cloud.closing.is_some()) {
             return;
         }
         self.cloud.room = None;

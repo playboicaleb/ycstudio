@@ -18,6 +18,10 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 const AUTOSAVE_SECS: f64 = 15.;
 /// How long after a recorded plugin did not go up it is tried again.
 const RETRY_SECS: f64 = 60.;
+/// How often the cloud is asked whether it is back.
+const AWAY_SECS: f64 = 60.;
+/// How long quitting waits for the open song to reach the cloud. What does not get there goes at the next start.
+const EXIT_WAIT: std::time::Duration = std::time::Duration::from_secs(12);
 
 enum Reply {
     Login(Api, String),
@@ -78,7 +82,6 @@ enum Action {
     /// Saves the open song as a new one of the cloud, then does what waits.
     Copy,
     Editor,
-    Save,
     /// The save that failed is tried again.
     Retry,
     /// The installed plugin with this uid on a new track, to be recorded: for a friend's request, if any.
@@ -96,9 +99,20 @@ pub(super) const TRIAL: usize = 30;
 /// The room of a bank's button beside its instrument.
 const BANK_BUTTONS: f32 = 150.;
 
+/// The open song on its way out: what it lacks goes to the cloud, its version is made, and the library is left with no
+/// song open. Until then it is still here, to go back to.
+#[derive(Clone, Copy, Default)]
+struct Closing {
+    /// Left by the user: its changes become a version. One that an earlier run closed on does not, and the library asks.
+    version: bool,
+    /// It no longer sounds.
+    hushed: bool,
+}
+
 /// `Imitar plugin de PC`: a plugin on a track of its own while the user looks for the sound to record.
 struct Imitating {
     channel: i32,
+    plugin: String,
     name: String,
     request: Option<Request>,
     /// The plugin's state says the name of the preset it is in.
@@ -164,10 +178,9 @@ pub(super) struct Cloud {
     failed: bool,
     /// The cloud's copy of the open song has clips: one without any never replaces it.
     had_clips: bool,
-    /// What replaces the open song once its changes are in the cloud: `Open`, `New` or `Beat`.
+    /// What the library does once no song is open: `Open`, `New`, `Beat`, `Imitate`.
     leaving: Option<Action>,
-    /// The song was left: once it is saved, this visit becomes a version of its cloud song.
-    version_due: bool,
+    closing: Option<Closing>,
     /// The room of the open song, with the others who have it open.
     room: Option<room::Room>,
     /// Somebody else has been in the open song since this app opened it: the cloud's copy may be one of theirs.
@@ -178,6 +191,8 @@ pub(super) struct Cloud {
     hearing: hear::Hearing,
     /// The cloud is away, so the library is the user's Drive, which the page cannot show here.
     page_away: bool,
+    /// When to look whether it is back.
+    away_until: f64,
     /// The cloud song the files know ([`HoneydewApp::keep_cloud_song`]): its id and date, or empty for a new one.
     known: Option<(String, i64)>,
     /// The window's title as shown.
@@ -199,6 +214,8 @@ pub(super) struct Cloud {
     /// The voice preset for the cloud song with this id, once it is open.
     #[cfg_attr(not(target_os = "macos"), expect(dead_code))]
     voice_into: Option<(String, String)>,
+    /// The recorded preset for the cloud song with this id, once it is open.
+    preset_into: Option<(String, PathBuf)>,
     generation: u64,
     request_generation: u64,
     save_generation: u64,
@@ -434,11 +451,42 @@ fn civil(z: i64) -> (i64, u32, u32) {
 
 impl Cloud {
     pub fn detached(&mut self) {
+        // Another song took its place inside the editor: that is leaving it too.
+        if let Some(song) = self.bound.take()
+            && self.saving.is_none()
+        {
+            self.keep_version(song);
+        }
         (self.failed, self.had_clips) = (false, false);
         self.bound = None;
         self.unsaved_new = false;
         self.ready = None;
         self.generation = self.generation.wrapping_add(1);
+    }
+
+    /// What changed in `song` since its last version becomes one, in the background.
+    fn keep_version(&self, song: SongInfo) {
+        let Some(api) = self.api.clone() else { return };
+        if song.access == "read" || song.drive.is_some() {
+            return;
+        }
+        std::thread::spawn(move || {
+            if let Err(err) = api.keep_version(&song.id) {
+                eprintln!("version: {err}");
+            }
+        });
+    }
+
+    /// A song of the cloud, or one that is to be.
+    fn has_song(&self) -> bool {
+        self.bound.is_some() || self.unsaved_new
+    }
+
+    /// Back in the song that is open, or still closing.
+    fn back_to_song(&mut self) {
+        (self.home, self.closing, self.versioning) = (false, None, None);
+        // Left already, for the others: it goes in again.
+        self.room = None;
     }
 
     fn start<E: std::fmt::Display>(
@@ -541,6 +589,14 @@ impl Cloud {
                     {
                         std::thread::spawn(move || api.catch_up());
                     }
+                    if !list.drive
+                        && self.page_away
+                        && self.api.as_ref().is_some_and(|api| !api.drive_only())
+                    {
+                        // The cloud is back: a page of its own again, as the old one shows the Drive.
+                        self.page_away = false;
+                        self.pane = pane::Pane::default();
+                    }
                     self.library = Some(list);
                 }
                 Ok(Reply::Plugins(plugins)) => self.plugins = Some(plugins),
@@ -565,6 +621,7 @@ impl Cloud {
                         unsaved_new: self.unsaved_new,
                         had_clips: self.had_clips,
                         known: self.known.take(),
+                        closing: self.closing.take(),
                         ..Self::default()
                     };
                 }
@@ -624,6 +681,9 @@ impl Cloud {
                     if self.generation == self.save_generation {
                         self.bound = Some(song);
                         self.unsaved_new = false;
+                    } else {
+                        // Another song took its place while it was being saved.
+                        self.keep_version(song);
                     }
                     polled.saved = explicit;
                     polled.kept = true;
@@ -645,8 +705,10 @@ impl Cloud {
 }
 
 impl Cloud {
-    pub(super) fn is_saving(&self) -> bool {
-        self.saving.is_some()
+    /// The status is nothing that the library's page does not say, or that the user has to read.
+    fn status_is_quiet(&self) -> bool {
+        let quiet = ["Abriendo…", "Conectando…", "Guardado en "];
+        self.status.is_empty() || quiet.iter().any(|q| self.status.starts_with(q))
     }
 
     /// Whether the open song saves to the cloud by itself.
@@ -741,7 +803,8 @@ impl Cloud {
 impl HoneydewApp {
     /// The Biblioteca, shown first at every launch.
     pub(super) fn cloud_ui(&mut self, ctx: &egui::Context) {
-        if !self.cloud.started {
+        let starts = !self.cloud.started;
+        if starts {
             self.cloud.started = true;
             self.cloud.home = true;
             if let Some(token) = load_session() {
@@ -756,6 +819,10 @@ impl HoneydewApp {
             self.cloud.bound = serde_json::from_str(kept).ok();
             self.cloud.unsaved_new = kept.is_empty();
             self.cloud.had_clips = self.cloud.bound.is_some() && has_clips(&self.song);
+        }
+        // What the last run closed on goes to the cloud, and the library starts with nothing open.
+        if starts && self.files.modified() {
+            self.cloud.closing = Some(Closing::default());
         }
         let polled = self.cloud.poll(ctx);
         if let Some((name, data)) = polled.sound {
@@ -781,17 +848,25 @@ impl HoneydewApp {
         if self.cloud.ready.is_some() && self.cloud.leaving.is_none() {
             self.cloud.leaving = Some(Action::Open);
         }
+        if self.cloud.imitating.is_some() {
+            // Of a workbench, nothing is kept.
+            self.files.saved();
+        }
+        self.look_for_cloud(ctx);
         self.room_frame(ctx);
+        self.close_song(ctx);
         self.cloud_leave(ctx);
         self.cloud_autosave(ctx);
-        self.leave_version(ctx);
         self.hear_frame(ctx);
         self.keep_cloud_song();
         self.show_saved(ctx);
         self.auto_capture(ctx);
         self.bank_frame(ctx);
+        if self.cloud.home && self.cloud.imitating.is_some() {
+            return self.workbench_ui(ctx);
+        }
         if !self.cloud.home {
-            self.imitating_ui(ctx);
+            self.recording_ui(ctx);
             if matches!(self.nav.overlays.last(), Some(Overlay::MainMenu(_))) {
                 let others = self.others_here();
                 if !others.is_empty() {
@@ -818,10 +893,7 @@ impl HoneydewApp {
                             #[cfg(any(target_os = "macos", target_os = "linux"))]
                             self.discord.button(ui);
                             if ui.button("‹ Salir").clicked() {
-                                self.cloud.home = true;
-                                self.cloud.version_due = true;
-                                let folder = self.cloud.folder.clone();
-                                self.cloud.list(ctx, folder);
+                                self.leave_studio(ctx);
                             }
                         });
                     });
@@ -830,6 +902,8 @@ impl HoneydewApp {
         }
         let screen = ctx.content_rect();
         let mut action = None;
+        // The page is the whole library: nothing of the app's around it.
+        let margin = if self.only_page() { 0. } else { 16. };
         egui::Area::new("cloud library".into())
             .fixed_pos(screen.min)
             .order(egui::Order::Foreground)
@@ -838,10 +912,11 @@ impl HoneydewApp {
                 ui.set_max_size(screen.size());
                 egui::Frame::new()
                     .fill(ui.visuals().panel_fill)
-                    .inner_margin(16.)
+                    .inner_margin(margin)
                     .show(ui, |ui| {
-                        ui.set_min_size(screen.size() - egui::vec2(32., 32.));
-                        ui.set_max_size(screen.size() - egui::vec2(32., 32.));
+                        let room = screen.size() - egui::Vec2::splat(2. * margin);
+                        ui.set_min_size(room);
+                        ui.set_max_size(room);
                         action = self.library_ui(ui, ctx);
                     });
             });
@@ -858,23 +933,20 @@ impl HoneydewApp {
             }
             Some(Action::Discard) => {
                 self.files.saved();
-                self.cloud_leave(ctx);
+                self.cloud.failed = false;
+                self.cloud.status.clear();
             }
-            Some(Action::Copy) => {
-                self.keep_as_new();
-                self.cloud_leave(ctx);
-            }
+            Some(Action::Copy) => self.keep_as_new(),
             Some(Action::Editor) => {
                 // A blank song begun in the editor is saved as one made with `+ Nuevo`.
                 self.cloud.unsaved_new |= self.cloud.bound.is_none()
                     && self.files.song_file().is_none()
                     && !self.files.modified();
-                self.cloud.home = false;
+                self.cloud.back_to_song();
             }
-            Some(Action::Save) => self.cloud_save(ctx, true),
             Some(Action::Retry) => {
                 self.cloud.failed = false;
-                self.cloud_leave(ctx);
+                self.cloud.status.clear();
             }
             Some(Action::Install) => self.install_plugin(),
             Some(Action::Imitate(uid, request)) => self.imitate(ctx, &uid, request),
@@ -926,29 +998,38 @@ impl HoneydewApp {
     fn library_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) -> Option<Action> {
         let mut action = None;
         let busy = self.cloud.pending.is_some();
-        ui.horizontal(|ui| {
-            ui.heading(option_env!("YC_PREVIEW").unwrap_or("YC Studio"));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Ir al editor ›").clicked() {
-                    action = Some(Action::Editor);
-                }
-                #[cfg(any(target_os = "macos", target_os = "linux"))]
-                self.discord.button(ui);
-                if let Some(api) = self.cloud.api.clone() {
-                    if ui
-                        .add_enabled(!busy, egui::Button::new("Cerrar sesión"))
-                        .clicked()
-                    {
-                        self.cloud
-                            .start(ctx, move || api.logout().map(|()| Reply::Logout));
+        let whole = self.cloud.whole_page();
+        // The page has its own.
+        if !whole {
+            ui.horizontal(|ui| {
+                ui.heading(option_env!("YC_PREVIEW").unwrap_or("YC Studio"));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("Ir al editor ›").clicked() {
+                        action = Some(Action::Editor);
                     }
-                    ui.label(format!("@{}", self.cloud.account));
-                }
+                    #[cfg(any(target_os = "macos", target_os = "linux"))]
+                    self.discord.button(ui);
+                    if let Some(api) = self.cloud.api.clone() {
+                        if ui
+                            .add_enabled(!busy, egui::Button::new("Cerrar sesión"))
+                            .clicked()
+                        {
+                            self.cloud
+                                .start(ctx, move || api.logout().map(|()| Reply::Logout));
+                        }
+                        ui.label(format!("@{}", self.cloud.account));
+                    }
+                });
             });
-        });
-        ui.separator();
-        if !self.cloud.status.is_empty() {
-            ui.label(&self.cloud.status);
+            ui.separator();
+        }
+        if !self.cloud.status.is_empty() && !(whole && self.cloud.status_is_quiet()) {
+            ui.horizontal(|ui| {
+                if whole && ui.button("×").clicked() {
+                    self.cloud.status.clear();
+                }
+                ui.label(&self.cloud.status);
+            });
         }
         for job in &self.mappings {
             let (stage, progress) = job.mapping.progress();
@@ -986,7 +1067,9 @@ impl HoneydewApp {
             }
             return action;
         };
-        if self.cloud.leaving.is_some() {
+        if let Some(closing) = self.cloud.closing
+            && (self.cloud.failed || !closing.version || !whole)
+        {
             ui.add_space(16.);
             let title = self.song.title.trim();
             let title = if title.is_empty() {
@@ -994,7 +1077,7 @@ impl HoneydewApp {
             } else {
                 title
             };
-            if self.cloud.saving.is_some() {
+            if !self.cloud.failed {
                 ui.label(format!("Guardando «{title}»…"));
                 ui.spinner();
                 return action;
@@ -1011,8 +1094,9 @@ impl HoneydewApp {
                 if ui.button("Seguir sin guardar").clicked() {
                     action = Some(Action::Discard);
                 }
-                if ui.button("Cancelar").clicked() {
+                if ui.button("Volver al studio").clicked() {
                     (self.cloud.leaving, self.cloud.ready) = (None, None);
+                    self.cloud.back_to_song();
                 }
             });
             return action;
@@ -1046,24 +1130,9 @@ impl HoneydewApp {
                 }
             }
         }
-        if let Some(song) = self.cloud.bound.clone() {
-            ui.horizontal(|ui| {
-                ui.label(format!(
-                    "Abierto: «{}»  ·  {}",
-                    song.name,
-                    self.save_state()
-                ));
-                let idle = self.cloud.saving.is_none();
-                if song.access != "read"
-                    && ui
-                        .add_enabled(idle, egui::Button::new("Guardar ahora"))
-                        .clicked()
-                {
-                    action = Some(Action::Save);
-                }
-            });
+        if !whole {
+            ui.separator();
         }
-        ui.separator();
         if self.cloud.tab == Tab::Plugins {
             return self.plugins_ui(ui, ctx, busy).or(action);
         }
@@ -1433,11 +1502,19 @@ impl HoneydewApp {
         }
     }
 
-    /// Puts plugin `uid` on a track of its own with its window open, for the user to find the sound to record.
+    /// Maps plugin `uid` on a workbench of its own, once no song is open: none of the user's has it on a track.
     fn imitate(&mut self, ctx: &egui::Context, uid: &str, request: Option<Request>) {
+        self.cloud.home = true;
+        self.cloud.leaving = Some(Action::Imitate(uid.to_owned(), request));
+        self.cloud_leave(ctx);
+    }
+
+    /// Puts plugin `uid` on a track of the workbench with its window open, for the user to find the sound to record.
+    fn set_workbench(&mut self, ctx: &egui::Context, uid: &str, request: Option<Request>) {
         if let Some((channel, name)) = self.plugin_track(ctx, uid, ChannelKind::Instrument) {
             self.cloud.imitating = Some(Imitating {
                 channel,
+                plugin: name.clone(),
                 // One that only the user can name has no name until then.
                 name: request.as_ref().map(|_| name).unwrap_or_default(),
                 request,
@@ -1485,7 +1562,6 @@ impl HoneydewApp {
             .map_or("Plugin", |m| m.title())
             .to_owned();
         channel.name = title.clone();
-        self.cloud.home = false;
         self.song = song;
         self.selected_channel = index;
         self.song_edited(SongEdit::Final, 0);
@@ -1494,91 +1570,119 @@ impl HoneydewApp {
         Some((id, title))
     }
 
-    /// The strip over the editor while a plugin is being imitated: its name, `Grabar` and `Cancelar`.
-    fn imitating_ui(&mut self, ctx: &egui::Context) {
-        let recording = self.capturing().map(|(name, done)| (name.to_owned(), done));
-        let mut answer = None;
-        let mut picked = None;
+    /// Over the song: what is being recorded of it, and what goes to the account.
+    fn recording_ui(&self, ctx: &egui::Context) {
+        let line = match self.capturing() {
+            Some((name, done)) => format!("Grabando «{name}» {:.0}%", 100. * done),
+            None if self.cloud.uploading.is_some() => {
+                "Subiendo a tu cuenta el plugin grabado…".into()
+            }
+            None => return,
+        };
         egui::Area::new("imitar plugin".into())
             .anchor(egui::Align2::CENTER_TOP, [0., 8.])
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
-                // The area is as wide as what it last showed, which may be nothing: a line stays one.
-                let one_line =
-                    |ui: &mut egui::Ui| ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                if let Some(at) = &mut self.cloud.imitating {
-                    egui::Frame::popup(ui.style()).show(ui, |ui| {
-                        one_line(ui);
-                        if let Some(asked) = &at.request {
-                            ui.label(format!("@{}: “{}”", asked.username, asked.note));
-                            ui.label("Elige el preset en el plugin y escribe su nombre aquí.");
-                            ui.horizontal(|ui| {
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut at.name).desired_width(180.),
-                                );
-                                if ui.button("Grabar").clicked() {
-                                    answer = Some(true);
-                                }
-                                if ui.button("Cancelar").clicked() {
-                                    answer = Some(false);
-                                }
-                            });
-                            return;
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    // The area is as wide as what it last showed, which may be nothing: a line stays one.
+                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                    ui.label(line);
+                });
+            });
+    }
+
+    /// The workbench where a plugin is mapped: a screen of its own, over all but the piano to play it with.
+    fn workbench_ui(&mut self, ctx: &egui::Context) {
+        let recording = self.capturing().map(|(name, done)| (name.to_owned(), done));
+        let mut answer = None;
+        let mut picked = None;
+        let screen = ctx.content_rect();
+        let piano = match self.main_screen.panel_hidden {
+            true => 0.,
+            false => self.main_screen.panel.unwrap_or(0.),
+        };
+        let screen = screen.with_max_y((screen.bottom() - piano).max(screen.top() + 200.));
+        egui::Area::new("mapear plugin".into())
+            .fixed_pos(screen.min)
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                let Some(at) = &mut self.cloud.imitating else {
+                    return;
+                };
+                let frame = egui::Frame::new()
+                    .fill(ui.visuals().panel_fill)
+                    .inner_margin(16.);
+                frame.show(ui, |ui| {
+                    ui.set_min_size(screen.size() - egui::vec2(32., 32.));
+                    ui.set_max_size(screen.size() - egui::vec2(32., 32.));
+                    ui.horizontal(|ui| {
+                        if ui.button("‹ Plugins").clicked() {
+                            answer = Some(false);
                         }
-                        ui.label(if at.says {
-                            "Elige el preset en el plugin y toca Mapear. El nombre se pone solo."
-                        } else {
-                            "Elige el preset en el plugin y escribe su nombre aquí."
-                        });
-                        let free = recording.is_none() && (at.says || !at.name.trim().is_empty());
+                        ui.heading(format!("Mapear {}", at.plugin));
+                    });
+                    ui.separator();
+                    ui.add_space(8.);
+                    if let Some(asked) = &at.request {
+                        ui.label(format!("@{}: “{}”", asked.username, asked.note));
+                    }
+                    ui.label(if at.says && at.request.is_none() {
+                        "Elige el preset en el plugin y toca Mapear. El nombre se pone solo."
+                    } else {
+                        "Elige el preset en el plugin y escribe su nombre aquí."
+                    });
+                    ui.add_space(8.);
+                    if at.request.is_some() {
                         ui.horizontal(|ui| {
-                            let hint = if at.says {
-                                "Otro nombre, si quieres"
-                            } else {
-                                "Nombre del preset"
-                            };
-                            ui.add(
-                                egui::TextEdit::singleline(&mut at.name)
-                                    .hint_text(hint)
-                                    .desired_width(180.),
-                            );
-                            let button = egui::Button::new("Mapear este preset");
-                            if ui.add_enabled(free, button).clicked() {
-                                picked = Some(true);
+                            ui.add(egui::TextEdit::singleline(&mut at.name).desired_width(220.));
+                            if ui.button("Grabar").clicked() {
+                                answer = Some(true);
                             }
-                            if ui.button("Listo").clicked() {
+                            if ui.button("Cancelar").clicked() {
                                 answer = Some(false);
                             }
                         });
-                        let named = recording.is_none() && !at.name.trim().is_empty();
-                        let knobs = ui
-                            .add_enabled(named, egui::Button::new("Mapear sus perillas").small())
-                            .on_hover_text(
-                                "Copia el sonido con perillas que se mueven, en vez de grabarlo",
-                            );
-                        if knobs.clicked() {
-                            picked = Some(false);
+                        return;
+                    }
+                    let free = recording.is_none() && (at.says || !at.name.trim().is_empty());
+                    ui.horizontal(|ui| {
+                        let hint = if at.says {
+                            "Otro nombre, si quieres"
+                        } else {
+                            "Nombre del preset"
+                        };
+                        ui.add(
+                            egui::TextEdit::singleline(&mut at.name)
+                                .hint_text(hint)
+                                .desired_width(220.),
+                        );
+                        let button = egui::Button::new("Mapear este preset");
+                        if ui.add_enabled(free, button).clicked() {
+                            picked = Some(true);
                         }
-                        if let Some((name, done)) = &recording {
-                            ui.label(format!("Mapeando «{name}» {:.0}%", 100. * done));
-                        } else if !at.last.is_empty() {
-                            ui.label(format!(
-                                "«{}» ya está mapeado. Puedes elegir otro.",
-                                at.last
-                            ));
+                        if ui.button("Listo").clicked() {
+                            answer = Some(false);
                         }
                     });
-                } else if let Some((name, done)) = recording {
-                    egui::Frame::popup(ui.style()).show(ui, |ui| {
-                        one_line(ui);
-                        ui.label(format!("Grabando «{name}» {:.0}%", 100. * done));
-                    });
-                } else if self.cloud.uploading.is_some() {
-                    egui::Frame::popup(ui.style()).show(ui, |ui| {
-                        one_line(ui);
-                        ui.label("Subiendo a tu cuenta el plugin grabado…");
-                    });
-                }
+                    let named = recording.is_none() && !at.name.trim().is_empty();
+                    let knobs = ui
+                        .add_enabled(named, egui::Button::new("Mapear sus perillas").small())
+                        .on_hover_text(
+                            "Copia el sonido con perillas que se mueven, en vez de grabarlo",
+                        );
+                    if knobs.clicked() {
+                        picked = Some(false);
+                    }
+                    ui.add_space(8.);
+                    if let Some((name, done)) = &recording {
+                        ui.label(format!("Mapeando «{name}» {:.0}%", 100. * done));
+                    } else if !at.last.is_empty() {
+                        ui.label(format!(
+                            "«{}» ya está mapeado. Puedes elegir otro.",
+                            at.last
+                        ));
+                    }
+                });
             });
         match (picked, &self.cloud.imitating) {
             (Some(true), _) => return self.map_picked(),
@@ -1598,19 +1702,16 @@ impl HoneydewApp {
             return;
         };
         let found = self.song.channels.iter().position(|c| c.id == at.channel);
-        let Some(index) = found else { return };
-        if !record {
-            self.delete_channel(index, 0);
-            // Back to where the plugin was picked.
-            self.cloud.home |= at.request.is_none();
-            return;
+        if let Some(index) = found.filter(|_| record) {
+            if !at.name.trim().is_empty() {
+                self.song.channels[index].name = at.name.trim().into();
+                self.song_edited(SongEdit::Param, 0);
+            }
+            let whose = at.request.map_or(Whose::Menu, |r| Whose::Friend(r.id));
+            self.capture(index, whose);
         }
-        if !at.name.trim().is_empty() {
-            self.song.channels[index].name = at.name.trim().into();
-            self.song_edited(SongEdit::Param, 0);
-        }
-        let whose = at.request.map_or(Whose::Menu, |r| Whose::Friend(r.id));
-        self.capture(index, whose);
+        // Back to where the plugin was picked, with nothing left of the workbench. What is being recorded goes on.
+        self.blank(ctx);
     }
 
     /// `Mapear este preset`: the preset the plugin's window is in is recorded as one of a bank is, and another can be
@@ -1725,6 +1826,11 @@ impl HoneydewApp {
             Some((song, complete)) => {
                 self.song = song;
                 self.song_replaced(ctx);
+                if let Some((id, path)) = self.cloud.preset_into.take()
+                    && id == meta.id
+                {
+                    self.files.use_plugin(path);
+                }
                 if let Some((id, beat)) = self.cloud.beat_into.take()
                     && id == meta.id
                 {
@@ -1753,21 +1859,19 @@ impl HoneydewApp {
     }
 
     /// Saves the open song back to its cloud song a while after a change, like the web's autosave.
-    /// Once the open song's changes are in the cloud, does what waits for them ([`Cloud::leaving`]); the Biblioteca
-    /// asks when they cannot be saved.
+    /// Does what waits ([`Cloud::leaving`]) once no song is open: one that is closes first ([`Self::close_song`]).
     fn cloud_leave(&mut self, ctx: &egui::Context) {
-        if self.cloud.leaving.is_none() || self.cloud.saving.is_some() {
+        if self.cloud.leaving.is_none() {
             return;
         }
-        if self.files.modified() {
-            if self.cloud.saves() && !self.cloud.failed {
-                self.cloud_save(ctx, false);
-            } else if !self.cloud.saves() && self.cloud.api.is_some() {
-                // Of this Mac, or only shared to read: the user's own copy goes to the cloud, and nothing is asked.
-                self.keep_as_new();
-                self.cloud_save(ctx, false);
-            }
-            return;
+        if self.cloud.closing.is_none() && (self.cloud.has_song() || self.files.modified()) {
+            self.cloud.closing = Some(Closing {
+                version: true,
+                ..Closing::default()
+            });
+        }
+        if self.cloud.closing.is_some() {
+            return ctx.request_repaint();
         }
         match self.cloud.leaving.take() {
             Some(Action::Open) => self.open_ready(ctx),
@@ -1780,6 +1884,7 @@ impl HoneydewApp {
                 self.cloud.home = false;
             }
             Some(Action::Beat) => self.song_from_beat(ctx),
+            Some(Action::Imitate(uid, request)) => self.set_workbench(ctx, &uid, request),
             Some(Action::FromBeats(name, beat)) => {
                 if let Some(song) = self.files.replace(Replace::New) {
                     self.song = song;
@@ -1812,44 +1917,191 @@ impl HoneydewApp {
         (self.cloud.unsaved_new, self.cloud.failed) = (true, false);
     }
 
-    /// After the song is left, and its last changes are in the cloud: its version, and its page.
-    fn leave_version(&mut self, ctx: &egui::Context) {
-        let made = self
-            .cloud
-            .versioning
-            .as_ref()
-            .and_then(|v| v.try_recv().ok());
-        if let Some(id) = made {
-            self.cloud.versioning = None;
+    /// `‹ Salir`: the library at once, with the song closing behind it.
+    fn leave_studio(&mut self, ctx: &egui::Context) {
+        self.cloud.home = true;
+        self.cloud.tab = Tab::Projects;
+        self.cloud.closing = Some(Closing {
+            version: true,
+            ..Closing::default()
+        });
+        if let Some(song) = self.cloud.bound.as_ref().filter(|s| s.drive.is_none()) {
+            let id = song.id.clone();
             self.cloud.show_project(&id);
-            self.cloud.hearing.soon();
         }
-        if !self.cloud.version_due || self.cloud.saving.is_some() {
+        let folder = self.cloud.folder.clone();
+        self.cloud.list(ctx, folder);
+        ctx.request_repaint();
+    }
+
+    /// Each frame while the open song closes: it stops, its last changes go to the cloud, they become a version, and
+    /// it is gone. One that cannot be saved stays, and the library asks.
+    fn close_song(&mut self, ctx: &egui::Context) {
+        let Some(closing) = &mut self.cloud.closing else {
             return;
+        };
+        let (version, hushed) = (
+            closing.version,
+            std::mem::replace(&mut closing.hushed, true),
+        );
+        if !hushed {
+            self.hush();
+            self.main_screen.playing = false;
+            self.audio.send(AudioCommand::Stop);
+            self.stop_notes();
+            self.audio.send(AudioCommand::ResetSound);
+            // A take under way ends in the next frame, and is saved.
+            return ctx.request_repaint();
+        }
+        if self.recorder.is_some() {
+            return ctx.request_repaint();
+        }
+        // Signed out, it waits here.
+        if self.cloud.api.is_none() || self.cloud.saving.is_some() {
+            return;
+        }
+        if let Some(made) = &self.cloud.versioning {
+            if matches!(made.try_recv(), Err(TryRecvError::Empty)) {
+                return;
+            }
+            return self.song_closed(ctx);
         }
         let Some(stays) = self.leave_room(ctx) else {
             return;
         };
-        if self.files.modified() && self.cloud.saves() && !self.cloud.failed {
+        if self.files.modified() {
+            if self.cloud.failed {
+                return;
+            }
+            if !self.cloud.saves() {
+                // Of this Mac, or only shared to read: the user's own copy goes to the cloud, and nothing is asked.
+                self.keep_as_new();
+            }
             return self.cloud_save(ctx, false);
         }
-        self.cloud.version_due = false;
-        self.cloud.room = None;
-        let song = (self.cloud.bound.as_ref()).filter(|s| s.access != "read" && s.drive.is_none());
-        if let Some(song) = song
-            && !self.files.modified()
-        {
-            let id = song.id.clone();
-            // The last one to leave makes it.
-            if stays {
-                return self.cloud.show_project(&id);
-            }
+        // The last one to leave makes the version.
+        let song = (self.cloud.bound.as_ref())
+            .filter(|s| version && !stays && s.access != "read" && s.drive.is_none());
+        if let Some(id) = song.map(|s| s.id.clone()) {
             self.cloud.versioning = self.cloud.ask(ctx, move |api| {
                 if let Err(err) = api.keep_version(&id) {
                     eprintln!("version: {err}");
                 }
                 id
             });
+            return;
+        }
+        self.song_closed(ctx);
+    }
+
+    /// The song that was closing is in the cloud: nothing is open any more.
+    fn song_closed(&mut self, ctx: &egui::Context) {
+        (self.cloud.closing, self.cloud.versioning) = (None, None);
+        // Out of the room before the editor has another song, or the others would get it.
+        self.cloud.room = None;
+        let left = self.cloud.bound.take();
+        // The one that comes next may be here already, or on its way.
+        let ready = self.cloud.ready.take();
+        let opening = self.cloud.pending.is_some() && self.cloud.status.starts_with(OPENING);
+        self.blank(ctx);
+        self.cloud.ready = ready;
+        if opening {
+            self.cloud.request_generation = self.cloud.generation;
+        }
+        if self.cloud.status_is_quiet() && !opening {
+            self.cloud.status.clear();
+        }
+        if let Some(song) = left.filter(|s| s.drive.is_none()) {
+            self.cloud.page_left(&song.id);
+        }
+        self.cloud.hearing.soon();
+        ctx.request_repaint();
+    }
+
+    /// The editor holds nothing of anybody's.
+    fn blank(&mut self, ctx: &egui::Context) {
+        self.files.saved();
+        if let Some(song) = self.files.replace(Replace::New) {
+            self.song = song;
+            self.song_replaced(ctx);
+        }
+    }
+
+    /// While the cloud is away the library is the Drive's: the cloud is asked for again now and then.
+    fn look_for_cloud(&mut self, ctx: &egui::Context) {
+        if !self.cloud.page_away || !self.cloud.home || self.cloud.pending.is_some() {
+            return;
+        }
+        let now = ctx.input(|i| i.time);
+        if now < self.cloud.away_until {
+            let left = self.cloud.away_until - now;
+            return ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
+        }
+        self.cloud.away_until = now + AWAY_SECS;
+        if self.cloud.tab == Tab::Projects {
+            let folder = self.cloud.folder.clone();
+            self.cloud.list(ctx, folder);
+        }
+    }
+
+    /// Whether the library's page is all there is to see.
+    fn only_page(&self) -> bool {
+        let cloud = &self.cloud;
+        cloud.whole_page()
+            && cloud.tab != Tab::Plugins
+            && cloud.status_is_quiet()
+            && self.mappings.is_empty()
+            && !cloud.closing.is_some_and(|c| cloud.failed || !c.version)
+    }
+
+    /// Whether the studio is out of sight, and nothing typed or played is for it.
+    pub(super) fn covered(&self) -> bool {
+        self.cloud.home && self.cloud.imitating.is_none() && self.nav.overlays.is_empty()
+    }
+
+    /// Whether a plugin is on the workbench: it has to sound, though nothing of the studio was touched.
+    pub(super) fn on_workbench(&self) -> bool {
+        self.cloud.imitating.is_some()
+    }
+
+    /// The app quits with a song open: that is leaving it. What the cloud does not take in time goes at the next start.
+    pub(super) fn close_at_exit(&mut self) {
+        if self.cloud.imitating.is_some() {
+            return self.files.saved();
+        }
+        let until = std::time::Instant::now() + EXIT_WAIT;
+        let left = || until.saturating_duration_since(std::time::Instant::now());
+        // The one under way first, then what changed since.
+        for _ in 0..2 {
+            if let Some(saving) = self.cloud.saving.take() {
+                let Ok(Ok(Reply::Saved(song, _))) = saving.recv_timeout(left()) else {
+                    return self.files.song_changed();
+                };
+                if self.cloud.generation == self.cloud.save_generation {
+                    self.cloud.bound = Some(song);
+                    self.cloud.unsaved_new = false;
+                }
+            }
+            if self.files.modified() && self.cloud.saves() && !self.others_save() {
+                self.cloud_save(&egui::Context::default(), false);
+            }
+        }
+        if self.cloud.saving.is_some() {
+            return self.files.song_changed();
+        }
+        let alone = (self.cloud.room.take()).is_none_or(|room| room.status().here.len() < 2);
+        let song = (self.cloud.bound.as_ref())
+            .filter(|s| alone && s.access != "read" && s.drive.is_none())
+            .map(|s| s.id.clone());
+        if self.files.modified() {
+            return;
+        }
+        if let Some(id) = song
+            && let Some(api) = self.cloud.api.clone()
+        {
+            let (sent, made) = channel();
+            std::thread::spawn(move || sent.send(api.keep_version(&id).is_ok()));
+            let _ = made.recv_timeout(left());
         }
     }
 
@@ -1890,7 +2142,12 @@ impl HoneydewApp {
     /// The window's title: the song and whether it is saved.
     fn show_saved(&mut self, ctx: &egui::Context) {
         let mut title = String::from("YC Studio");
+        // In the library no song is open, but for one that is closing.
+        let shows = !self.cloud.home || self.cloud.closing.is_some();
         for part in [self.song.title.trim(), self.save_state()] {
+            if !shows {
+                break;
+            }
             if !part.is_empty() {
                 title = format!("{title} · {part}");
             }

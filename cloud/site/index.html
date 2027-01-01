@@ -722,6 +722,7 @@
       li.textContent = label;
       list.append(li);
     };
+    if (state.tab === "mine" && !state.away) list.append(...ycProjects.waits(data.songs));
     const hasSongs = data.folders.length || data.songs.length;
     const hasSounds = data.soundFolders.length || data.sounds.length;
     if (data.shared && hasSongs && hasSounds) section("Canciones");
@@ -1724,7 +1725,7 @@
     const mine = s.owner_id === state.user.id;
     const canEdit = mine || s.can_edit || state.data?.access === "edit" || state.data?.access === "own";
     sheet(s.name, (box, close) => {
-      item(box, "Abrir en el Studio", () => openSong(s.id));
+      item(box, "Abrir en el Studio", () => { close(); ycProjects.openStudio(s); });
       if (state.away) return item(box, "Cancelar", close);
       if (canEdit) item(box, "Renombrar", () => {
         close();
@@ -1988,6 +1989,7 @@
   });
   $("me").addEventListener("click", () => state.away || ycProjects.account());
   async function logout() {
+    if (globalThis.ycPane?.open) return ycPane.logout();
     await api("logout", { method: "POST" }).catch(() => {});
     location.href = "./";
   }
@@ -2181,10 +2183,10 @@
       tab: (tab) => say({ tab }),
       asked: (n) => say({ asked: n }),
       // A preset for a song of the app: its files, the main one first.
-      plugin: async ({ name, source, fresh, channel, files }) => {
+      plugin: async ({ name, source, fresh, into, channel, files }) => {
         const packed = [];
         for (const f of files) packed.push([f.path, await encode(new Blob([f.bytes]))]);
-        say({ plugin: { name, source, fresh, channel, files: packed } });
+        say({ plugin: { name, source, fresh, into, channel, files: packed } });
       },
       newSong: async (name, file) => say({ song: name, beat: await encode(file) }),
       // Whether this app puts a beat in a song it is told of.
@@ -2193,18 +2195,23 @@
       // Opens a song in the app's editor; null where the app does not know how.
       open: params.has("all") ? (id, voice) => say({ open: id, voice }) : null,
       // The song it opens is on its way: how far, or "" once it is there or did not come.
-      opening: (words) => ycProjects.opening(words),
+      // `closing`: the id of the one the app is closing.
+      opening: (words, closing) => ycProjects.opening(words, closing),
+      // That song closed, with all it had in the cloud.
+      left: (id) => ycProjects.left(id),
+      logout: () => say({ logout: true }),
+      discord: () => say({ discord: true }),
       create: (what) => say({ create: what }),
       restored: (id) => say({ restored: id }),
       save: async (blob, name) => say({ save: [name, await encode(blob)] }),
       away: () => say({ away: true }),
-      project: (id) => ycProjects.show(id, { fresh: true }),
+      project: (id) => { if (state.tab !== "mine") openTab("mine"); ycProjects.show(id, { fresh: true }); },
       // This Mac makes the audio of that song's version, or is done with it.
       heard: (id, version) => ycProjects.heard(id, version),
       // The account has more plugins than the page knows of.
       changed() { ycPanels.changed(); if (state.kind === "plugins") load(); },
       show: (tab) => (state.tab === tab ? ["requests", "plugins"].includes(tab) && load() : openTab(tab)),
-      quiet: () => { ycBeats.stop(); ycPlugins.stop(); },
+      quiet: () => { ycBeats.stop(); ycPlugins.stop(); ycProjects.stop(); },
       // What `src/app/beats.rs` (`export`) says the song plays; `files`: its samples, [path, base64].
       studio(song, files) {
         clearInterval(watch);

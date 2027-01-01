@@ -374,6 +374,14 @@ impl HoneydewApp {
                 return Ok(missing);
             }
             "hush" => self.hush(),
+            // The studio is being left: nothing sounds, and a take ends with its clip.
+            "stop" => {
+                self.hush();
+                self.main_screen.playing = false;
+                self.audio.send(AudioCommand::Stop);
+                self.stop_notes();
+                self.audio.send(AudioCommand::ResetSound);
+            }
             "starts" => return Ok(json!({ "starts": voice::starts() })),
             "keep" => {
                 let index = self.channel_of(ask.channel)?;

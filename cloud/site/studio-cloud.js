@@ -60,7 +60,11 @@
     });
     document.getElementById("yc-back").addEventListener("click", async (e) => {
       e.preventDefault();
+      if (going) return;
+      going = true;
       setStatus("Guardando…");
+      // Nothing of the studio sounds on the way out.
+      if (songOpen && globalThis.ycStudio) await Promise.race([ycPanels.act({ do: "stop" }).catch(() => {}), new Promise((r) => setTimeout(r, 1500))]);
       // The last edits too, which would save themselves in a moment.
       const stays = await ycLive.leave();
       if (songOpen && globalThis.ycPanels) await ycPanels.settle();
@@ -69,12 +73,27 @@
       // Not saved: leaving loses it, so only a second tap does.
       if (unsaved && !leaving) {
         leaving = true;
+        going = false;
         return setStatus("No se guardó. Toca otra vez para salir así", true);
       }
       leaving = true;
-      location.href = await left(stays);
+      const to = await left(stays);
+      gone = true;
+      location.href = to;
     });
   });
+  let going = false; // on the way out
+  let gone = false; // out: this page is over
+  let changed = false; // this visit saved something that no version has yet
+  // Closed without the way back (the tab, another address): with all of it in the cloud, that is leaving too. With
+  // something still on its way no version is made, and the library asks.
+  addEventListener("pagehide", () => {
+    if (gone || !changed || !songId || !songOpen || readOnly || away || trying || running || waiting || unsaved || ycLive.status.here.length > 1) return;
+    changed = false;
+    fetch(`api/songs/${encodeURIComponent(songId)}/versions`, { method: "POST", credentials: "same-origin", keepalive: true, headers: { "content-type": "application/json" }, body: "{}" }).catch(() => {});
+  });
+  // Brought back as it was by the phone's own back: what it shows is from before it was left.
+  addEventListener("pageshow", (e) => e.persisted && gone && location.reload());
   let currentFolder = folder;
   // Leaving makes the version of what changed, if nobody stays inside; the song's page shows it.
   async function left(stays) {
@@ -377,7 +396,10 @@
     const said = away && Date.now() >= backAt ? await comeBack() : undefined;
     if (!away) {
       try {
-        if (job.bytes) await upload(job);
+        if (job.bytes) {
+          await upload(job);
+          changed = true;
+        }
         return saved(said);
       } catch (err) {
         if (!isAway(err)) throw err;
@@ -480,7 +502,11 @@
       if (trying) tried = job;
       // Another one here saves the song, with this change in it.
       else if (!ycLive.saves) setStatus("Guardado ✓");
-      else queue(job);
+      else {
+        // The page is going out of sight, maybe for good: kept here too until the cloud has it.
+        if (document.hidden) keepCopy(job);
+        queue(job);
+      }
     },
   };
 

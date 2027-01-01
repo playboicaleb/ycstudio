@@ -93,7 +93,8 @@ globalThis.ycProjects = (() => {
     await T.api("photo", { method: "PUT", json: { picture } });
     T.state.user.photo = picture;
     me();
-    T.toast("Foto guardada ✓ Tus canciones nuevas la llevan de portada", 4000);
+    T.toast("Foto guardada ✓ Es la portada de tus canciones sin foto propia", 4000);
+    T.load();
     return true;
   }
   const me = () => document.getElementById("me").replaceChildren(T.state.away ? "Mi Drive" : face(T.state.user));
@@ -422,12 +423,31 @@ globalThis.ycProjects = (() => {
   });
   // A song on its way to the Mac's editor: how far it is.
   const way = el("div", "pj-opening hidden");
-  function opening(words) {
+  let closing = null; // the song the Mac app is still closing: it was not left behind
+  function opening(words, id = null) {
+    closing = id;
     if (!way.isConnected) document.body.append(way);
     way.replaceChildren(el("i", "pj-wait"), words);
     way.classList.toggle("hidden", !words);
   }
-  const openStudio = (song) => { stop(); T.openSong(song.id); };
+  // A song with something to recover asks first, each time, until one of the two is picked.
+  const openStudio = async (song) => {
+    stop();
+    try {
+      if (song.edited && !T.state.away) {
+        const data = await T.api(`songs/${enc(song.id)}/versions`);
+        if (await askRecover(data.song, data.versions)) return;
+      }
+    } catch (err) {
+      console.warn("recover:", err.message); // what is there opens
+    }
+    T.openSong(song.id);
+  };
+  // The Mac app closed this one: what shows of it is from before.
+  function left(id) {
+    if (open?.id === id) show(id, { fresh: true });
+    else if (!open && ["mine", "folders"].includes(T.state.tab)) T.load();
+  }
 
   function draw() {
     if (!open?.song) return;
@@ -582,32 +602,53 @@ globalThis.ycProjects = (() => {
       return [];
     }
   }
-  const asked = (song) => sessionStorage.getItem(`ycAsked:${song.id}`) === String(song.edited);
+  // True once it asks. Closing the sheet picks nothing: the notice stays in the library (`waits`).
   async function askRecover(song, versions) {
-    if (!song.edited || !editable(song) || !song.size) return;
+    if (!song.edited || !editable(song) || !song.size || song.id === closing) return false;
     const here = await inside(song);
     if (open?.id === song.id) { open.inside = here; draw(); }
-    if (here.length || asked(song)) return;
+    if (here.length || song.id === closing) return false;
     const base = `songs/${enc(song.id)}/versions`;
     // With no version before, there is nothing to choose: it is kept.
-    if (!versions.length) { await T.api(base, { method: "POST", json: {} }); if (open?.id === song.id) await show(song.id, { fresh: true }); return; }
-    sessionStorage.setItem(`ycAsked:${song.id}`, String(song.edited));
+    if (!versions.length) { await T.api(base, { method: "POST", json: {} }); if (open?.id === song.id) await show(song.id, { fresh: true }); return false; }
+    if (document.querySelector(".pj-recover")) return true;
     T.sheet(null, (box, close) => {
       const cover = dress(el("div", "pj-cover pj-mid"), song);
+      box.classList.add("pj-recover");
       box.append(cover, el("h2", "pj-center", `¿Recuperar «${song.name}»?`), el("p", "pj-dim pj-center", `Se cerró sin salir del studio: ${when(song.edited).replace(/^H/, "h").replace(/^A/, "a")}. Tenemos guardado hasta tu último cambio.`));
       const act = el("div", "pj-acts");
       const go = (fn) => run(async () => { close(); await T.api(base, { method: "POST", json: {} }); await fn(); });
       act.append(
-        el("button", "pj-go", "Recuperar y seguir", go(() => openStudio(song))),
+        el("button", "pj-go", "Recuperar y seguir", go(() => T.openSong(song.id))),
         el("button", "pj-pill", "Usar la última versión", go(async () => { await T.api(`${base}/${enc(versions[0].id)}/restore`, { method: "POST" }); globalThis.ycPane?.restored(song.id); T.toast("Volviste a la última versión ✓"); await show(song.id); })),
+        el("button", "pj-link", "Ahora no", () => { close(); T.load(); }),
       );
       box.append(act, el("p", "pj-dim pj-center", "Escojas lo que escojas, el respaldo queda en el historial de versiones."));
+    });
+    return true;
+  }
+  // The songs that were left like that by this user, the last one first.
+  const forgotten = (songs) => songs.filter((s) => s.edited && s.size && s.by === T.state.user.username && s.id !== closing && editable(s)).sort((a, b) => b.edited - a.edited);
+  // The notice over the library's list, for as long as nothing is picked.
+  function waits(songs) {
+    return forgotten(songs).map((s) => {
+      const line = el("div", "pj-waits");
+      const go = run(async () => {
+        const { song, versions } = await T.api(`songs/${enc(s.id)}/versions`);
+        if (await askRecover(song, versions)) return;
+        const here = await inside(song);
+        if (here.length) T.toast(`Está abierta en el studio: ${here.join(", ")}`, 4000);
+        else T.load();
+      });
+      const says = text(`«${s.name}» se cerró sin salir`, `Tus cambios están guardados, ${when(s.edited).replace(/^H/, "h").replace(/^A/, "a")}`);
+      line.append(dress(el("span", "pj-cover"), s), says, el("button", "pj-pill", "Ver", go));
+      return line;
     });
   }
   // On coming back to the library: the last song that was left like that by this user.
   async function lookBack(songs) {
-    const s = songs.filter((s) => s.edited && s.by === T.state.user.username && !asked(s)).sort((a, b) => b.edited - a.edited)[0];
-    if (!s || open || Date.now() - s.edited > 7 * 86400_000) return;
+    const [s] = forgotten(songs);
+    if (!s || open) return;
     const { song, versions } = await T.api(`songs/${enc(s.id)}/versions`);
     if (!open) await askRecover(song, versions);
   }
@@ -626,8 +667,9 @@ globalThis.ycProjects = (() => {
         b.append(text(title, sub), el("i", "", null, null, "next"));
         return b;
       };
-      page.replaceChildren(head, who, el("p", "pj-dim", "Tu foto es la portada de tus canciones nuevas. En cada canción la puedes cambiar."),
+      page.replaceChildren(head, who, el("p", "pj-dim", "Tu foto es la portada de las canciones que no tienen una propia. En cada canción la puedes cambiar."),
         line("drive", "Google Drive", "Canciones, sonidos y plugins", T.googleSheet),
+        ...(globalThis.ycPane?.open ? [line("send", "Discord", "Que tus amigos oigan tu studio en vivo", () => ycPane.discord())] : []),
         line("bin", "Papelera", "Lo que borras se queda 30 días", T.openBin),
         el("button", "pj-pill pj-out", "Cerrar sesión", T.logout));
     };
@@ -647,11 +689,12 @@ globalThis.ycProjects = (() => {
   .pj-dim { color: var(--dim); font-size: 14px; margin: 8px 0; } .pj-link { background: none; padding: 0; font: inherit; font-weight: 700; color: var(--text); } .pj-center { text-align: center; margin-inline: 24px; } .pj-live { color: #4ecb8b; font-size: 14px; font-weight: 600; margin: 0 0 8px; }
   .pj-row { display: flex; align-items: center; gap: 13px; min-height: 72px; } .pj-row .pj-cover { width: 54px; height: 54px; } .pj-cover i { grid-area: 1 / 1; z-index: 1; display: grid; } .pj-row .pj-cover img { filter: brightness(.6); }
   .pj-mini { position: fixed; z-index: 15; left: 10px; right: 10px; bottom: calc(80px + env(safe-area-inset-bottom)); max-width: 680px; margin: auto; display: flex; align-items: center; gap: 12px; background: #232730; border-radius: 16px; padding: 9px; box-shadow: 0 8px 30px rgba(0,0,0,.45); cursor: pointer; } .pj-mini .pj-cover { width: 42px; height: 42px; border-radius: 9px; } .pj-mini b { font-size: 14.5px; }
-  .pj-whole { z-index: 17; display: flex; flex-direction: column; padding-bottom: calc(22px + env(safe-area-inset-bottom)); } .pj-whole .pj-head b { flex: 1; text-align: center; font-size: 15px; } .pj-whole > .pj-cover { width: min(100%, 46vh); aspect-ratio: 1; margin: 8px auto 18px; font-size: 120px; border-radius: 18px; } .pj-whole .pj-line b { font-size: 20px; } .pj-whole .pj-dim { text-align: center; } .pj-whole .pj-go { width: 100%; margin-top: auto; flex: none; }
+  .pj-whole { z-index: 17; display: flex; flex-direction: column; padding-bottom: calc(22px + env(safe-area-inset-bottom)); } .pj-whole .pj-head b { flex: 1; text-align: center; font-size: 15px; } .pj-whole > .pj-cover { --side: max(96px, min(calc(100vw - 36px), calc(100vh - 430px), 46vh, 420px)); width: var(--side); height: var(--side); margin: 8px auto 18px; font-size: 120px; border-radius: 18px; } .pj-whole .pj-line b { font-size: 20px; } .pj-whole .pj-dim { text-align: center; } .pj-whole .pj-go { width: 100%; margin-top: auto; flex: none; }
   .pj-whole input { width: 100%; height: 28px; margin: 6px 0 0; appearance: none; -webkit-appearance: none; background: none; } .pj-whole input::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: linear-gradient(90deg, #fff var(--at, 0%), #3a3f49 0); } .pj-whole input::-webkit-slider-thumb { -webkit-appearance: none; width: 16px; height: 16px; margin-top: -6px; border-radius: 50%; background: #fff; } .pj-times { display: flex; justify-content: space-between; color: var(--dim); font-size: 13px; font-variant-numeric: tabular-nums; }
   .pj-opening { position: fixed; z-index: 60; left: 50%; top: 42%; transform: translate(-50%, -50%); display: flex; align-items: center; gap: 14px; background: #232730; border-radius: 16px; padding: 18px 24px; box-shadow: 0 8px 30px rgba(0,0,0,.5); font-size: 17px; font-weight: 600; white-space: nowrap; pointer-events: none; } .pj-opening.hidden { display: none; }
   .pj-keys { display: flex; justify-content: center; align-items: center; gap: 36px; margin: 14px 0; } .pj-keys .pj-round { width: 56px; height: 56px; } .pj-keys .big { width: 76px; height: 76px; background: #f2f4f7; color: #0f1115; } .pj-keys .big svg { width: 30px; height: 30px; }
   .pj-wait { width: 20px; height: 20px; border-radius: 50%; border: 3px solid currentColor; border-right-color: transparent; animation: pj-turn .8s linear infinite; display: block; } @keyframes pj-turn { to { transform: rotate(1turn); } }
+  .pj-waits { display: flex; align-items: center; gap: 12px; background: #3a2028; border: 1px solid #e0294a; border-radius: 16px; padding: 10px 12px; margin: 0 0 12px; } .pj-waits .pj-cover { width: 42px; height: 42px; } .pj-waits .pj-text b { white-space: normal; } .pj-acts .pj-link { min-height: 40px; }
   .pj-mid { width: 72px; height: 72px; margin: 12px auto; font-size: 30px; border-radius: 14px; } .pj-acts { display: grid; gap: 10px; padding: 8px 18px; } .pj-acts button { border: 0; }
   .pj-who, .pj-set { display: flex; align-items: center; gap: 14px; width: 100%; background: none; text-align: left; padding: 8px 0; color: inherit; } .pj-who b { font-size: 20px; } .pj-set { background: var(--card); border-radius: 16px; padding: 14px; margin-top: 10px; } .pj-set i { color: var(--dim); display: grid; } .pj-out { margin-top: 22px; color: #ff6f88; }
   .sheet button.item svg { flex: none; } body.pj-plays { padding-bottom: calc(170px + env(safe-area-inset-bottom)); }
@@ -663,7 +706,7 @@ globalThis.ycProjects = (() => {
       document.head.append(el("style", "", css));
       document.body.append(small);
     },
-    when, show, me, join, lookBack, hearAll, heard, opening, account, coverSheet, dress, face, stop, isOpen: () => Boolean(open), refresh: () => open && show(open.id),
+    when, show, left, openStudio, waits, me, join, lookBack, hearAll, heard, opening, account, coverSheet, dress, face, stop, isOpen: () => Boolean(open), refresh: () => open && show(open.id),
     close: () => { if (open) { open.el.remove(); open = null; history.replaceState(null, "", "./"); } document.querySelectorAll(".pj-page").forEach((page) => page.remove()); whole = null; },
     gone: (id) => { if (P.song?.id === id) stop(); if (open?.id === id) hide(); },
   };

@@ -148,7 +148,7 @@ pub(super) struct Discord {
     bridge: Option<bridge::Bridge>,
     /// How far a recording was when the browser was last told.
     told: Option<Option<serde_json::Value>>,
-    open: bool,
+    pub(super) open: bool,
     /// The token field, cleared once stored.
     typed: String,
 }
@@ -278,12 +278,16 @@ impl Discord {
             "Conectar a Discord"
         };
         if ui.button(text).clicked() {
-            self.open = true;
-            if !self.bot.busy()
-                && let Some(token) = load_token()
-            {
-                self.bot.start(ui.ctx(), token, &tap::OUTPUT);
-            }
+            self.press(ui.ctx());
+        }
+    }
+
+    pub(super) fn press(&mut self, ctx: &egui::Context) {
+        self.open = true;
+        if !self.bot.busy()
+            && let Some(token) = load_token()
+        {
+            self.bot.start(ctx, token, &tap::OUTPUT);
         }
     }
 }

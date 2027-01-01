@@ -2,7 +2,7 @@
 name: Mac check
 on:
   push:
-    branches: [bugs-2]
+    branches: [bugs-2, orden-guardado]
     paths: ["**/*.rs", "**/Cargo.toml", "Cargo.lock", ".github/workflows/mac-check.yml"]
 permissions:
   contents: read

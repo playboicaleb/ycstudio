@@ -1012,20 +1012,18 @@ globalThis.ycPlugins = (() => {
   function useIt(p = view.preset) {
     hush();
     voiceStop();
-    if (tools.pane) return tools.sheet(`Usar ${p.name}`, (box, close) => {
-      const go = (fresh) => async () => {
-        close();
+    if (tools.pane) {
+      const go = (fresh, into) => async () => {
         tools.toast("Preparando…", 4000);
         try {
-          await tools.pane({ name: p.name, source: p.source, fresh, files: p.presetHash ? await mappedFiles(p) : await bytesOf(p) });
+          await tools.pane({ name: p.name, source: p.source, fresh, into, files: p.presetHash ? await mappedFiles(p) : await bytesOf(p) });
         } catch (err) {
           tools.toast(err.message, 4000);
         }
       };
-      tools.item(box, "En la canción abierta", go(false));
-      tools.item(box, "En una canción nueva", go(true));
-      tools.item(box, "Cancelar", close);
-    });
+      // In the library no song is open.
+      return songs(`Usar ${p.name}`, [["＋  Canción nueva", go(true)]], (s) => go(false, s.id)());
+    }
     const go = (id) => { location.href = `studio.html?song=${enc(id)}&plugin=${enc(p.id)}`; };
     songs(`Usar ${p.name}`, [["＋  Canción nueva", async () => {
       try {
