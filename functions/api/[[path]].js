@@ -6,9 +6,10 @@ import * as google from "../_google.js";
 import * as inDrive from "../_songs.js";
 import * as bin from "../_trash.js";
 import * as projects from "../_projects.js";
+import { fromHex, PIECE, songFile, toHex } from "../_bytes.js";
 
 const SESSION_DAYS = 60;
-const CHUNK = 1_000_000; // bytes per song_chunks row, under D1's 2 MB per row
+const CHUNK = 1_000_000; // bytes per part of a sound, under D1's 2 MB per row
 const MAX_SONG = 64 * 1024 * 1024;
 const MAX_DEPTH = 32; // folders inside folders
 const SONG_EXTS = ["flm", "flp", "mid", "zip"];
@@ -553,21 +554,9 @@ async function deleteSong(env, user, id) {
   return json({ ok: true });
 }
 
-async function songBytes(env, id) {
-  const chunks = await env.DB.prepare("SELECT data FROM song_chunks WHERE song_id = ? ORDER BY idx").bind(id).all();
-  const parts = chunks.results.map((c) => new Uint8Array(c.data));
-  const bytes = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
-  let at = 0;
-  for (const p of parts) {
-    bytes.set(p, at);
-    at += p.length;
-  }
-  return bytes;
-}
-
 async function getSongFile(env, user, id) {
   const song = await readableSong(env, user, id);
-  const bytes = await songBytes(env, id);
+  const bytes = await songFile(env, id);
   const fileName = encodeURIComponent(`${song.name}.${song.ext}`);
   return new Response(bytes, {
     headers: {
@@ -624,9 +613,9 @@ function fileStatements(env, { id, name, ext: was, size }, bytes, ext, t, keep) 
     );
   }
   statements.push(env.DB.prepare("DELETE FROM song_chunks WHERE song_id = ?").bind(id));
-  for (let i = 0, idx = 0; i < bytes.length; i += CHUNK, idx++) {
+  for (let i = 0, idx = 0; i < bytes.length; i += PIECE, idx++) {
     statements.push(
-      env.DB.prepare("INSERT INTO song_chunks (song_id, idx, data) VALUES (?, ?, ?)").bind(id, idx, bytes.subarray(i, i + CHUNK)),
+      env.DB.prepare("INSERT INTO song_chunks (song_id, idx, data) VALUES (?, ?, unhex(?))").bind(id, idx, toHex(bytes.subarray(i, i + PIECE))),
     );
   }
   statements.push(
@@ -646,6 +635,7 @@ async function driveSongs(request, env, user) {
   const brought = await inDrive.bringIn(env, user, only, {
     keep: (song, bytes, t) => fileStatements(env, song, bytes, sniffExt(bytes, song.ext), t, true),
     can: async (song) => ["own", "edit"].includes(await songAccess(env, user, song)),
+    version: (song, bytes, more) => projects.keepVersion(env, { ...song, ext: sniffExt(bytes, song.ext) }, bytes, versionFiles(env, song.owner_id), { by: user.username, ...more }),
   });
   if (only) return json({ brought, left: 0 });
   const left = await inDrive.catchUp(env, user);
@@ -742,7 +732,7 @@ async function project(request, env, user, [, id, sub, which, act], later) {
   const reads = method === "GET" && sub !== "room" && sub !== "link";
   const song = await (reads ? readableSong : editableSong)(env, user, id);
   const files = versionFiles(env, song.owner_id);
-  const keep = async (first = false) => projects.keepVersion(env, song, await songBytes(env, id), files, { by: user.username, first });
+  const keep = async (first = false) => projects.keepVersion(env, song, await songFile(env, id), files, { by: user.username, first });
   const version = async () => (await projects.oneVersion(env, song, which, files)) ?? fail(404, "Esa versión ya no está");
   if (sub === "people" && method === "GET") return json({ people: await projects.people(env, song) });
   if (sub === "room" && method === "GET") return json({ room: await projects.room(env, id) });
@@ -1534,8 +1524,8 @@ async function storePart(env, drive, hash, idx, bytes, orDatabase = true) {
 
 // Part `idx` of a blob, as a response's body.
 async function readPart(env, hash, idx) {
-  const kept = await env.DB.prepare("SELECT data FROM blob_chunks WHERE hash = ? AND idx = ?").bind(hash, idx).first();
-  if (kept) return new Uint8Array(kept.data);
+  const kept = await env.DB.prepare("SELECT hex(data) AS data FROM blob_chunks WHERE hash = ? AND idx = ?").bind(hash, idx).first();
+  if (kept) return fromHex(kept.data);
   const part = await env.DB.prepare("SELECT user_id, file_id FROM drive_chunks WHERE hash = ? AND idx = ?").bind(hash, idx).first();
   if (!part) fail(404, "No existe");
   let busy = false;

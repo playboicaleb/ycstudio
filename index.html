@@ -6771,7 +6771,7 @@ globalThis.ycProjects = (() => {
       for (let left = Infinity, misses = 0; left && misses < 2; ) {
         const now = await api("drive-songs", { method: "POST" });
         if (now.brought.length) {
-          toast(now.brought.some((b) => b.copy) ? "Una canción cambió en dos lados: quedaron las dos, una dice «(sin conexión)»" : "Lo que guardaste en tu Drive ya está en tu cuenta ✓", 7000);
+          toast(now.brought.some((b) => b.copy) ? "Una canción cambió en dos lados: quedaron las dos en tu Biblioteca" : now.brought.some((b) => b.both) ? "Una canción cambió en dos lados: quedó la última, y la otra está en sus versiones" : "Lo que guardaste en tu Drive ya está en tu cuenta ✓", 7000);
           if (state.kind === "songs") load();
         }
         if (now.drive === "lost") {

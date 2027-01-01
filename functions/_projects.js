@@ -37,8 +37,9 @@ export const changed = (env, id, by, live, t) =>
 // ---- Versions ----
 
 // `first`: only for a song that has none yet, from before there were versions; it is as old as the song's last change.
+// `t`, when it is from, and `id` its own, for one that another step may be keeping too.
 // `blobs`: { store(bytes) → hash, read(hash) → bytes } of the song's owner.
-export async function keepVersion(env, song, bytes, blobs, { name = null, by = null, audio = null, first = false } = {}) {
+export async function keepVersion(env, song, bytes, blobs, { name = null, by = null, audio = null, first = false, id = newId(), t = now() } = {}) {
   const info = await env.DB.prepare("SELECT edited, by FROM song_info WHERE song_id = ?").bind(song.id).first();
   const last = await env.DB.prepare("SELECT id, file FROM song_versions WHERE song_id = ? ORDER BY created DESC LIMIT 1").bind(song.id).first();
   if (!bytes.length || (first && last)) return last?.id ?? null;
@@ -49,10 +50,9 @@ export async function keepVersion(env, song, bytes, blobs, { name = null, by = n
     await env.DB.batch([done, ...(name ? [env.DB.prepare("UPDATE song_versions SET name = ? WHERE id = ?").bind(name, last.id)] : [])]);
     return last.id;
   }
-  const id = newId();
   const [put] = await env.DB.batch([
-    env.DB.prepare("INSERT INTO song_versions (id, song_id, created, by, name, ext, size, file, sounds, audio) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10 WHERE NOT EXISTS (SELECT 1 FROM song_versions WHERE song_id = ?2 AND (?11 OR (file = ?8 AND created = (SELECT max(created) FROM song_versions WHERE song_id = ?2))))").bind(
-      id, song.id, first ? song.updated : now(), info?.by ?? by, name, song.ext, bytes.length, file, JSON.stringify(song.sounds.map(({ path, hash }) => ({ path, hash }))), audio, first ? 1 : 0, // two that leave at once make one
+    env.DB.prepare("INSERT OR IGNORE INTO song_versions (id, song_id, created, by, name, ext, size, file, sounds, audio) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10 WHERE NOT EXISTS (SELECT 1 FROM song_versions WHERE song_id = ?2 AND (?11 OR (file = ?8 AND created = (SELECT max(created) FROM song_versions WHERE song_id = ?2))))").bind(
+      id, song.id, first ? song.updated : t, info?.by ?? by, name, song.ext, bytes.length, file, JSON.stringify(song.sounds.map(({ path, hash }) => ({ path, hash }))), audio, first ? 1 : 0, // two that leave at once make one
     ),
     env.DB.prepare(
       `DELETE FROM song_versions WHERE song_id = ?1 AND name IS NULL AND id NOT IN

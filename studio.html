@@ -5849,7 +5849,13 @@ globalThis.ycPanels = (() => {
 
   let driveOnly = null; // signed out, but with the user's Drive (functions/_google.js, the pass)
   async function api(path, init = {}) {
-    const res = await fetch(`api/${path}`, { credentials: "same-origin", ...init });
+    let res;
+    // A save cut half way by the server (an error without its words) is asked for again: it is not the cloud away.
+    for (const wait of [1000, 3000, 0]) {
+      res = await fetch(`api/${path}`, { credentials: "same-origin", ...init });
+      if (!wait || res.status < 500 || init.method === "POST" || res.headers.get("content-type")?.includes("json")) break;
+      await new Promise((r) => setTimeout(r, wait));
+    }
     if (res.status === 401) {
       // In with the Drive alone: the same as with the cloud away.
       driveOnly ??= await ycLib.away("me").then(() => true, () => false);
@@ -6009,7 +6015,7 @@ globalThis.ycPanels = (() => {
           for (const [name, song] of known) if (song === id) known.set(name, copy);
           if (songId === id) songId = copy;
           history.replaceState(null, "", `?song=${encodeURIComponent(songId)}`);
-          said = "La canción cambió en otro lado: esta es ahora una copia «(sin conexión)»";
+          said = "La canción cambió en otro lado: esta es ahora una copia tuya";
         }
         const { song } = await (await api(`songs/${encodeURIComponent(copy || id)}`)).json();
         // Google may take a moment to find a file just made.
