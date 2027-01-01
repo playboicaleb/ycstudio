@@ -450,6 +450,10 @@ pub enum Feed {
     Stairs,
     /// A voice with its whispers and esses ([`crate::levelmap::sung`]).
     Sung,
+    /// [`Feed::Click`], and what goes on for [`crate::echomap::LONG`] after.
+    Long(f32),
+    /// One tone, loud and then soft ([`crate::echomap::hum`]).
+    Hum,
 }
 
 /// How alike the check settings were; and why there is no map.
@@ -1785,6 +1789,7 @@ mod tests {
             Feed::Left(level) => [click(level), click(0.0)],
             Feed::Stairs => std::array::from_fn(|_| crate::levelmap::stairs()),
             Feed::Sung => std::array::from_fn(|_| crate::levelmap::sung()),
+            Feed::Long(_) | Feed::Hum => unreachable!("an echo's"),
         };
         let bands: Vec<&[f32]> = values[..2 * OWN].chunks(OWN).collect();
         // Its speakers are both, or some that are not there.
@@ -1975,6 +1980,7 @@ mod tests {
                 Feed::Left(level) => [click(level), click(0.0)],
                 Feed::Stairs => std::array::from_fn(|_| crate::levelmap::stairs()),
                 Feed::Sung => std::array::from_fn(|_| crate::levelmap::sung()),
+                Feed::Long(_) | Feed::Hum => unreachable!("an echo's"),
             };
             let mut dynamics = Dynamics::default();
             dynamics.turn(std::slice::from_ref(&band), &v, RATE as f32);

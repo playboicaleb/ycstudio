@@ -18,7 +18,7 @@ use crate::{ExternalEffect, ProcessContext};
 pub const MAGIC: &[u8] = b"YCLEVEL1\0";
 
 /// The law's numbers.
-pub const LAWS: usize = 26;
+pub const LAWS: usize = 29;
 /// dB added to all of it.
 pub const MAKEUP: usize = 0;
 /// Where it starts to press, dB, how much of what is over it takes away (1 is a limiter), how far the knee goes to each
@@ -61,26 +61,31 @@ pub const RIGHT: usize = 23;
 pub const TRIP: usize = 24;
 /// From 0.5 it is switched off: the sound goes by untouched, whatever the rest says.
 pub const OFF: usize = 25;
+/// dB added to what is pressed, and how loud the sound as it came in is beside it: [`MAKEUP`] is of both.
+pub const WET: usize = 26;
+pub const DRY: usize = 27;
+/// Octaves over [`Ear::mean`]: how long it listens, where that is more than the peaks.
+pub const LONGER: usize = 28;
 
 pub type Law = [f32; LAWS];
 
 /// One that does nothing.
 pub const NOTHING: Law = [
     0.0, 0.0, 0.0, 3.0, 60.0, -100.0, 0.0, 0.0, 2.0, 6.0, 7.0, 1.0, 0.0, 6.0, -7.0, 5.0, 0.0, 1.0,
-    0.0, -60.0, 0.0, 0.0, 1.0, 1.0, -110.0, 0.0,
+    0.0, -60.0, 0.0, 0.0, 1.0, 1.0, -110.0, 0.0, 0.0, -100.0, 0.0,
 ];
 /// What is no small change of each.
 const SPAN: Law = [
     12.0, 20.0, 0.5, 10.0, 20.0, 20.0, 2.0, 30.0, 3.0, 3.0, 3.0, 0.5, 3.0, 3.0, 2.0, 2.0, 1.0, 0.5,
-    20.0, 10.0, 5.0, 0.7, 0.5, 0.5, 20.0, 1.0,
+    20.0, 10.0, 5.0, 0.7, 0.5, 0.5, 20.0, 1.0, 12.0, 20.0, 2.0,
 ];
 const LEAST: Law = [
     -80.0, -90.0, -1.0, 0.0, 0.0, -110.0, 0.0, 0.0, -4.0, 0.0, 0.0, 0.0, -4.0, 0.0, -7.0, -3.0,
-    0.0, 0.0, -150.0, -60.0, 0.0, -3.0, 0.0, 0.0, -110.0, 0.0,
+    0.0, 0.0, -150.0, -60.0, 0.0, -3.0, 0.0, 0.0, -110.0, 0.0, -120.0, -100.0, -7.0,
 ];
 const MOST: Law = [
     80.0, 30.0, 1.6, 40.0, 100.0, 0.0, 40.0, 100.0, 9.0, 13.0, 13.0, 1.0, 9.0, 13.0, 4.0, 5.0, 1.0,
-    1.0, 60.0, 10.0, 20.0, 3.0, 1.0, 1.0, 20.0, 1.0,
+    1.0, 60.0, 10.0, 20.0, 3.0, 1.0, 1.0, 20.0, 1.0, 80.0, 60.0, 6.0,
 ];
 
 /// The numbers that are turned down rather than moved: two knobs that halve one leave a quarter of it.
@@ -210,7 +215,20 @@ impl Map {
     }
 
     pub fn read(bytes: &[u8]) -> Option<Self> {
-        let map: Self = serde_json::from_slice(bytes.strip_prefix(MAGIC)?).ok()?;
+        let mut all: serde_json::Value = serde_json::from_slice(bytes.strip_prefix(MAGIC)?).ok()?;
+        // One made before its law had all the numbers it has now: those it lacks do nothing.
+        let longer = |law: &mut serde_json::Value, rest: &Law| {
+            if let Some(law) = law.as_array_mut() {
+                law.extend(rest.iter().skip(law.len()).map(|x| (*x).into()));
+            }
+        };
+        longer(all.get_mut("base")?, &NOTHING);
+        for link in all.get_mut("links")?.as_array_mut()? {
+            for point in link.get_mut("points")?.as_array_mut()? {
+                longer(point.get_mut(1)?, &[0.0; LAWS]);
+            }
+        }
+        let map: Self = serde_json::from_value(all).ok()?;
         (map.links.iter().all(|l| !l.points.is_empty())).then_some(map)
     }
 }
@@ -263,7 +281,18 @@ fn part(octaves: f32, step: f32) -> f32 {
 /// What comes out where it is pressed by `db`: the untouched sound beside it, and all of it made louder.
 fn mixed(law: &Law, db: f32) -> f32 {
     let gain = 10f32.powf(db.clamp(-120.0, 80.0) / 20.0);
-    louder(law) * (1.0 - law[MIX] + law[MIX] * gain)
+    louder(law) * (wet(law) * (1.0 - law[MIX] + law[MIX] * gain) + dry(law))
+}
+
+fn wet(law: &Law) -> f32 {
+    10f32.powf(law[WET] / 20.0)
+}
+
+fn dry(law: &Law) -> f32 {
+    match law[DRY] > -99.0 {
+        true => 10f32.powf(law[DRY] / 20.0),
+        false => 0.0,
+    }
 }
 
 fn louder(law: &Law) -> f32 {
@@ -474,12 +503,15 @@ impl ExternalEffect for Leveled {
 
     fn process(&mut self, left: &mut [f32], right: &mut [f32], _context: ProcessContext) {
         let mean = match self.map.ear.mean > 0.0 {
-            true => 1.0 - (-1.0 / (0.001 * self.map.ear.mean * self.rate)).exp(),
+            true => {
+                let over = self.map.ear.mean * self.law[LONGER].exp2();
+                1.0 - (-1.0 / (0.001 * over * self.rate)).exp()
+            }
             false => 0.0,
         };
         let off = self.law[OFF] >= 0.5;
         let (split, steep) = (self.law[SPLIT] >= 0.5, self.map.ear.steep);
-        let makeup = louder(&self.law);
+        let makeup = louder(&self.law) * (wet(&self.law) + dry(&self.law));
         // Where it hears all there is, nothing is taken from what it hears.
         let (low, high) = (self.law[LOW] > -6.0, self.law[HIGH] < 4.5);
         let tells = 1.0 - (-1.0 / (0.001 * TELLS * self.rate)).exp();
@@ -780,7 +812,7 @@ fn does(law: &Law, ear: Ear) -> Vec<f32> {
     let mut beside = [0.0f32; 2];
     let fall = 20.0 * std::f32::consts::LOG10_E * step / ear.held();
     let (mean, tells) = (
-        1.0 - (-step / ear.mean.max(1e-3)).exp(),
+        1.0 - (-step / (ear.mean * law[LONGER].exp2()).max(1e-3)).exp(),
         1.0 - (-step / TELLS).exp(),
     );
     // How much two poles let by, or four.
@@ -847,7 +879,7 @@ fn does(law: &Law, ear: Ear) -> Vec<f32> {
     let (whole, some) = (law[AHEAD] as usize, law[AHEAD].fract());
     let last = pressed.len() - 1;
     let mut out = Vec::with_capacity(pressed.len());
-    let makeup = louder(law);
+    let makeup = louder(law) * (wet(law) + dry(law));
     for (part, powers) in SENT.iter() {
         let split = law[SPLIT] >= 0.5;
         // The power that is left alone, crossed, and moved.
@@ -904,7 +936,7 @@ fn fit(
     // What nothing tells of stays where it was; how loud it hears and comes out, all tells of.
     const PULL: f32 = 0.05;
     let pull = |i: usize| {
-        if [MAKEUP, HEARS].contains(&i) {
+        if [MAKEUP, HEARS, WET, DRY].contains(&i) {
             0.0
         } else {
             PULL * PULL
@@ -1013,6 +1045,14 @@ fn along(
                 let mut near = last;
                 near[ESS] = if last[ESS] > -59.0 { LEAST[ESS] } else { -12.0 };
                 starts.push(near);
+            }
+            // One that is not heard at all has nowhere to go from there.
+            if free.contains(&DRY) {
+                for dry in [-30.0, -12.0, 0.0] {
+                    let mut near = last;
+                    near[DRY] = dry;
+                    starts.push(near);
+                }
             }
             // Nothing tells of a most that is never reached.
             for most in [RANGE, GATE_RANGE] {
@@ -1362,7 +1402,10 @@ pub fn make(
     let voice = sung();
     let all: Vec<usize> = (0..LAWS)
         .filter(|&i| {
-            ![SPLIT, HEARS, CROSS, LEFT, RIGHT, TRIP, OFF].contains(&i)
+            ![
+                SPLIT, HEARS, CROSS, LEFT, RIGHT, TRIP, OFF, WET, DRY, LONGER,
+            ]
+            .contains(&i)
                 && (i != AHEAD || late >= MS)
         })
         .collect();
@@ -1586,8 +1629,8 @@ pub fn make(
             let ends = untouched && !deafens;
             while free.len() < 5 && !deafens && !ends {
                 let rest: Vec<usize> = (0..LAWS)
-                    .filter(|&i| !free.contains(&i) && ![CROSS, LEFT, RIGHT, OFF].contains(&i))
-                    .filter(|&i| i != AHEAD || late >= MS)
+                    .filter(|&i| !free.contains(&i) && ![CROSS, LEFT, RIGHT, OFF, WET].contains(&i))
+                    .filter(|&i| (i != AHEAD || late >= MS) && (i != LONGER || map.ear.mean > 0.0))
                     // Only a switch splits the sound.
                     .filter(|&i| i != SPLIT || knob.steps > 0)
                     .collect();
@@ -1595,7 +1638,11 @@ pub fn make(
                 let tries = each(&rest, |&i| {
                     let free = [&free[..], &[i]].concat();
                     // Many things look like a mix: it is the last to be thought of.
-                    let odd = if i == MIX { 2.5 } else { 1.0 };
+                    let odd = match i {
+                        MIX => 2.5,
+                        DRY => 1.5,
+                        _ => 1.0,
+                    };
                     let laws = along(&some, usize::MAX, &map, weights, &free);
                     (odd * off(&laws) + 0.01 * (odd - 1.0), i)
                 });
@@ -1733,6 +1780,46 @@ pub fn make(
         }
     }
 
+    // A gain is of all that comes out, or only of what is pressed: with the untouched sound beside it, it shows.
+    let louder = |link: &Link, i: usize| {
+        let of = |p: &(f32, Law)| (p.0, p.1[i]);
+        (link.points.iter().map(of)).max_by(|a, b| a.1.total_cmp(&b.1))
+    };
+    let beside = (map.links.iter())
+        .filter_map(|l| Some((l.knob, louder(l, DRY)?)))
+        .max_by(|a, b| a.1.1.total_cmp(&b.1.1))
+        .filter(|(_, (_, by))| map.base[DRY] + by > -20.0);
+    if let Some((knob, (to, _))) = beside {
+        for at in 0..map.links.len() {
+            let link = &map.links[at];
+            // Turned down, so that what is left is the untouched sound, or nothing.
+            let down =
+                (link.points.iter().map(|p| (p.0, p.1[MAKEUP]))).min_by(|a, b| a.1.total_cmp(&b.1));
+            let Some((value, _)) = down.filter(|d| link.knob != knob && d.1 < -3.0) else {
+                continue;
+            };
+            let state = with(&with(&awake, knob, to), link.knob, value);
+            let Some(take) = bench.hear(&state)? else {
+                continue;
+            };
+            let mut values = map.stands.clone();
+            state.iter().for_each(|&(i, v)| values[i] = v);
+            let mut other = map.clone();
+            for (_, law) in &mut other.links[at].points {
+                law[WET] = std::mem::take(&mut law[MAKEUP]);
+            }
+            let off = |map: &Map| miss(&map.law(&values), map.ear, &take.gains, &bench.weights);
+            let (all, wet) = (off(&map), off(&other));
+            if wet < all {
+                let name = &map.links[at].name;
+                (report.left).push(format!(
+                    "{name}: only of what is pressed ({wet:.1}, {all:.1})"
+                ));
+                map = other;
+            }
+        }
+    }
+
     if map.links.is_empty() {
         return Err("Ninguna de sus perillas cambia cómo comprime".into());
     }
@@ -1859,15 +1946,20 @@ pub fn make(
 
 /// The knob that makes the cases it is in far worse, each case being the sum of what its knobs do to it, if there is one.
 fn spoils(map: &Map, told: &[(&Moved, f32)]) -> Option<usize> {
+    let knobs: Vec<usize> = map.links.iter().map(|l| l.knob).collect();
+    let told: Vec<(Moved, f32)> = told.iter().map(|t| (t.0.clone(), t.1)).collect();
+    spoiled(&knobs, &told)
+}
+
+/// [`spoils`] among `knobs`: which of them.
+pub(crate) fn spoiled(knobs: &[usize], told: &[(Moved, f32)]) -> Option<usize> {
     let rows: Vec<Vec<f64>> = (told.iter())
         .map(|(moved, _)| {
             let has = |knob: usize| f64::from(u8::from(moved.iter().any(|m| m.0 == knob)));
-            (map.links.iter().map(|l| has(l.knob)))
-                .chain([1.0])
-                .collect()
+            (knobs.iter().map(|&knob| has(knob))).chain([1.0]).collect()
         })
         .collect();
-    let n = map.links.len() + 1;
+    let n = knobs.len() + 1;
     let square = (0..n)
         .map(|a| {
             (0..n)
@@ -1916,6 +2008,39 @@ mod tests {
     use super::*;
     use crate::de_esser::{self, DeEsserState};
 
+    /// Maps are kept with songs and plugins: those made with fewer numbers sound as they did.
+    #[test]
+    fn a_map_made_before_the_last_numbers_is_read() {
+        let mut base = NOTHING;
+        (base[THRESHOLD], base[SLOPE]) = (-20.0, 0.5);
+        let mut turned = [0.0; LAWS];
+        turned[THRESHOLD] = -10.0;
+        let map = Map {
+            plugin: "C".into(),
+            base,
+            ear: Ear::default(),
+            links: vec![Link {
+                knob: 0,
+                name: "Threshold".into(),
+                texts: Vec::new(),
+                stepped: false,
+                points: vec![(0.0, [0.0; LAWS]), (1.0, turned)],
+            }],
+            stands: vec![0.0],
+            missing: Vec::new(),
+            likeness: 0.9,
+        };
+        let now = map.write().unwrap();
+        let mut old: serde_json::Value = serde_json::from_slice(&now[MAGIC.len()..]).unwrap();
+        old["base"].as_array_mut().unwrap().truncate(26);
+        for point in old["links"][0]["points"].as_array_mut().unwrap() {
+            point[1].as_array_mut().unwrap().truncate(26);
+        }
+        let old = [MAGIC, &serde_json::to_vec(&old).unwrap()].concat();
+        assert_eq!(Map::read(&old), Some(map.clone()));
+        assert_eq!(Map::read(&now), Some(map));
+    }
+
     fn knob(name: &str, value: f32, steps: u32) -> Listed {
         Listed {
             name: name.to_owned(),
@@ -1936,6 +2061,7 @@ mod tests {
                 one
             }
             Feed::Voice => crate::autotune_map::melody(),
+            Feed::Long(_) | Feed::Hum => unreachable!("an echo's"),
         }
     }
 

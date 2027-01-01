@@ -290,6 +290,19 @@ Songs in the user's Drive too (2026-12-28): `cloud/functions/_songs.js`, `api/aw
   The page side is `cloud/site/mac.js` (`ycMacPlugins`); it asks `categories` again while the Mac answers `looking`.
 - **The Plugins tab (on `bugs-2`)**: a list of plugins, a page for each with its categories (and those inside them), a bin
   (`DELETE plugins/whole {sources}`, 30 days) and `Agregar más categorías`.
+- **Reverbs, delays and saturators are mapped (on `bugs-2`)**: `crates/audio/src/echomap.rs`. A recording of up to 3 s of
+  what a click leaves, each knob as gains over 13 times by 8 tones, a scale or shift of its time, and a drive into a curve;
+  steps of a list may have their own recording or curve. Played with no latency (`Echoed`). The mapper tries compressor,
+  equalizer and this, and keeps the one most alike. Share of what the plugin does to a voice, at settings it was not
+  measured at, 0 = doing nothing, free plugins on Linux: ZamDelay 92%, DragonflyPlate 88%, MaFreeverb 83%, DragonflyRoom
+  74%, ZamAutoSat 98% (it has no knobs). Times over 2.4 s are not copied. Modulated and endless ones are refused or come out low.
+- **Compressors (on `bugs-2`)**: the law has 29 numbers now (`levelmap::LAWS`): `WET` and `DRY` (a dry knob beside the wet
+  gain, as Pro-C 2 has) and `LONGER` (a knob for how long it listens). `Map::read` fills in those that older maps lack.
+  ZaMaximX2 91%, ZamComp 81%, ZamGate 34%. The LSP compressor, with 40 knobs, is still refused. Real paid plugins were not
+  tried since (the owner's Mac was off); Pro-C 3 waits for the owner.
+- **Order of the page (on `bugs-2`)**: as in the approved mock-ups. Beats: one title with search and "···" (share, new genre,
+  new page, rename), rows instead of cards, favourites as a chip and in the beat's menu, one "+ Beat nuevo". "Crear" with
+  icons and a single "Importar". "Solicitudes" is a page with a way back. The accent is `#e0294a` everywhere.
 
 ## Task details
 

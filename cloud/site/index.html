@@ -10,7 +10,7 @@
 <link rel="icon" type="image/png" sizes="32x32" href="honeydew-32.png" />
 <title>Biblioteca · YC Studio</title>
 <style>
-  :root { --bg: #0f1115; --card: #181b21; --line: #262a32; --text: #f2f4f7; --dim: #9aa3b2; --accent: #ff4f6d; }
+  :root { --bg: #0f1115; --card: #181b21; --line: #262a32; --text: #f2f4f7; --dim: #9aa3b2; --accent: #e0294a; }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   html, body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.35 system-ui, -apple-system, "Segoe UI", sans-serif; }
   body { padding: env(safe-area-inset-top) 0 calc(110px + env(safe-area-inset-bottom)); min-height: 100vh; }
@@ -21,13 +21,18 @@
   h1 { margin: 0; font-size: 30px; font-weight: 800; letter-spacing: -.02em; }
   .me { color: var(--dim); font-size: 14px; background: none; border: 0; padding: 6px 0; }
   .tabs { display: flex; gap: 22px; padding: 6px 16px 0; border-bottom: 1px solid var(--line); }
+  body:not(.pane) .bt-wide .bt-head [aria-label="Buscar"], body:not(.pane) .bt-wide .bt-head [aria-label="Opciones de la página"] { display: none; }
+  .asks-head { display: none; align-items: center; gap: 2px; padding: 12px 8px; } .asks-head h1 { font-size: 20px; } .asks-head button { width: 44px; height: 44px; border: 0; background: none; display: grid; place-items: center; }
+  .asks .asks-head { display: flex; } .asks #app > header, .asks .tabs, .pane:not(.whole) .asks-head { display: none; }
   .tab { background: none; border: 0; padding: 10px 0; color: var(--dim); font-weight: 600; border-bottom: 2px solid transparent; }
   .tab.on { color: var(--text); border-color: var(--text); }
   .toolbar { display: flex; align-items: center; justify-content: space-between; padding: 12px 16px 4px; gap: 10px; }
   .crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; color: var(--dim); font-size: 14px; min-width: 0; }
   .crumbs button { background: none; border: 0; padding: 2px 0; color: var(--dim); }
   .crumbs button:last-child { color: var(--text); font-weight: 600; }
-  .sort { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 6px 8px; font-size: 14px; }
+  .sort { appearance: none; -webkit-appearance: none; border: 0; padding: 10px 22px 10px 0; font-size: 15px; font-weight: 600; color: var(--text); margin-right: auto;
+    background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' fill='none' stroke='%23f2f4f7' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 5l4 4 4-4'/%3E%3C/svg%3E") right center no-repeat; }
+  .sort option { background: #181b21; }
   ul { list-style: none; margin: 0; padding: 0 8px; }
   li.row { display: flex; align-items: center; gap: 12px; padding: 9px 8px; border-radius: 12px; }
   li.row:active { background: var(--card); }
@@ -46,7 +51,7 @@
   .dock button.on { color: var(--text); } .dock svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
   .dock .plus { width: 52px; min-width: 52px; height: 52px; border-radius: 50%; background: #e0294a; color: #fff; }
   @media (min-width: 720px) { .dock { border: 1px solid var(--line); border-bottom: 0; border-radius: 18px 18px 0 0; } }
-  .folders { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 18px 14px; padding: 8px; } .folders li { position: relative; cursor: pointer; }
+  .folders { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 18px 14px; padding: 8px 16px 16px; } .folders li { position: relative; cursor: pointer; }
   .mosaic { display: grid; grid-template: 1fr 1fr / 1fr 1fr; gap: 3px; aspect-ratio: 1.1; border-radius: 14px; overflow: hidden; margin-bottom: 8px; } .mosaic i { background: #232730; overflow: hidden; min-height: 0; display: grid; place-items: center; font: 800 22px system-ui, sans-serif; color: #fff; } .mosaic img { width: 100%; height: 100%; object-fit: cover; display: block; }
   .folders .more { position: absolute; right: 0; bottom: 2px; } .folders .title { padding-right: 30px; }
   .cover { overflow: hidden; } .title svg { vertical-align: -2px; color: #ff6f88; margin-left: 4px; }
@@ -55,6 +60,8 @@
   .sheet h3 { margin: 6px 18px 8px; font-size: 15px; color: var(--dim); font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; }
   .sheet button.item { display: flex; gap: 14px; align-items: center; width: 100%; background: none; border: 0; text-align: left; padding: 14px 20px; font-size: 16px; }
   .sheet button.item small { display: block; color: var(--dim); font-size: 13.5px; margin-top: 2px; }
+  .making h3 { font-size: 18px; color: var(--text); font-weight: 700; margin: 12px 20px 10px; } .making .shut { position: absolute; top: 12px; right: 12px; width: 44px; height: 44px; border: 0; background: none; display: grid; place-items: center; } .sheet.making { position: relative; }
+  .making button.item { padding: 12px 18px 12px 20px; font-weight: 600; } .making button.item small { font-weight: 400; } .making .item span { flex: 1; } .making .item i { width: 48px; height: 48px; border-radius: 12px; background: #111317; display: grid; place-items: center; flex: none; } .making .item:nth-of-type(2) i { color: #ff6f88; } .making .item > svg { width: 20px; color: var(--dim); }
   .sheet button.item:active { background: var(--line); }
   .sheet button.danger { color: #ff7a7a; }
   .sheet .body { padding: 4px 18px 8px; }
@@ -204,6 +211,7 @@
     <h1 id="where">Biblioteca</h1>
     <div class="who">
       <button class="bell" id="look" aria-label="Buscar"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.500 4.500"/></svg></button>
+      <button class="bell hidden" id="dots" aria-label="Opciones"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M5 12h.01M12 12h.01M19 12h.01"/></svg></button>
       <button class="bell" id="bell" aria-label="Solicitudes">
         <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9a6 6 0 0 1 12 0c0 6 2.5 7 2.5 7h-17S6 15 6 9M10 20a2.2 2.2 0 0 0 4 0" /></svg>
         <span id="asked" class="hidden"></span>
@@ -211,6 +219,7 @@
       <button class="me" id="me" aria-label="Tu cuenta"></button>
     </div>
   </header>
+  <div class="asks-head"><button id="asks-back" aria-label="Volver"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg></button><h1>Solicitudes</h1></div>
   <nav class="tabs">
     <button class="tab on" data-tab="mine">Proyectos</button>
     <button class="tab" data-tab="folders">Carpetas</button>
@@ -689,11 +698,11 @@
     };
     const query = state.query.trim().toLowerCase();
     const seen = (x) => !query || x.name.toLowerCase().includes(query);
-    if (state.tab === "mine" || (state.tab === "folders" && !state.folder)) {
-      const n = state.tab === "mine" ? data.songs.length : data.folders.length;
-      const [one, many] = state.tab === "mine" ? ["proyecto", "proyectos"] : ["carpeta", "carpetas"];
-      crumbs.append(`${n} ${n === 1 ? one : many}`);
-    } else crumb({ folders: "Carpetas", sounds: "Mis sonidos", shared: "Compartido" }[state.tab] ?? "", null);
+    const shelf = state.tab === "folders" && !state.folder;
+    crumbs.classList.toggle("hidden", state.tab === "mine" || (state.tab === "sounds" && !state.folder) || !$("query").classList.contains("hidden"));
+    $("sort").classList.toggle("hidden", shelf || !$("query").classList.contains("hidden"));
+    if (shelf) crumbs.append(`${data.folders.length} ${data.folders.length === 1 ? "carpeta" : "carpetas"}`);
+    else if (state.tab !== "mine") crumb({ folders: "Carpetas", sounds: "Mis sonidos", shared: "Compartido" }[state.tab] ?? "", null);
     for (const f of data.path) {
       crumbs.append(document.createTextNode("›"));
       crumb(f.name, f.id);
@@ -1167,19 +1176,19 @@
   $("new").addEventListener("click", () => {
     if (state.kind === "sounds") {
       return sheet("Nuevo", (box, close) => {
-        item(box, "📂  Importar carpeta de sonidos", () => {
+        item(box, "Importar carpeta de sonidos", () => {
           close();
           $("sound-directory").click();
         });
-        item(box, "⬆️  Subir sonidos (o un .zip con un kit)", () => {
+        item(box, "Subir sonidos (o un .zip con un kit)", () => {
           close();
           $("sound-files").click();
         });
-        item(box, "🔗  Importar desde un link de Drive", () => {
+        item(box, "Importar desde un link de Drive", () => {
           close();
           driveSheet();
         });
-        item(box, "📁  Carpeta nueva", () => {
+        item(box, "Carpeta nueva", () => {
           close();
           ask("Nombre de la carpeta", "Mi kit", async (name) => {
             await api("sound-folders", { json: { name, parent: state.folder } });
@@ -1210,20 +1219,35 @@
   function createSheet() {
     if (state.away) return ask("Nombre de la canción", ycLib.untitled(), (name) => (location.href = `studio.html?name=${enc(name)}`));
     sheet("Crear", (box, close) => {
-      const act = (label, hint, fn) => {
-        const small = document.createElement("small");
-        small.textContent = hint;
+      const act = (icon, label, hint, fn) => {
         const text = document.createElement("span");
-        text.append(label, small);
+        text.append(label);
+        if (hint) text.append(Object.assign(document.createElement("small"), { textContent: hint }));
         item(box, "", () => { close(); fn(); });
-        box.lastChild.append(text);
+        const row = box.lastChild;
+        const svg = (d) => `<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="${d}"/></svg>`;
+        row.innerHTML = `<i>${svg(icon)}</i>`;
+        row.append(text);
+        row.insertAdjacentHTML("beforeend", svg("M9 5l7 7-7 7"));
       };
-      act("Grabar mi voz", "Abre el studio con el micrófono listo", () => newProject("&mic=1"));
-      act("Canción desde un beat", "Escoges el audio y queda puesto", () => (globalThis.ycPane?.open ? ycPane.create("beat") : $("beat-file").click()));
-      act("Proyecto vacío", "Queda con la fecha y la hora", () => newProject());
-      act("Importar un archivo", ".flp, .flm, MIDI o .zip", () => $("file").click());
-      act("Importar de Drive", "Con un link de la carpeta", driveSheet);
-      act("Carpeta nueva", "Para ordenar tus canciones", newFolder);
+      box.classList.add("making");
+      const shut = Object.assign(document.createElement("button"), { className: "shut" });
+      shut.setAttribute("aria-label", "Cerrar");
+      shut.innerHTML = '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+      shut.addEventListener("click", close);
+      box.append(shut);
+      act("M9 6a3 3 0 0 1 6 0v5a3 3 0 0 1-6 0zM5 11a7 7 0 0 0 14 0M12 18v3", "Grabar mi voz", "Abre el studio con el micrófono listo", () => newProject("&mic=1"));
+      act("M4 10v4M8 6v12M12 9v6M16 4v16M20 10v4", "Canción desde un beat", "Escoges el audio y queda puesto", () => (globalThis.ycPane?.open ? ycPane.create("beat") : $("beat-file").click()));
+      act("M12 5v14M5 12h14", "Proyecto vacío", "Queda con la fecha y la hora", () => newProject());
+      act("M12 15V4M8 8l4-4 4 4M5 13v5a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5", "Importar", ".flp, .flm, MIDI, .zip o un link de Drive", importMenu);
+      act("M4 7a2 2 0 0 1 2-2h4l2 2h6a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z", "Carpeta nueva", "", newFolder);
+    });
+  }
+  function importMenu() {
+    sheet("Importar", (box, close) => {
+      item(box, "", () => { close(); $("file").click(); });
+      box.lastChild.innerHTML = "<span>Un archivo de este aparato<small>.flp, .flm, MIDI o .zip</small></span>";
+      item(box, "Un link de Google Drive", () => { close(); driveSheet(); });
       item(box, "Cancelar", close);
     });
   }
@@ -1949,8 +1973,10 @@
     const at = ["beats", "plugins", "voice"].includes(state.tab) ? state.tab : "mine";
     document.querySelectorAll("#dock [data-go]").forEach((x) => x.classList.toggle("on", x.dataset.go === at));
     $("where").textContent = state.tab === "requests" ? "Solicitudes" : { mine: "Biblioteca", beats: "Beats", plugins: "Plugins", voice: "Voz" }[at];
-    $("look").classList.toggle("hidden", at !== "mine" || state.tab === "requests");
-    $("bell").classList.toggle("on", state.tab === "requests");
+    $("look").classList.toggle("hidden", !["mine", "beats"].includes(at));
+    $("dots").classList.toggle("hidden", at !== "beats");
+    document.body.classList.toggle("asks", state.tab === "requests");
+    if (!$("query").classList.contains("hidden")) closeLook();
   }
   $("sort").addEventListener("change", () => {
     state.sort = localStorage.ycSort = $("sort").value;
@@ -1961,11 +1987,19 @@
     await api("logout", { method: "POST" }).catch(() => {});
     location.href = "./";
   }
+  $("dots").addEventListener("click", () => ycBeats.menu());
+  $("asks-back").addEventListener("click", () => openTab("mine"));
+  function closeLook() {
+    $("query").value = state.query = "";
+    $("query").classList.add("hidden");
+    for (const id of ["crumbs", "sort"]) $(id).classList.remove("hidden");
+  }
   $("look").addEventListener("click", () => {
+    if (state.tab === "beats") return ycBeats.look();
     const field = $("query");
     const on = field.classList.toggle("hidden");
     for (const id of ["crumbs", "sort"]) $(id).classList.toggle("hidden", !on);
-    if (on) { state.query = field.value = ""; render(); } else field.focus();
+    if (on) { closeLook(); render(); } else field.focus();
   });
   $("query").addEventListener("input", () => { state.query = $("query").value; render(); });
   document.querySelectorAll("#dock [data-go]").forEach((b) => b.addEventListener("click", () => openTab(b.dataset.go)));

@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use honeydew_audio::automap_make::{Ask, Audio, Clean, Listed};
 use honeydew_audio::eqmap::Feed;
-use honeydew_audio::{autotune_map, levelmap};
+use honeydew_audio::{autotune_map, echomap, levelmap};
 use os_host::own_presets::At;
 use os_host::{Plugin, SharedPlugin};
 
@@ -38,6 +38,8 @@ pub struct Player {
     /// What a compressor is measured and judged with.
     stairs: Option<Vec<f32>>,
     sung: Option<Vec<f32>>,
+    /// It was listened to for its echoes: it may go on long after a sound.
+    echoes: bool,
 }
 
 impl Player {
@@ -113,6 +115,7 @@ impl Player {
             voice: (!instrument).then(autotune_map::melody),
             stairs: (!instrument).then(levelmap::stairs),
             sung: (!instrument).then(levelmap::sung),
+            echoes: false,
         };
         Some((player, listed))
     }
@@ -232,6 +235,11 @@ impl Player {
                 p.set_param(self.ids[i], values[i]);
             }
         }
+        // An echo fed back whole never ends where the last take left its knobs: it rings out as the plugin was found.
+        if self.echoes {
+            quieten(&mut *p, false, LONG_TAIL, TAIL);
+        }
+        self.echoes |= matches!(ask.feed, Feed::Long(_));
         for &(i, value) in &ask.moved {
             p.set_param(*self.ids.get(i)?, value);
             self.moved.insert(i);
@@ -257,6 +265,16 @@ impl Player {
                 let mut one = vec![0.0; ask.length.max(BLOCK)];
                 one[0] = level;
                 click = Some(one);
+                &click
+            }
+            (Some(_), Feed::Long(level)) => {
+                let mut one = vec![0.0; echomap::LONG];
+                one[0] = level;
+                click = Some(one);
+                &click
+            }
+            (Some(_), Feed::Hum) => {
+                click = Some(echomap::hum());
                 &click
             }
             (Some(_), Feed::Stairs) => &self.stairs,
@@ -309,6 +327,12 @@ fn settle(p: &mut dyn Plugin, instrument: bool) {
 
 /// Plays up to `most` blocks of nothing, fewer once `quiet` and nothing is heard.
 fn blocks(p: &mut dyn Plugin, instrument: bool, most: usize, quiet: bool) {
+    quieten(p, instrument, most, if quiet { 1 } else { usize::MAX });
+}
+
+/// The same, until nothing was heard for `still` blocks: between two echoes nothing is either.
+fn quieten(p: &mut dyn Plugin, instrument: bool, most: usize, still: usize) {
+    let mut quiet = 0;
     for block in 0..most {
         let (mut left, mut right) = ([0.0f32; BLOCK], [0.0f32; BLOCK]);
         match instrument {
@@ -316,7 +340,9 @@ fn blocks(p: &mut dyn Plugin, instrument: bool, most: usize, quiet: bool) {
             false => p.process_fx(RATE, &mut left, &mut right),
         }
         // Two blocks at least take the knobs up.
-        if quiet && block > 0 && left.iter().chain(&right).all(|x| x.abs() <= 1e-5) {
+        let silent = block > 0 && left.iter().chain(&right).all(|x| x.abs() <= 1e-5);
+        quiet = if silent { quiet + 1 } else { 0 };
+        if quiet == still {
             break;
         }
     }

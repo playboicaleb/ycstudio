@@ -681,7 +681,7 @@ globalThis.ycBeats = (() => {
     for (const k of old.keys()) localStorage.removeItem(k);
   }
   let places = [];
-  const S = { place: null, genre: null, bpm: 0, edit: false, rack: null };
+  const S = { place: null, genre: null, bpm: 0, stars: false, query: null, edit: false, rack: null };
   async function fetchPlaces() {
     const data = await api("beats");
     user = data.user;
@@ -815,13 +815,12 @@ globalThis.ycBeats = (() => {
         if (p === place) for (const g of genresOf(p)) side.append(el("button", `sub ${S.genre === g ? "on" : ""}`, g, () => go(p, g)));
       }
       side.append(el("button", "new", "+ Nueva página", newPage));
-    } else if (!S.genre) {
+    } else if (!S.genre && places.length > 1) {
       const row = el("div", "bt-pills bt-places");
       for (const p of places) row.append(el("button", p === place ? "on" : "", placeName(p), () => go(p)));
-      row.append(el("button", "line", "+ Página", newPage));
       mid.append(row);
     }
-    if (S.genre || !genresOf(place).length) cards(mid);
+    if (S.genre || S.query !== null || !genresOf(place).length) cards(mid);
     else genres(mid);
     const kept = host.querySelector(".bt-mid")?.scrollTop;
     const right = el("div", "bt-right");
@@ -831,22 +830,54 @@ globalThis.ycBeats = (() => {
     else if (wide.matches) right.append(el("p", "bt-dim bt-pad", "Escoge un beat para verlo aquí."));
   }
 
-  function shareLine() {
+  const ICON = {
+    look: '<circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/>',
+    dots: '<path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="2.6"/>',
+    plus: '<path d="M12 5v14M5 12h14"/>',
+    back: '<path d="M15 5l-7 7 7 7"/>',
+  };
+  function icon(name, label, fn) {
+    const b = el("button", "bt-ic", null, fn);
+    b.innerHTML = `<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${ICON[name]}</svg>`;
+    b.setAttribute("aria-label", label);
+    return b;
+  }
+  // Who sees it, where that is more than oneself: a page of one's own needs no words.
+  function shareLine(box) {
     const { place } = S;
-    const bar = el("div", "bt-share");
-    const text = el("div");
-    if (place.copies) text.append(el("b", "", "Mis copias"), el("small", "", "Solo tú las ves"));
-    else if (place.own) {
-      const who = place.shares.filter((s) => !s.waiting).map((s) => `@${s.username}`);
-      const wait = place.shares.filter((s) => s.waiting).map((s) => `@${s.username}`);
-      text.append(el("b", "", who.length ? `Compartida con ${who.join(", ")}` : place.page.name));
-      text.append(el("small", "", wait.length ? `Esperando que acepte ${wait.join(", ")}` : who.length ? "Tú decides qué puede hacer" : "Solo tú la ves"));
-    } else text.append(el("b", "", `Página de @${place.owner}`), el("small", "", canSay(place.can)));
-    bar.append(text);
-    if (place.own && !place.copies) bar.append(el("button", "bt-pink", "Compartir", () => shareSheet(place)));
-    if (!S.genre && genresOf(place).length && may(place, "add")) bar.append(el("button", "bt-plus", "+", addSheet));
-    bar.append(el("button", "bt-dots", "⋯", pageMenu));
-    return bar;
+    if (!place.own) return box.append(el("p", "bt-dim bt-who", `Página de @${place.owner}. ${canSay(place.can)}`));
+    const who = (waiting) => place.shares.filter((s) => Boolean(s.waiting) === waiting).map((s) => `@${s.username}`).join(", ");
+    const lines = [who(false) && `Compartida con ${who(false)}`, who(true) && `Esperando que acepte ${who(true)}`].filter(Boolean);
+    if (lines.length) box.append(el("p", "bt-dim bt-who", lines.join(". ")));
+  }
+  // The search, opened and closed by its button: it looks through the whole page, or the genre that is open.
+  function look() {
+    S.query = S.query === null ? "" : null;
+    S.stars = false;
+    render();
+    host.querySelector(".bt-search")?.focus();
+  }
+  // On the phone's first screen the page's own heading has the buttons.
+  function heading(box) {
+    const { place, genre } = S;
+    const first = !wide.matches && !genre;
+    if (!first) {
+      const head = el("div", "bt-head");
+      if (!wide.matches) head.append(icon("back", "Volver", () => { S.query = null; go(place); }));
+      head.append(el("h2", "", genre ?? place.page.name));
+      if (may(place, "change") && genre) head.append(editorButton());
+      head.append(icon("look", "Buscar", look));
+      if (may(place, "add")) head.append(icon("plus", "Agregar", addSheet));
+      if (wide.matches) head.append(icon("dots", "Opciones de la página", pageMenu));
+      box.append(head);
+    }
+    shareLine(box);
+  }
+  function addButton(box) {
+    if (!may(S.place, "add")) return;
+    const b = el("button", "bt-new", null, addSheet);
+    b.append(icon("plus", "").firstChild, S.place.page.kind === "notes" ? "Agregar notas" : "Beat nuevo");
+    box.append(b);
   }
   const canSay = (can) => {
     const list = [[1, "agregar"], [2, "cambiar"], [4, "quitar"]].filter(([bit]) => can & bit).map(([, s]) => s);
@@ -855,7 +886,7 @@ globalThis.ycBeats = (() => {
 
   function genres(box) {
     const { place } = S;
-    box.append(shareLine());
+    heading(box);
     const grid = el("div", "bt-grid");
     for (const g of genresOf(place)) {
       const groups = groupsOf(place, g);
@@ -865,55 +896,47 @@ globalThis.ycBeats = (() => {
       card.append(mini(groups.length ? shown(groups[0][0]) : { bars: 2, rows: [] }), el("b", "big", g), el("small", "", range));
       grid.append(card);
     }
-    if (place.own && !place.copies) grid.append(el("button", "bt-card bt-add", "+ Género", newGenre));
     box.append(grid);
+    addButton(box);
   }
 
   const starKey = (id) => `beat:${S.place.owner}/${S.place.page.id}/${id}`;
   function cards(box) {
     const { place, genre } = S;
     const groups = groupsOf(place, genre);
-    const head = el("div", "bt-head");
-    if (!wide.matches && genre) head.append(el("button", "bt-round", "‹", () => go(place)));
-    if (genre || wide.matches) head.append(el("h2", "", genre ?? place.page.name));
-    if (may(place, "add") || place.own) head.append(el("button", "bt-plus", "+", addSheet));
-    if (may(place, "change")) head.append(editorButton());
-    if (wide.matches || !genre) box.append(shareLine());
-    if (head.children.length) box.append(head);
+    heading(box);
+    if (S.query !== null) {
+      const search = el("input", "bt-field bt-search");
+      search.type = "search";
+      search.placeholder = "Buscar por nombre, género o BPM";
+      search.value = S.query;
+      search.oninput = () => {
+        S.query = search.value;
+        render();
+        const field = host.querySelector(".bt-search");
+        field?.focus();
+        field?.setSelectionRange(S.query.length, S.query.length);
+      };
+      box.append(search);
+    }
     const bpms = [...new Set(groups.flat().map((r) => tens(shown(r).bpm)))].sort((a, b) => a - b);
-    if (bpms.length > 1) box.append(pills([[0, "Todos"], ...bpms.map((b) => [b, String(b)])], S.bpm, (b) => { S.bpm = b; render(); }));
-    const search = el("input","bt-field");
-    search.placeholder = "Buscar por nombre, género o BPM";
-    search.value = S.query || "";
-    search.oninput = () => {
-      S.query = search.value;
-      render();
-      const field = document.querySelector(".bt-search");
-      field?.focus();
-      field?.setSelectionRange(S.query.length,S.query.length);
-    };
-    search.classList.add("bt-search");
-    box.append(search,el("button","bt-pink",S.stars ? "Ver todos" : "★ Favoritos",()=>{ S.stars = !S.stars; render(); }));
+    const liked = groups.flat().some((r) => stars.has(starKey(r.id)));
+    if (!liked) S.stars = false;
+    if (bpms.length > 1 || liked) {
+      const chips = [[0, "Todos"], ...(liked ? [["stars", "★ Favoritos"]] : []), ...(bpms.length > 1 ? bpms.map((b) => [b, String(b)]) : [])];
+      box.append(pills(chips, S.stars ? "stars" : S.bpm, (b) => {
+        S.stars = b === "stars";
+        S.bpm = S.stars ? 0 : b;
+        render();
+      }));
+    }
     const seen = groups.map(g=>g.filter(r=>{
       const b = shown(r);
       return (!S.stars || stars.has(starKey(r.id))) && [b.name,b.genre,b.bpm,b.label].join(" ").toLowerCase().includes((S.query||"").toLowerCase().trim());
     })).filter(g=>g.length).filter((g) => !S.bpm || g.some((r) => tens(shown(r).bpm) === S.bpm));
-    if (!seen.length) box.append(el("p", "bt-dim bt-pad", may(place, "add") ? "Aquí no hay nada todavía. Toca + y salen todos tus drums." : "Aquí no hay nada todavía."));
-    let last = null;
-    let grid = null;
-    for (const g of seen) {
-      const b = shown(g[0]);
-      if (b.type === "general") {
-        box.append(card(g, true));
-        continue;
-      }
-      if (tens(b.bpm) !== last) {
-        last = tens(b.bpm);
-        grid = el("div", "bt-grid");
-        box.append(el("h5", "", `${last} BPM`), grid);
-      }
-      grid.append(card(g, false));
-    }
+    if (!seen.length) box.append(el("p", "bt-dim bt-pad", S.query || S.stars ? "No hay beats así." : "Aquí no hay nada todavía."));
+    for (const g of seen) box.append(row(g));
+    if (!wide.matches) addButton(box);
   }
 
   function editorButton() {
@@ -928,28 +951,17 @@ globalThis.ycBeats = (() => {
     });
   }
 
-  function card(group, large) {
+  function row(group) {
     const b = shown(group[0]);
-    const box = el("div", `bt-card ${large ? "bt-large" : ""} ${group.length > 1 ? "bt-stack" : ""} ${S.rack?.group.some((r) => r.id === group[0].id) ? "on" : ""}`);
+    const box = el("div", `bt-beat ${S.rack?.group.some((r) => r.id === group[0].id) ? "on" : ""}`);
     box.addEventListener("click", () => openRack(group, 0));
-    const top = el("div", "bt-top");
-    const text = el("div");
-    text.append(el("b", "", b.name), el("small", "", large ? `${b.bpm} BPM · ${kitName(b)}` : group.length > 1 ? `${group.length} beats` : kitName(b)));
-    const key = starKey(group[0].id);
-    const star = el("button", "bt-round", stars.has(key) ? "★" : "☆");
-    star.onclick = event => {
-      event.stopPropagation();
-      flipStar(key);
-      render();
-    };
-    const more = el("button", "bt-dots", "⋯", (e) => { e.stopPropagation(); beatMenu(S.place, group); });
-    more.setAttribute("aria-label", `Opciones de ${b.name}`);
-    top.append(text, ...(large ? [star] : []), playButton(() => b), ...(large ? [more] : []));
-    const tags = el("div", "bt-tags");
-    tags.append(el("i", b.type, TYPES[b.type]));
-    if (group.some((r) => r.draft)) tags.append(el("i", "draft", "Borrador"));
-    if (!large) tags.append(star, more); // the name has the room above
-    box.append(top, mini(b, large ? 2 : 1), tags);
+    const text = el("div", "bt-says");
+    const more = group.length > 1 ? `${group.length} variaciones` : b.type === "general" || b.type === "replica" ? TYPES[b.type] : "";
+    const says = [!S.genre && b.genre, `${b.bpm} BPM`, more, group.some((r) => r.draft) && "Borrador"].filter(Boolean);
+    text.append(el("b", "", `${stars.has(starKey(group[0].id)) ? "★ " : ""}${b.name}`), el("small", "", says.join(" · ")));
+    const dots = icon("dots", `Opciones de ${b.name}`, (e) => { e.stopPropagation(); beatMenu(S.place, group); });
+    dots.classList.add("bt-dots");
+    box.append(playButton(() => b), text, mini(b), dots);
     return box;
   }
   // Plays without opening it.
@@ -1015,9 +1027,10 @@ globalThis.ycBeats = (() => {
     sheet(placeName(place), (box, close) => {
       const act = (label, fn, cls) => item(box, label, () => { close(); fn(); }, cls);
       if (place.own && !place.copies) {
-        act("👥  Compartir esta página", () => shareSheet(place));
-        act("🎚  Nuevo género", newGenre);
-        act("✏️  Cambiar el nombre", () => ask("Nombre de la página", place.page.name, async (name) => { await savePage(place.page, { name, genres: genresOf(place) }); await reload(); }));
+        act("Compartir esta página", () => shareSheet(place));
+        act("Género nuevo", newGenre);
+        act("Página nueva", newPage);
+        act("Cambiar el nombre", () => ask("Nombre de la página", place.page.name, async (name) => { await savePage(place.page, { name, genres: genresOf(place) }); await reload(); }));
         if (place.page.id !== "beats")
           act("Borrar página", () => sheet(`¿Borrar «${place.page.name}» y sus beats?`, (sh, done) => {
             sh.append(el("p", "bt-dim", "Lo puedes recuperar por 30 días en la Papelera."));
@@ -1043,7 +1056,7 @@ globalThis.ycBeats = (() => {
             failed(err);
           }
         }, "danger");
-      act(learn ? "🧠  Enseñar al asistente: sí" : "🧠  Enseñar al asistente: no", learnSheet);
+      act(learn ? "Enseñar al asistente: sí" : "Enseñar al asistente: no", learnSheet);
       act("Cerrar", () => {});
     });
   }
@@ -1180,6 +1193,8 @@ globalThis.ycBeats = (() => {
     sheet(b.name, (box, close) => {
       const act = (label, fn, cls) => item(box, label, async () => { close(); try { await fn(); } catch (err) { failed(err); } }, cls);
       act("Poner en una canción", () => putSheet(clone(b), group[0]));
+      const key = starKey(group[0].id);
+      act(stars.has(key) ? "Quitar de favoritos" : "Agregar a favoritos", () => { flipStar(key); render(); });
       if (place.copies || may(place, "change")) act("Cambiar el nombre", () => renameSheet(place, group));
       act("Duplicar", () => duplicate(place, group.map((r) => [r, shown(r), shown(r) === r.draft])));
       if (place.own && sharable(group).length) act("Compartir", () => giveSheet(place, group)).append(el("small", "", "Tu amigo recibe también los sonidos"));
@@ -2939,7 +2954,7 @@ globalThis.ycBeats = (() => {
   }
   const CSS = `
   .bt, .bt * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-  .bt { --pink: #ff4f6d; --orange: #ff9250; --card: #1b1e25; --cell: #23272f; --dim: #9aa3b2; color: #f2f4f7;
+  .bt { --pink: #e0294a; --orange: #ff9250; --card: #1b1e25; --cell: #23272f; --dim: #9aa3b2; color: #f2f4f7;
     font: 16px/1.3 system-ui, -apple-system, "Segoe UI", sans-serif; -webkit-user-select: none; user-select: none; }
   .bt button, .bt input, .bt textarea { font: inherit; color: inherit; }
   .bt button { border: 0; background: none; padding: 0; cursor: pointer; text-align: inherit; touch-action: manipulation; }
@@ -2958,9 +2973,9 @@ globalThis.ycBeats = (() => {
   .bt .bt-pills.thin button { padding: 6px 12px; font-size: 13px; }
   .bt .bt-pills button.on { background: #fff; color: #101114; }
   .bt .bt-pills button.line { background: none; box-shadow: inset 0 0 0 1.5px #4a505c; }
-  .bt-share { display: flex; align-items: center; gap: 10px; margin: 2px 0 14px; }
-  .bt-share > div { flex: 1; min-width: 0; }
-  .bt-share b, .bt-share small { display: block; overflow: hidden; text-overflow: ellipsis; }
+  .bt-who { margin: 0 0 12px; }
+  .bt .bt-ic { width: 44px; height: 44px; display: grid; place-items: center; color: #c9d0db; flex: none; } .bt-head .bt-ic:first-child { margin-left: -12px; } .bt-head .bt-ic + .bt-ic { margin-left: -6px; } .bt-head .bt-ic:last-child { margin-right: -10px; }
+  .bt .bt-new { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; min-height: 50px; margin: 14px 0 6px; border-radius: 99px; background: #232733; font-weight: 700; }
   .bt .bt-pink { background: var(--pink); color: #fff; font-weight: 700; font-size: 14px; border-radius: 999px; padding: 9px 16px; flex: none; }
   .bt .bt-pink:disabled { background: #2d323b; }
   .bt .bt-dots { font-size: 22px; line-height: 1; color: var(--dim); padding: 8px 6px; flex: none; } .bt .bt-dots.word { font-size: 15px; }
@@ -2968,22 +2983,12 @@ globalThis.ycBeats = (() => {
   .bt .bt-card { position: relative; display: block; background: var(--card); border-radius: 16px; padding: 14px; min-width: 0; cursor: pointer; }
   .bt-card b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .bt-card b.big { font-size: 18px; margin-top: 12px; }
-  .bt .bt-add { display: grid; place-items: center; min-height: 120px; background: none; box-shadow: inset 0 0 0 1.5px #343a45; color: var(--dim); font-weight: 600; }
   .bt-card.on { box-shadow: 0 0 0 2px #fff; }
-  .bt-large { box-shadow: inset 0 0 0 1.5px var(--pink); margin: 4px 0 6px; }
-  .bt-stack { background: #262b34; box-shadow: inset 0 0 0 1px #4b5563; margin-bottom: 12px; }
-  .bt-stack::before, .bt-stack::after { content: ""; position: absolute; left: 0; right: 0; bottom: -5px; height: 30px; border: 1px solid #4b5563; border-top: 0; border-radius: 0 0 16px 16px; pointer-events: none; }
-  .bt-stack::after { bottom: -10px; opacity: .5; }
   .bt-item small { display: block; font-size: 13px; color: var(--dim); font-weight: 400; margin-top: 2px; }
-  .bt-top { display: flex; gap: 8px; align-items: flex-start; margin-bottom: 10px; }
-  .bt-top > div { flex: 1; min-width: 0; } .bt-top b { font-size: 15px; }
   .bt-mini { display: block; width: 100%; }
-  .bt-large .bt-mini { height: 62px; }
-  .bt-tags { display: flex; gap: 6px; margin-top: 10px; }
-  .bt-tags i { font-style: normal; font-size: 12px; font-weight: 700; border-radius: 999px; padding: 4px 10px; background: #143733; color: #7ce9d3; }
-  .bt-tags i.general { background: var(--pink); color: #fff; } .bt-tags i.replica { background: #4a2a12; color: #ffb27d; }
-  .bt-tags { align-items: center; flex-wrap: wrap; } .bt-tags .bt-round { margin-left: auto; } .bt-card .bt-dots { min-width: 40px; min-height: 40px; }
-  .bt-tags i.draft { background: #3a3f49; color: #dfe4ec; }
+  .bt-beat { display: grid; grid-template-columns: 46px minmax(0, 1fr) 88px 44px; align-items: center; gap: 12px; min-height: 68px; margin: 0 -10px; padding: 4px 4px 4px 10px; border-radius: 14px; cursor: pointer; } .bt-beat.on { background: var(--card); }
+  .bt-says b, .bt-says small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block; } .bt-says small { margin-top: 2px; }
+  .bt .bt-beat .bt-play { width: 46px; height: 46px; } .bt-beat .bt-play::before { left: 18px; top: 14px; border-width: 9px 0 9px 14px; } .bt-beat .bt-play.on::before { left: 16px; top: 16px; width: 14px; height: 14px; border: 0; }
   .bt .bt-play { width: 36px; height: 36px; border-radius: 50%; background: #fff; flex: none; position: relative; }
   .bt-play::before { content: ""; position: absolute; left: 14px; top: 11px; border: 7px solid transparent; border-left: 11px solid #101114; border-right: 0; }
   .bt .bt-play.on { background: var(--pink); }
@@ -2992,7 +2997,6 @@ globalThis.ycBeats = (() => {
   .bt-play.big::before { left: 18px; top: 14px; border-width: 9px 0 9px 14px; } .bt-play.big.on::before { left: 16px; top: 16px; width: 14px; height: 14px; border: 0; }
   .bt-head { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
   .bt .bt-round { width: 38px; height: 38px; border-radius: 50%; background: #262a32; text-align: center; font-size: 17px; flex: none; }
-  .bt .bt-plus { width: 36px; height: 36px; border-radius: 50%; background: var(--pink); color: #fff; font-size: 24px; line-height: 34px; text-align: center; flex: none; margin-left: auto; } .bt .bt-share .bt-plus { margin: 0; }
   .bt .bt-editor { box-shadow: inset 0 0 0 1.5px #4a505c; border-radius: 999px; padding: 8px 15px; font-size: 14px; font-weight: 600; flex: none; }
   .bt .bt-editor.on { background: var(--orange); color: #1b1108; box-shadow: none; }
   .bt-over { position: fixed; inset: 0; z-index: 25; background: #101114; }
@@ -3096,5 +3100,5 @@ globalThis.ycBeats = (() => {
   const busy = () => asking > 0 || Boolean(document.querySelector(".bt-bg, .bt-keep"));
   // What the Plugins section plays with (plugins.js): the same context, woken by a tap, and the studio's engine.
   const audio = { wake, engine: studioEngine, get ctx() { return ctx; }, get output() { return output; } };
-  return { mount, render, leave, handed, studio, stop, busy, pack, toSteps, fromSong, BASE, audio };
+  return { mount, render, look, menu: pageMenu, leave, handed, studio, stop, busy, pack, toSteps, fromSong, BASE, audio };
 })();

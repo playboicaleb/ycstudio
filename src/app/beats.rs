@@ -1544,8 +1544,10 @@ mod snapshot_tests {
         }))
         .unwrap();
         let mut files = memory();
-        let mut song = Song::default();
-        song.tempo_bpm = 120.0;
+        let mut song = Song {
+            tempo_bpm: 120.0,
+            ..Song::default()
+        };
         let index = insert(&mut song, &beat, &files).unwrap();
         assert!(play_cut(&mut song, index, &beat, &entries, &mut files));
         song.play_loop = Some((0, 4 * PPQ));

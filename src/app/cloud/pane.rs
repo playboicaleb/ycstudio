@@ -31,6 +31,7 @@ struct Said {
     /// What a panel asks of the song (`app/panels.rs`).
     act: Option<String>,
     /// What it asks about this Mac's instruments ([`Ask`]).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     mac: Option<serde_json::Value>,
     /// What the library makes with a file of this Mac: `beat`.
     create: Option<String>,

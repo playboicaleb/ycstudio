@@ -8,6 +8,7 @@ use honeydew_audio::automap_make::{
     self, Ask, Audio, Clean, Fail, Listed, Manner, Preset, Report, Stage,
 };
 use honeydew_audio::autotune_map;
+use honeydew_audio::echomap;
 use honeydew_audio::eqmap::{self, Feed};
 use honeydew_audio::levelmap;
 
@@ -79,21 +80,39 @@ pub fn map(
             let play = &mut |ask| remote.take(ask);
             // An equalizer's bands may move with the level too, and it maps them as such.
             let levels = !eqmap::has_bands(listed) && levelmap::levels(&mut through(play));
-            let made = match levels {
+            // One that stands idle (a threshold all the way up) shows what it is only when turned.
+            let first = match levels {
                 true => leveler(name, listed, play, tell),
-                // One that stands idle (a threshold all the way up) shows what it is only when turned.
-                false => equalizer(name, listed, play, tell).or_else(|why| {
-                    match !why.is_empty() && levelmap::may_level(listed, &mut through(play)) {
-                        true => leveler(name, listed, play, tell).map_err(|_| why),
-                        false => Err(why),
+                false => equalizer(name, listed, play, tell),
+            };
+            // A tail or a curve looks like something else too, and the copy that is most alike tells what it is.
+            let made = match first {
+                Ok(made) if !levels || made.likeness >= SURE => Ok(made),
+                Err(why) if why.is_empty() => Err(why),
+                first => {
+                    let echo = echoer(name, listed, play, tell);
+                    let idle = !levels && levelmap::may_level(listed, &mut through(play));
+                    let first = match idle {
+                        true => leveler(name, listed, play, tell).or(first),
+                        false => first,
+                    };
+                    match (echo, first) {
+                        (Ok(a), Ok(b)) if b.likeness > a.likeness => Ok(b),
+                        (Ok(a), _) | (_, Ok(a)) => Ok(a),
+                        // It is one, though the copy is no good.
+                        (Err(own), _) if !levels && own.starts_with("Es ") => Err(own),
+                        (_, Err(why)) => Err(why),
                     }
-                }),
+                }
             };
             Some(made.map_err(|why| match why.is_empty() {
                 true => "El plugin se cierra al mover sus perillas".to_owned(),
                 false => format!(
-                    "{}. {why}. Por ahora solo sé mapear instrumentos, correctores de voz, ecualizadores y compresores, así que no hice una copia que sonaría mal.",
-                    sort(&about.features)
+                    "{}{why}. Por ahora solo sé mapear instrumentos, correctores de voz, ecualizadores, compresores, reverbs, delays y saturadores, así que no hice una copia que sonaría mal.",
+                    match why.starts_with("Es ") {
+                        true => String::new(),
+                        false => format!("{}. ", sort(&about.features)),
+                    }
                 ),
             })?)
         }
@@ -108,6 +127,9 @@ pub fn map(
     }
     Ok(mapped)
 }
+
+/// A leveler's map this alike is one: nothing else is tried.
+const SURE: f32 = 0.7;
 
 /// What an effect of `features` is, for the user.
 fn sort(features: &[String]) -> &'static str {
@@ -271,6 +293,9 @@ fn leveler(
         &mut report,
     );
     keep(listed, &report, &takes);
+    if keeps {
+        eprintln!("{}\n{}", report.notes.join("\n"), report.left.join("\n"));
+    }
     let map = map?;
     if map.likeness < levelmap::LEAST_ALIKE {
         return Err(format!(
@@ -287,6 +312,45 @@ fn leveler(
             .chain((!map.missing.is_empty()).then(|| format!("Sin {}", map.missing.join(", "))))
             .collect(),
         log: [report.notes, report.left].concat(),
+        presets: Vec::new(),
+        trained: false,
+        data: map.write().ok_or_else(String::new)?,
+    })
+}
+
+/// A reverb, a delay or a saturator.
+fn echoer(
+    name: &str,
+    listed: &[Listed],
+    play: &mut Play,
+    tell: &dyn Fn(&str, f32),
+) -> Result<Mapped, String> {
+    let mut report = eqmap::Report::default();
+    let made = echomap::make(
+        name,
+        listed,
+        &mut through(play),
+        &mut |what, done| tell(what, done),
+        &mut report,
+    );
+    let log = [report.notes, report.left].concat();
+    let map = made.inspect_err(|why| {
+        if std::env::var_os(KEEPS).is_some() {
+            eprintln!("{why}\n{}", log.join("\n"));
+        }
+    })?;
+    Ok(Mapped {
+        likeness: map.likeness,
+        itself: 1.0,
+        untouched: 0.0,
+        knobs: map.turning().count(),
+        notes: std::iter::once(match map.curve.is_empty() {
+            true => "Reverb o delay".to_owned(),
+            false => "Saturador".to_owned(),
+        })
+        .chain((!map.missing.is_empty()).then(|| format!("Sin {}", map.missing.join(", "))))
+        .collect(),
+        log,
         presets: Vec::new(),
         trained: false,
         data: map.write().ok_or_else(String::new)?,
