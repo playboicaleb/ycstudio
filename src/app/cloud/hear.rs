@@ -99,8 +99,9 @@ impl HoneydewApp {
     /// Each frame, after the version of the song just left.
     pub(super) fn hear_frame(&mut self, ctx: &egui::Context) {
         let cloud = &mut self.cloud;
+        // The Mac's own list stays empty while the library's page shows it all.
+        let away = !cloud.whole_page() && cloud.library.as_ref().is_none_or(|l| l.drive);
         let hearing = &mut cloud.hearing;
-        let away = cloud.library.as_ref().is_none_or(|l| l.drive);
         let busy = cloud.banking.is_some() || cloud.imitating.is_some() || self.export.is_some();
         if !cloud.home || cloud.api.is_none() || away || busy {
             return hearing.stop();

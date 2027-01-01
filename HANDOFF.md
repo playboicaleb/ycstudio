@@ -374,6 +374,9 @@ Songs in the user's Drive too (2026-12-28): `cloud/functions/_songs.js`, `api/aw
     version made on the phone has the browser's until the Mac app is open. Tried with Surge XT on Linux, two songs on two
     states; not with Purity on a Mac. (b) "TypeError: Load failed" on a blank studio (iPhone): the wasm's download was cut.
     The loader in `index.html` now goes on where it was, 5 times; an error that is still one says so in words.
+6y14. DONE The Mac made no previews (Caleb, 2027-01-01, build 103). The app's own list (`Cloud::library`) stays empty while
+    the library's page shows it all (`whole_page`), and `hear_frame` took that for the cloud being away. Linux has no page,
+    so the trial of 6y13 missed it; now tried with the page's path forced on: nothing before, both songs after.
 
 ## Task details
 
