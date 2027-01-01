@@ -856,7 +856,18 @@ impl ProjectFiles {
                     self.recorded.push(copies::Recorded {
                         source,
                         path: target,
+                        sounds: Vec::new(),
                     });
+                }
+                continue;
+            }
+            if let Some((sounds, main)) = (path.strip_prefix(CLOUD_SOUNDS))
+                .and_then(|rest| rest.split_at_checked(rest.find('\u{1}')?))
+            {
+                let target = self.cloud_target(main);
+                let of = (self.recorded.iter_mut()).filter(|r| Some(&r.path) == target.as_ref());
+                for recorded in of {
+                    recorded.sounds = sounds.split(' ').map(str::to_owned).collect();
                 }
                 continue;
             }
@@ -2124,6 +2135,8 @@ const CLOUD_USE: &str = "\u{1}use/";
 const CLOUD_INTO: &str = "\u{1}into";
 /// Starts another: the plugin an instrument was recorded from, then its SFZ's path ([`CLOUD_PLUGINS`]).
 const CLOUD_SOURCE: &str = "\u{1}source/";
+/// Before the path of a recording that [`CLOUD_SOURCE`] listed: the states it is the sound of, with a space between.
+const CLOUD_SOUNDS: &str = "\u{1}sounds/";
 
 /// Why a sound of the cloud library does not read before it came ([`ProjectFiles::fetch`]).
 pub const NOT_HERE: &str = "Se está bajando. Tócalo otra vez en un momento.";

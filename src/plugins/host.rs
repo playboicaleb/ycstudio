@@ -22,6 +22,7 @@ use super::engine::{ParamShared, PluginEffect, PluginInstrument};
 use super::scan::{self, Cache, Status};
 use super::window::{self, EditorWindow};
 use super::{Available, Info, PluginKind, PluginMove, State};
+use crate::song::capture;
 use crate::song::plugin::{PLUGIN_EFFECT, PLUGIN_INSTRUMENT, PluginParam, PluginRef, is_plugin};
 use crate::song::{Channel, ModuleInstance, Rack, Song};
 
@@ -732,11 +733,14 @@ fn song_values(module: &ModuleInstance, ids: &[u32]) -> Vec<f32> {
 /// module left the song is parked for an undo. A module whose plugin is missing is reported once ([`take_notices`]).
 /// The audio link runs it before every engine build; the app every frame.
 pub fn sync(song: &Song) {
+    // Before the host is taken, which it asks.
+    let within: Vec<_> = (song.channels.iter()).map(capture::within).collect();
     with(|host| {
         let mut seen = Vec::new();
-        for channel in &song.channels {
+        for (channel, within) in song.channels.iter().zip(&within) {
             let channel_id = channel.id;
-            for module in channel.rack.modules.iter().filter(|m| is_plugin(m.type_id)) {
+            let modules = channel.rack.modules.iter().enumerate();
+            for (at, module) in modules.filter(|(_, m)| is_plugin(m.type_id)) {
                 let key = (channel_id, module.instance_id);
                 seen.push(key);
                 if let Some(hosted) = host.parked.remove(&key) {
@@ -755,7 +759,7 @@ pub fn sync(song: &Song) {
                     }
                     Err(why) => {
                         // One that plays its copy lacks nothing: only its card says so.
-                        if module.file.custom_data.is_none() {
+                        if module.file.custom_data.is_none() && !within.contains(&at) {
                             host.notices.insert(why.clone());
                         }
                         host.failed.insert(key, why);
@@ -886,12 +890,13 @@ pub fn noticed() -> bool {
 
 /// The plugins of `song` that play a copy now lack nothing: their notices go, and their cards say so.
 pub fn copied(song: &Song) {
+    let within: Vec<_> = (song.channels.iter()).map(capture::within).collect();
     with(|host| {
-        for channel in &song.channels {
-            for module in &channel.rack.modules {
+        for (channel, within) in song.channels.iter().zip(&within) {
+            for (at, module) in channel.rack.modules.iter().enumerate() {
                 let (Some(plugin), true) = (
                     module.file.plugin.as_deref(),
-                    module.file.custom_data.is_some(),
+                    module.file.custom_data.is_some() || within.contains(&at),
                 ) else {
                     continue;
                 };
@@ -1034,7 +1039,7 @@ pub fn store_copy_states(channel_id: i32, modules: &mut [ModuleInstance]) {
     with(|host| {
         for module in modules.iter_mut().filter(|m| is_plugin(m.type_id)) {
             let hosted = host.live.get(&(channel_id, module.instance_id));
-            let state = hosted.and_then(state_now);
+            let state = hosted.filter(|_| !host.from_file).and_then(state_now);
             if let (Some(plugin), Some(state)) = (module.file.plugin.as_deref_mut(), state) {
                 plugin.state = state.into();
             }

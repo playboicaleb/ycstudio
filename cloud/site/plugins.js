@@ -367,8 +367,10 @@ globalThis.ycPlugins = (() => {
 
   // ---- The section ----
   const playIt = (p) => `<button class="yp-pb" data-yp-play="${esc(p.id)}" data-yp="play" aria-label="Oír ${esc(p.name)}">${icon.play}</button>`;
+  // A preset that the computer recorded of a song that plays it says so for good.
+  const songTag = (p) => (p.in_song ? '<b class="yp-song">Grabado en canción</b>' : "");
   const presetRow = (p, away) =>
-    `<li style="--c:${p.group.color}" data-id="${esc(p.id)}">${p.group.fx ? tile(p.group) : playIt(p)}<button class="yp-t" data-yp="${away ? "go" : "pick"}" data-id="${esc(p.id)}"><span>${esc(p.name)}</span><small>${esc([away && p.group.name, p.kind, p.owner_id !== tools.user().id && `@${p.owner}`].filter(Boolean).join(" · "))}</small></button><button class="yp-heart ${p.starred ? "on" : ""}" data-yp="star" data-id="${esc(p.id)}" aria-label="Favorito" aria-pressed="${!!p.starred}">${icon.heart}</button>${away ? "" : `<button class="yp-plus" data-yp="use" data-id="${esc(p.id)}" aria-label="Usar ${esc(p.name)} en una canción">${icon.plus}</button>`}</li>`;
+    `<li style="--c:${p.group.color}" data-id="${esc(p.id)}">${p.group.fx ? tile(p.group) : playIt(p)}<button class="yp-t" data-yp="${away ? "go" : "pick"}" data-id="${esc(p.id)}"><span>${esc(p.name)}</span><small>${esc([away && p.group.name, p.kind, p.owner_id !== tools.user().id && `@${p.owner}`].filter(Boolean).join(" · "))}</small>${songTag(p)}</button><button class="yp-heart ${p.starred ? "on" : ""}" data-yp="star" data-id="${esc(p.id)}" aria-label="Favorito" aria-pressed="${!!p.starred}">${icon.heart}</button>${away ? "" : `<button class="yp-plus" data-yp="use" data-id="${esc(p.id)}" aria-label="Usar ${esc(p.name)} en una canción">${icon.plus}</button>`}</li>`;
   const presetsSay = (g) => `${num(g.presets.length)} ${g.presets.length === 1 ? "preset" : "presets"}`;
   // The categories the plugin itself has them in, the outermost ones; none for one that told nothing of them.
   const topOf = (kind) => kind.split(" › ")[0];
@@ -534,7 +536,7 @@ globalThis.ycPlugins = (() => {
     const { preset, g, root } = view;
     const list = shownNow();
     const at = list.indexOf(preset);
-    root.querySelector(".yp-now h2").textContent = preset.name;
+    root.querySelector(".yp-now h2").innerHTML = esc(preset.name) + songTag(preset);
     root.querySelector(".yp-now small").textContent = ycLib.likeness(preset);
     root.querySelector(".yp-now p").textContent = [preset.kind, at < 0 ? presetsSay(g) : `${num(at + 1)} de ${num(list.length)}`].filter(Boolean).join(" · ");
     for (const li of root.querySelectorAll(".yp-list li")) li.classList.toggle("on", li.dataset.id === preset.id);
@@ -814,7 +816,7 @@ globalThis.ycPlugins = (() => {
       <div class="yp-foot"><div class="yp-tools tall"><button class="yp-pb ${round || view.working ? "on" : ""}" data-yp="sing" aria-label="Oír la voz">${round || view.working ? icon.stop : icon.play}</button><small>${view.working ? "Preparando…" : round ? "Suena en bucle" : "Oír la voz"}</small></div></div></div>`;
     const list = g.presets;
     if (list.length > 1) {
-      root.querySelector(".yp-now h2").textContent = preset.name;
+      root.querySelector(".yp-now h2").innerHTML = esc(preset.name) + songTag(preset);
       root.querySelector(".yp-now small").textContent = ycLib.likeness(preset);
       root.querySelector(".yp-now p").textContent = `${num(preset.i + 1)} de ${num(list.length)}`;
     }

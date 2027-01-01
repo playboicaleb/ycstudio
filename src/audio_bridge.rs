@@ -96,7 +96,12 @@ impl SongAudioBridge {
                     )
                     .map_err(SongAudioError::Playback)?;
             }
-            for module in &channel.rack.modules {
+            let within = crate::song::capture::within(channel);
+            for (at, module) in channel.rack.modules.iter().enumerate() {
+                // The copy of the instrument has it already.
+                if within.contains(&at) {
+                    continue;
+                }
                 if module.type_id == crate::song::plugin::PLUGIN_EFFECT {
                     add_plugin_effect(&mut audio, song, channel_index, module, sample_rate)?;
                     continue;

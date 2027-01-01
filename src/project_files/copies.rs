@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use super::ProjectFiles;
 use crate::flp::import::Replaced;
 use crate::song::plugin::PluginRef;
-use crate::song::{Channel, Song};
+use crate::song::{Channel, Song, capture};
 
 /// A channel that plays a stand-in for a plugin.
 #[derive(Clone, Debug)]
@@ -27,6 +27,8 @@ pub(super) struct Recorded {
     /// The plugin it was recorded from.
     pub source: String,
     pub path: PathBuf,
+    /// The sounds it is the recording of ([`capture::key`]).
+    pub sounds: Vec<String>,
 }
 
 /// The copy that takes a stand-in's place.
@@ -61,6 +63,27 @@ impl ProjectFiles {
         let any = || (self.recorded.iter()).find(|r| same_plugin(&r.source, plugin));
         let path = (named.or_else(|| any().map(|r| r.path.as_path())))?.to_owned();
         (!self.fetch(&path)).then_some(path)
+    }
+
+    /// The recording of the very preset `channel`'s plugin is in, with its effects: by its state, else by the name its
+    /// state says, last that preset without the effects.
+    pub(crate) fn recording_of(&self, channel: &Channel) -> Option<PathBuf> {
+        let all = || self.recorded.iter().filter(|r| !is_preset(&r.path));
+        let key = capture::key(channel)?;
+        if let Some(found) = all().find(|r| r.sounds.contains(&key)) {
+            return Some(found.path.clone());
+        }
+        let plugin = capture::instrument(channel)?.file.plugin.as_deref()?;
+        let preset = plugin.preset()?;
+        let named = |name: &str| {
+            all().find(|r| {
+                let stem = r.path.file_stem().unwrap_or_default().to_string_lossy();
+                same_plugin(&r.source, &plugin.name) && words(&stem) == words(name)
+            })
+        };
+        let whole = format!("{preset}{}", capture::effects_name(channel));
+        let found = named(&whole).or_else(|| named(&preset));
+        found.map(|r| r.path.clone())
     }
 
     /// The next channel of `song` whose plugin has a recorded copy, once all of the copy is here. Each is given once;
@@ -161,6 +184,7 @@ mod tests {
         let copy = |source: &str, path: &str| Recorded {
             source: source.into(),
             path: path.into(),
+            sounds: Vec::new(),
         };
         let all = [
             copy("Twin 2", "a/Bass.sfz"),

@@ -61,17 +61,97 @@ pub fn records(song: &Song, index: usize) -> bool {
     })
 }
 
-/// How many of the channel's modules a recording of it has in it. A third-party instrument's: up to the last of the
-/// third-party effects right after it, which play nowhere else; our own effects go on playing after the copy. All of
-/// them for one of ours.
+/// How many of the channel's modules a recording of it has in it. A third-party instrument's: up to the last third-party
+/// effect that is on, which plays nowhere else, with ours between; our own effects after it go on playing after the
+/// copy. All of them for one of ours.
 fn recorded(channel: &Channel) -> usize {
     let modules = &channel.rack.modules;
     let theirs = instrument(channel).filter(|m| third_party(m));
     let Some(at) = theirs.and_then(|m| channel.rack.index_of(m.instance_id)) else {
         return modules.len();
     };
-    let effects = modules[at + 1..].iter().take_while(|m| third_party(m));
-    at + 1 + effects.count()
+    let last = modules[at + 1..]
+        .iter()
+        .rposition(|m| third_party(m) && on(m));
+    at + 1 + last.map_or(0, |i| i + 1)
+}
+
+fn on(module: &ModuleInstance) -> bool {
+    module.params.first().is_none_or(|v| *v > 0.5)
+}
+
+/// What the name of a recording of the channel's third-party instrument says of the effects in it: ` + Pro-Q 4`, empty
+/// without one. A player of it leaves those out ([`within`]).
+pub fn effects_name(channel: &Channel) -> String {
+    const LONG: usize = 40;
+    if !instrument(channel).is_some_and(third_party) {
+        return String::new();
+    }
+    let of = &channel.rack.modules[..recorded(channel)];
+    let theirs: Vec<_> = (of.iter().skip_while(|m| !third_party(m)).skip(1))
+        .filter(|m| third_party(m) && on(m))
+        .collect();
+    let clean = |c: char| c.is_control() || "/\\:*?\"<>|".contains(c);
+    let said: String = (theirs.iter())
+        .map(|m| format!(" + {}", m.title().trim().replace(clean, "_")))
+        .collect();
+    match said.chars().count() {
+        ..=LONG => said,
+        _ => format!(" + {} efectos", theirs.len()),
+    }
+}
+
+/// The modules that the copy the channel's third-party instrument plays has in it: none where the plugin itself plays,
+/// or for a copy of the instrument alone.
+pub fn within(channel: &Channel) -> std::ops::Range<usize> {
+    let none = 0..0;
+    let Some(module) = instrument(channel).filter(|m| third_party(m)) else {
+        return none;
+    };
+    let said = effects_name(channel);
+    let Some(at) = channel.rack.index_of(module.instance_id) else {
+        return none;
+    };
+    let data = module.file.custom_data.as_deref().unwrap_or_default();
+    if said.is_empty() || !crate::flm::sf2d::Sf2d::stem(data).is_some_and(|s| s.contains(&said)) {
+        return none;
+    }
+    let runs = module
+        .file
+        .plugin
+        .as_deref()
+        .is_some_and(crate::plugins::installed);
+    if runs {
+        none
+    } else {
+        at + 1..recorded(channel)
+    }
+}
+
+/// Tells what the channel's third-party instrument sounds like, its effects with it ([`recorded`]), as the song has
+/// them: what the account knows a recording of it by. `None` for any other, and for one without a state.
+pub fn key(channel: &Channel) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let theirs = instrument(channel).filter(|m| third_party(m))?;
+    let plugin = theirs.file.plugin.as_deref()?;
+    if plugin.state.is_empty() {
+        return None;
+    }
+    let mut h = Sha256::new();
+    h.update(plugin.id.as_bytes());
+    h.update(&plugin.state);
+    let at = channel.rack.index_of(theirs.instance_id)?;
+    for module in &channel.rack.modules[at + 1..recorded(channel)] {
+        h.update(module.type_id.to_le_bytes());
+        for v in &module.params {
+            h.update(((v * 1000.0).round() as i32).to_le_bytes());
+        }
+        if let Some(plugin) = &module.file.plugin {
+            h.update(plugin.id.as_bytes());
+            h.update(&plugin.state);
+        }
+    }
+    Some(format!("{:x}", h.finalize())[..24].to_owned())
 }
 
 /// The notes the channel plays, as (key, velocity); `None` when a note effect may turn them into others.

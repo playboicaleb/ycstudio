@@ -36,6 +36,9 @@ use crate::ui::views::{Nav, Overlay, SongEdit};
 
 /// The keyboard panel's least height, in U, for a plugin opened to be played: a phone's keys are else a strip.
 const PLAYED_H: f32 = 7.0;
+/// How long a plugin has to load what its state names, before a render of a song that is not open.
+#[cfg(desktop)]
+const LOADS: std::time::Duration = std::time::Duration::from_secs(5);
 const NOTHING: &str = "Este instrumento no suena, no hay nada que grabar";
 const FAILED: &str = "No se pudo grabar el instrumento";
 pub(super) const BUSY: &str = "Ya se está grabando otro. Espera a que termine.";
@@ -63,7 +66,15 @@ pub(super) struct Capture {
     #[cfg_attr(not(desktop), allow(dead_code))]
     source: String,
     slots: Slots,
+    /// The song's, which the check plays at too.
+    tempo: f64,
     asked: Whose,
+    /// Of a song's file, not the open one ([`HoneydewApp::capture_of`]): when the render may start.
+    #[cfg(desktop)]
+    file: Option<std::time::Instant>,
+    /// What it is the sound of ([`capture::key`]).
+    #[cfg(desktop)]
+    key: Option<String>,
     #[cfg(desktop)]
     identity: Option<String>,
     /// The recorded sound ([`capture::sound`]).
@@ -163,6 +174,8 @@ pub(super) struct Captured {
     pub identity: Option<String>,
     /// The app recorded it by itself: it follows its track, in place of what the track was before.
     pub itself: bool,
+    /// What it is the sound of ([`capture::key`]): a song finds it by that where the plugin is not.
+    pub key: Option<String>,
 }
 
 /// The notes recorded, then the ones the recording is checked by.
@@ -176,6 +189,20 @@ fn all_notes() -> (Vec<Note>, usize) {
 impl HoneydewApp {
     /// `Grabar instrumento`: channel `channel`'s instrument starts recording in the background.
     pub(super) fn capture(&mut self, channel: usize, asked: Whose) {
+        self.audio.samples.load(&self.song, &reader(&self.files));
+        let (song, samples) = (self.song.clone(), self.audio.samples.clone());
+        self.capture_of(&song, &samples, channel, asked, false);
+    }
+
+    /// Channel `channel`'s instrument of `song`, the open one or one as its `file` has it, starts recording.
+    pub(super) fn capture_of(
+        &mut self,
+        of: &Song,
+        samples: &SampleCache,
+        channel: usize,
+        asked: Whose,
+        file: bool,
+    ) {
         let quiet = asked == Whose::Itself;
         if self.recording.is_some() {
             if !quiet {
@@ -183,11 +210,11 @@ impl HoneydewApp {
             }
             return;
         }
-        let Some(source) = self.song.channels.get(channel) else {
+        let Some(source) = of.channels.get(channel) else {
             return;
         };
         let (notes, _) = all_notes();
-        let Some(song) = capture::song(&self.song, source.id, &notes) else {
+        let Some(song) = capture::song(of, source.id, &notes) else {
             return;
         };
         let bad = |c: char| FORBIDDEN.contains(c) || c.is_control();
@@ -203,15 +230,34 @@ impl HoneydewApp {
             name => name.chars().take(80).collect::<String>().trim().to_owned(),
         };
         #[cfg(desktop)]
-        let identity = capture::instrument(source)
-            .and_then(|m| m.file.plugin.as_deref())
-            .and_then(|p| p.identity());
+        #[cfg(not(desktop))]
+        debug_assert!(!file, "only a computer records of a file");
+        let (name, now, identity) = {
+            // As it is now: the song only has the state of its last save.
+            let mut now = source.clone();
+            if !file {
+                crate::plugins::store_copy_states(source.id, &mut now.rack.modules);
+            }
+            let plugin = capture::instrument(&now).and_then(|m| m.file.plugin.as_deref());
+            // By itself it is the preset that is recorded, whatever the track is called.
+            let preset = plugin.and_then(|p| p.preset()).filter(|_| quiet);
+            let identity = plugin.and_then(|p| p.identity());
+            let base: String = preset.unwrap_or(name).replace(bad, "_");
+            let base: String = base.chars().take(50).collect();
+            let with = if quiet {
+                capture::effects_name(&now)
+            } else {
+                String::new()
+            };
+            (format!("{}{with}", base.trim()), now, identity)
+        };
         let source = match instrument {
             "" => "Instrumento".into(),
             name => name.to_owned(),
         };
-        self.audio.samples.load(&self.song, &reader(&self.files));
-        let rate = match self.song.sample_rate {
+        #[cfg(not(desktop))]
+        let _ = (&now, &identity);
+        let rate = match of.sample_rate {
             0 => self.audio.sample_rate().unwrap_or(NO_AUDIO_RATE),
             rate => rate,
         };
@@ -228,15 +274,31 @@ impl HoneydewApp {
         };
         let what = Capture {
             slots: capture::slots(&song, rate),
+            tempo: song.tempo_bpm,
             name,
             source,
             asked,
             #[cfg(desktop)]
             identity,
             #[cfg(desktop)]
-            sound: capture::sound(&self.song.channels[channel]),
+            sound: match file {
+                true => crate::plugins::from_file(|| capture::sound(&now)),
+                false => capture::sound(&now),
+            },
+            #[cfg(desktop)]
+            key: capture::key(&now),
+            #[cfg(desktop)]
+            file: file.then(|| std::time::Instant::now() + LOADS),
         };
-        match Job::new(&song, &self.audio.samples, export, page, rate) {
+        let job = || Job::new(&song, samples, export, page, rate);
+        #[cfg(desktop)]
+        let job = match file {
+            true => crate::plugins::from_file(job),
+            false => job(),
+        };
+        #[cfg(not(desktop))]
+        let job = job();
+        match job {
             Ok(job) => {
                 if !quiet {
                     let name = &what.name;
@@ -277,8 +339,15 @@ impl HoneydewApp {
             #[cfg(desktop)]
             Some(Recording::Fitting(_)) => return self.fitting_frame(ctx),
             Some(Recording::Rendering(what, job)) => {
-                let done = job.poll(ctx);
                 ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                #[cfg(desktop)]
+                let done = match what.file {
+                    Some(from) if std::time::Instant::now() < from => return,
+                    Some(_) => crate::plugins::from_file(|| job.poll(ctx)),
+                    None => job.poll(ctx),
+                };
+                #[cfg(not(desktop))]
+                let done = job.poll(ctx);
                 let what = what.clone();
                 return match done {
                     None => {}
@@ -320,6 +389,11 @@ impl HoneydewApp {
             && let Some(path) = self.same_copy(&what, &cut)
         {
             self.note_recorded(&what.sound, &path);
+            if let (Some(key), Some(name)) = (what.key, path.file_stem()) {
+                let name = name.to_string_lossy().into_owned();
+                self.cloud
+                    .same_recording(what.source, what.identity, name, key);
+            }
             return;
         }
         let kept = (self.files).keep_captured(&what.source, &what.name, &cut.files, |folder| {
@@ -364,6 +438,7 @@ impl HoneydewApp {
                 category,
                 identity: what.identity,
                 itself,
+                key: what.key,
             });
             lines.push(match uploads {
                 true => "Se está subiendo a tu cuenta, en Plugins".into(),
@@ -493,7 +568,7 @@ impl HoneydewApp {
     // ponytail: four notes rendered on the UI thread, some tenths of a second; a worker if it is ever felt.
     fn captured_likeness(&self, path: &Path, what: &Capture, cut: &Cut) -> Option<f32> {
         let mut song = Song {
-            tempo_bpm: self.song.tempo_bpm,
+            tempo_bpm: what.tempo,
             ..Song::default()
         };
         let index = add_player(&mut song, &self.files, path)?;
@@ -556,8 +631,9 @@ impl HoneydewApp {
         use crate::plugins::State;
         let mut linked = false;
         for channel in &mut self.song.channels {
+            let exact = self.files.recording_of(channel);
             for module in &mut channel.rack.modules {
-                if module.type_id != PLUGIN_INSTRUMENT || module.file.custom_data.is_some() {
+                if module.type_id != PLUGIN_INSTRUMENT {
                     continue;
                 }
                 let state = crate::plugins::state(channel.id, module.instance_id);
@@ -566,9 +642,30 @@ impl HoneydewApp {
                 if runs || (cfg!(desktop) && !matches!(state, Some(State::Missing(_)))) {
                     continue;
                 }
-                let Some(plugin) = module.file.plugin.as_deref().map(|p| p.name.clone()) else {
+                let Some(reference) = module.file.plugin.as_deref() else {
                     continue;
                 };
+                let plugin = reference.name.clone();
+                // The recording of this very preset takes the place of whatever else was put there.
+                if let Some(path) = exact.clone() {
+                    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+                    let held = module.file.custom_data.as_deref().unwrap_or_default();
+                    let data = player_data(&self.files, &path);
+                    if data.as_deref() == Some(held)
+                        || song_copy_of(held, &stem)
+                        || self.files.fetch(&path)
+                    {
+                        continue;
+                    }
+                    if data.is_some() {
+                        module.file.custom_data = data;
+                        linked = true;
+                    }
+                    continue;
+                }
+                if module.file.custom_data.is_some() {
+                    continue;
+                }
                 let names = [module.file.preset_name.as_str(), channel.name.as_str()];
                 let Some(path) = self.files.copy_of(&plugin, names) else {
                     continue;
@@ -612,6 +709,17 @@ impl HoneydewApp {
             self.song_edited(SongEdit::Final, tick);
         }
     }
+}
+
+/// Whether the data `held` is the Mac's cut of the recording called `stem`, with what the song plays of it
+/// ([`HoneydewApp::song_copy`]): `<stem> <hash>` in [`OF_SONGS`].
+fn song_copy_of(held: &[u8], stem: &str) -> bool {
+    Sf2d::stem(held).is_some_and(|name| {
+        (name
+            .strip_prefix(stem)
+            .and_then(|rest| rest.strip_prefix(' ')))
+        .is_some_and(|hash| hash.len() == 8 && hash.chars().all(|c| c.is_ascii_hexdigit()))
+    })
 }
 
 /// What a SoundFont Player that plays the recorded instrument at `path` holds.
@@ -770,14 +878,17 @@ impl HoneydewApp {
             let sound = capture::sound(channel);
             let still = self.auto_capture.seen.get(&channel.id) == Some(&sound);
             // A preset that the library has is not recorded once more, unless it is this track's from before.
-            let had = theirs.is_some_and(crate::plugins::cloud::holds)
-                || plugin.is_some_and(|p| {
-                    crate::plugins::cloud::recorded(&p.name, &channel.name)
-                        && !recorded.values().any(|copy| {
-                            let stem = Path::new(copy).file_stem().unwrap_or_default();
-                            *stem == *channel.name.trim()
-                        })
-                });
+            // A map is no recording: many presets may have their knobs at the same place.
+            let preset = plugin.and_then(|p| p.preset());
+            let name = preset.as_deref().unwrap_or(&channel.name);
+            let with = capture::effects_name(channel);
+            let had = plugin.is_some_and(|p| {
+                crate::plugins::cloud::recorded(&p.name, &format!("{name}{with}"))
+                    && !recorded.values().any(|copy| {
+                        let stem = Path::new(copy).file_stem().unwrap_or_default();
+                        *stem == *format!("{}{with}", name.trim())
+                    })
+            });
             let copy = (recorded.get(sound.as_str())).filter(|copy| {
                 let path = list.parent().map(|dir| dir.join(copy));
                 path.is_some_and(|path| self.files.user_file_exists(&path))
@@ -887,7 +998,10 @@ impl HoneydewApp {
         let channel = &self.song.channels[index];
         let id = channel.id;
         let linked = (sound, copy, capture::played(channel));
-        let has = capture::instrument(channel).is_some_and(|m| m.file.custom_data.is_some());
+        let has = capture::instrument(channel).is_some_and(|m| {
+            use crate::plugins::maps;
+            m.file.custom_data.is_some() && !maps::has(m) && !maps::shares(m)
+        });
         if has && self.auto_capture.linked.get(&id) == Some(&linked) {
             return;
         }

@@ -918,3 +918,56 @@ fn a_replaced_plugins_name_does_not_stay() {
         assert_eq!(rig.app.song.channels[1].name, is, "{was}");
     }
 }
+
+/// A third-party plugin in its preset `name`, as Purity keeps it, with the third-party effect `fx` after it.
+#[cfg(desktop)]
+fn in_preset(name: &str, fx: Option<&str>) -> crate::song::Channel {
+    use crate::song::plugin::{PLUGIN_EFFECT, PLUGIN_INSTRUMENT, PluginRef};
+    let plugin = |type_id, id: &str, called: &str, state: Vec<u8>| {
+        let mut module = ModuleInstance::new(type_id, if type_id == PLUGIN_EFFECT { 2 } else { 1 });
+        module.params = [1.0].into_iter().collect();
+        module.file.plugin = Some(Box::new(PluginRef {
+            format: "vst2".into(),
+            id: id.into(),
+            name: called.into(),
+            state: state.into(),
+            ..Default::default()
+        }));
+        module
+    };
+    let mut state = vec![0; 60];
+    state[26..26 + name.len()].copy_from_slice(name.as_bytes());
+    let mut channel = Rig::with_synth().app.song.channels[1].clone();
+    channel.rack.modules = vec![plugin(PLUGIN_INSTRUMENT, "4C584352", "Purity", state)];
+    (channel.rack.modules).extend(fx.map(|fx| plugin(PLUGIN_EFFECT, "9", fx, b"eq".to_vec())));
+    channel
+}
+
+#[cfg(desktop)]
+#[test]
+fn a_recording_is_of_the_preset_with_its_effects() {
+    use crate::song::capture::{effects_name, key, within};
+    let plain = in_preset("Breath Bell 2", None);
+    let mut with = in_preset("Breath Bell 2", Some("Pro-Q 4"));
+    let preset = |c: &crate::song::Channel| c.rack.modules[0].file.plugin.as_ref()?.preset();
+    assert_eq!(preset(&with).as_deref(), Some("Breath Bell 2"));
+    assert_eq!(
+        (effects_name(&plain), effects_name(&with)),
+        (String::new(), " + Pro-Q 4".into())
+    );
+    assert!(key(&plain).is_some());
+    assert_ne!(key(&plain), key(&with));
+    assert_ne!(key(&plain), key(&in_preset("Vintage EP 2", None)));
+    // The effect plays once: it is in the recording that says so, and only there.
+    let play = |c: &mut crate::song::Channel, file: &str| {
+        let path = crate::flm::chunk::ContentPath::Plain(format!("/x/{file}"));
+        let data = crate::flm::sf2d::Sf2d { path, patch: 0 }.write(None);
+        c.rack.modules[0].file.custom_data = data.ok();
+        within(c)
+    };
+    assert_eq!(play(&mut with, "Breath Bell 2 + Pro-Q 4.sfz"), 1..2);
+    assert!(play(&mut with, "Breath Bell 2.sfz").is_empty());
+    // Turned off, it is not in it.
+    with.rack.modules[1].params[0] = 0.0;
+    assert_eq!(key(&with), key(&plain));
+}

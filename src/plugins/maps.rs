@@ -272,6 +272,11 @@ pub fn link(song: &mut Song) -> bool {
         }
         let size_now = module.file.custom_data.as_ref().map_or(0, Vec::len);
         let old = has(module).then(|| likeness(module).unwrap_or(0.0));
+        // An instrument's recording is of the very preset it is in; its map plays them all alike where no knob tells them
+        // apart (Purity).
+        if module.type_id == PLUGIN_INSTRUMENT && old.is_none() && size_now > 0 && !shares(module) {
+            continue;
+        }
         let (type_id, preset) = (module.type_id, module.file.preset_name.clone());
         let Some(plugin) = module.file.plugin.as_deref_mut() else {
             continue;

@@ -187,6 +187,10 @@ CREATE TABLE IF NOT EXISTS plugins (
   measured TEXT, -- added 2026-12-28: ALTER TABLE plugins ADD COLUMN measured TEXT
   identity TEXT, -- the plugin's format and id, "VST3 ABCD…" (added 2026-12-31: ALTER TABLE plugins ADD COLUMN identity TEXT)
   category TEXT, -- the plugin's own category of the preset (added 2026-12-28: ALTER TABLE plugins ADD COLUMN category TEXT)
+  -- What it is the sound of, with a space between: a plugin's state with the effects after it (`song::capture::key` in the
+  -- app), by which a song finds it where the plugin is not (added 2027-01-01: ALTER TABLE plugins ADD COLUMN states TEXT)
+  states TEXT,
+  in_song INTEGER, -- 1: the app recorded it of a song that plays it (added 2027-01-01: ALTER TABLE plugins ADD COLUMN in_song INTEGER)
   created INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS sounds_folder ON sounds(folder_id);
@@ -373,7 +377,7 @@ CREATE TABLE IF NOT EXISTS song_versions (
   file TEXT NOT NULL REFERENCES blobs(hash),
   audio TEXT,
   sounds TEXT NOT NULL,
-  heard INTEGER -- 1: the app of a Mac made `audio`, or found it right (ALTER TABLE song_versions ADD COLUMN heard INTEGER, 2027-01-01)
+  heard INTEGER -- 1: the app of a Mac made `audio`; 2: and has recorded the presets its plugins are in (ALTER TABLE song_versions ADD COLUMN heard INTEGER, 2027-01-01)
 );
 CREATE INDEX IF NOT EXISTS song_versions_song ON song_versions(song_id, created);
 CREATE INDEX IF NOT EXISTS song_versions_file ON song_versions(file);

@@ -176,6 +176,7 @@ impl HoneydewApp {
             // Its file says it.
             identity: None,
             itself: false,
+            key: None,
         }));
         #[cfg(target_arch = "wasm32")]
         return Some(crate::project_files::cloud_keep_plugin(

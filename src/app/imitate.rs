@@ -526,6 +526,7 @@ impl HoneydewApp {
             // Its file says it.
             identity: None,
             itself: false,
+            key: None,
         });
         self.files.message = Some(vec![
             format!("«{name}» quedó imitado"),

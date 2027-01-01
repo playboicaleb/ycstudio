@@ -59,7 +59,7 @@ const ycUI = (() => {
     e.stopImmediatePropagation();
     open.at(-1).close();
   }, true);
-  const say = (title, sub) => `<span class="pn-t"><b>${esc(title)}</b>${sub ? `<small>${esc(sub)}</small>` : ""}</span>`;
+  const say = (title, sub, tag = "") => `<span class="pn-t"><b>${esc(title)}</b>${sub ? `<small>${esc(sub)}</small>` : ""}${tag}</span>`;
   const row = (what, icon, title, sub = "", more = "") => `<button class="pn-row ${more}" data-do="${what}">${icon}${say(title, sub)}</button>`;
   // A name asked for: null when it was closed.
   const ask = (title, value, label, under = true) => new Promise((ok) => {
@@ -450,7 +450,7 @@ globalThis.ycPanels = (() => {
       rows.innerHTML = found.slice(0, shown).map((p) => {
         const x = groupOf(p);
         const heard = x.plugin || x.fx ? tile(x.plugin ? { ...x, name: p.name } : x) : `<button class="pn-pb" data-do="play" data-id="${esc(p.id)}" data-yp-play="${esc(p.id)}" aria-label="Oír ${esc(p.name)}">${ICON.play}</button>`;
-        return `<div class="pn-item">${heard}${say(p.name, [searching && x.name, x.plugin ? searching && p.kind : p.kind || (!searching && x.says), x.plugin ? p.says : alike(p)].filter(Boolean).join(" · ") || p.kind)}${x.plugin ? "" : `<b class="pn-like">${p.percent != null && MEASURED[p.measured] ? `${p.percent}%` : "—"}</b>`}<button class="pn-add" data-do="add" data-id="${esc(p.id)}" aria-label="Agregar ${esc(p.name)}">${ICON.plus}</button></div>`;
+        return `<div class="pn-item">${heard}${say(p.name, [searching && x.name, x.plugin ? searching && p.kind : p.kind || (!searching && x.says), x.plugin ? p.says : alike(p)].filter(Boolean).join(" · ") || p.kind, p.in_song ? '<b class="yp-song">Grabado en canción</b>' : "")}${x.plugin ? "" : `<b class="pn-like">${p.percent != null && MEASURED[p.measured] ? `${p.percent}%` : "—"}</b>`}<button class="pn-add" data-do="add" data-id="${esc(p.id)}" aria-label="Agregar ${esc(p.name)}">${ICON.plus}</button></div>`;
       }).join("") || `<p class="pn-dim">${searching ? "Nada se llama así." : g ? "Este plugin no tiene presets guardados." : mapped ? "Todavía no has mapeado ninguno." : "Los plugins de tu computadora salen en la app de Mac."}</p>`;
       if (top) s.body.scrollTop = 0;
       ycPlugins.remark();

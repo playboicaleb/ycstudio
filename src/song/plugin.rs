@@ -116,6 +116,19 @@ impl PluginRef {
         format!("{}:{}", self.format, self.id)
     }
 
+    /// The name of its preset, for a plugin whose state is known to say it.
+    pub fn preset(&self) -> Option<String> {
+        const PURITY: &str = "4C584352";
+        if !self.id.eq_ignore_ascii_case(PURITY) {
+            return None;
+        }
+        let field = self.state.get(26..50)?;
+        let name = field.split(|b| *b == 0).next()?;
+        let said = name.iter().all(|b| (32..127).contains(b));
+        let name = String::from_utf8_lossy(name).trim().to_owned();
+        (said && !name.is_empty()).then_some(name)
+    }
+
     /// The format's display name.
     pub fn format_label(&self) -> &'static str {
         match self.format.as_str() {

@@ -971,6 +971,38 @@ test("the audio a Mac makes stays, and takes the browser's away", async () => {
   await ok(await call("PUT", `songs/${id}/versions/${next}/audio`, { mac: true }));
   assert.equal((await ok(await call("GET", "unheard?mac=1"))).songs.length, 0);
   assert.equal((await ok(await call("GET", "unheard"))).songs.length, 1);
+  // Its plugins' presets are still to be recorded: nobody asks again once they are.
+  await ok(await call("PUT", `songs/${id}/versions/${next}/audio`, { mac: 1 }));
+  assert.deepEqual((await ok(await call("GET", "unheard?mac=2"))).songs.map((s) => [s.version, s.heard]), [[next, 1]]);
+  await ok(await call("PUT", `songs/${id}/versions/${next}/audio`, { mac: 2 }));
+  assert.equal((await ok(await call("GET", "unheard?mac=2"))).songs.length, 0);
+});
+
+test("a preset recorded of a song is found by its very sound, and says so", async () => {
+  const call = await signUp("ana");
+  await connect(call);
+  const [one, two, three] = ["a", "b", "c"].map((c) => c.repeat(24));
+  const add = async (name, n, more) => {
+    const bytes = noise(900, n);
+    await ok(await call("PUT", `blobs/${sha(bytes)}`, bytes));
+    return ok(await call("POST", "plugins", { name, source: "Purity", kind: "Instrumento", itself: true, files: [{ path: `${name}.sfz`, hash: sha(bytes), size: 900 }], ...more }));
+  };
+  const all = async () => (await ok(await call("GET", "plugins"))).plugins.map((p) => [p.name, p.states, p.in_song]).sort();
+  await add("Breath Bell 2", 1, { state: one });
+  assert.deepEqual(await all(), [["Breath Bell 2", one, 1]]);
+  // The same sound takes its place; another sound with its name does not.
+  await add("Breath Bell 2", 2, { state: one });
+  assert.equal((await all()).length, 1);
+  await add("Breath Bell 2", 3, { state: two });
+  assert.equal((await all()).length, 2);
+  await add("Breath Bell 2 + Pro-Q 4", 4, { state: three });
+  assert.equal((await all()).length, 3);
+  // The same preset under another state.
+  const more = { source: "Purity", name: "Breath Bell 2 + Pro-Q 4" };
+  await ok(await call("PUT", "plugins/state", { ...more, state: "d".repeat(24) }));
+  await ok(await call("PUT", "plugins/state", { ...more, state: "d".repeat(24) }));
+  assert.equal((await all()).find(([name]) => name === more.name)[1], `${"d".repeat(24)} ${three}`);
+  assert.equal((await call("PUT", "plugins/state", { ...more, state: "no" })).status, 400);
 });
 
 test("what was saved away never takes the place of something newer", async () => {

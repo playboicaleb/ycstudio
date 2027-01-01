@@ -318,11 +318,12 @@ impl Captured {
             category,
             identity,
             itself,
+            key,
             ..
         } = self;
         let (percent, measured) = (alike.map(|a| a.percent), alike.map(|a| a.measured));
         let about = (
-            name, source, percent, request, names, category, measured, identity, itself,
+            name, source, percent, request, names, category, measured, identity, itself, key,
         );
         std::fs::write(folder.join(ABOUT), serde_json::to_vec(&about)?)?;
         Ok(folder)
@@ -342,7 +343,9 @@ impl Captured {
         // An app from before banks wrote no category, and one from before 2026-12-28 not what the percent is of.
         about.resize(about.len().max(8), serde_json::Value::Null);
         // Nor whose plugin it is, before 2026-12-31.
-        about.resize(9, false.into());
+        about.resize(about.len().max(9), false.into());
+        // Nor what it is the sound of, before 2027-01-01.
+        about.resize(10, serde_json::Value::Null);
         type About = (
             String,
             String,
@@ -353,8 +356,9 @@ impl Captured {
             Option<String>,
             Option<String>,
             bool,
+            Option<String>,
         );
-        let (name, source, percent, request, names, category, measured, identity, itself): About =
+        let (name, source, percent, request, names, category, measured, identity, itself, key): About =
             serde_json::from_value(about.into())?;
         let recording = names.iter().any(|n| n.ends_with(".sfz"));
         let alike = Alike::read(percent, measured.as_deref(), recording);
@@ -370,6 +374,7 @@ impl Captured {
             category,
             identity,
             itself,
+            key,
         })
     }
 }
@@ -726,6 +731,22 @@ impl Cloud {
             _ => {}
         }
         self.api.is_some()
+    }
+
+    /// The account's recording `name` of the plugin `source` is the sound of `key` too.
+    pub(super) fn same_recording(
+        &self,
+        source: String,
+        identity: Option<String>,
+        name: String,
+        key: String,
+    ) {
+        let Some(api) = self.api.clone() else { return };
+        std::thread::spawn(move || {
+            if let Err(err) = api.same_recording(&source, identity.as_deref(), &name, &key) {
+                eprintln!("plugins: {name}: {err}");
+            }
+        });
     }
 
     /// Whether recorded plugins are still on their way to the account.
@@ -2255,6 +2276,7 @@ mod tests {
             category: Some("Pads".into()),
             identity: Some("vst3 AB".into()),
             itself: true,
+            key: Some("ab".into()),
         };
         let folder = plugin.keep(&dir).unwrap();
         let kept = Captured::kept(&folder).unwrap();

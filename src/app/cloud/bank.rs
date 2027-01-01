@@ -638,6 +638,7 @@ fn captured(source: &str, open: &Open, recorded: Recorded) -> Captured {
         category: Some(preset.category),
         identity: Some(format!("{} {}", open.format, open.id)),
         itself: false,
+        key: None,
     }
 }
 

@@ -393,6 +393,15 @@ Songs in the user's Drive too (2026-12-28): `cloud/functions/_songs.js`, `api/aw
     The Mac workflow's jobs publish together without leaving a zip and a number that do not match.
     Trial of leaving, mapping and quitting: `leaving_the_studio_closes_the_song` (ignored, needs the API at `YC_API`).
     Tried on Linux (real app with amsynth, web build in Chromium). Not on a real Mac or iPhone.
+6y16. DONE The presets a song plays, on the phone (Caleb, 2027-01-01). `hear.rs` records, after the preview of a version, each
+    preset its plugins are in that the account has no recording of: key by key, not the song. `capture::key` (the
+    plugin's state with what comes after it) tells a sound; `plugins.states` has the keys of each recording, and the
+    editor finds it by them (`sounds/` lines, `ProjectFiles::recording_of`), else by the preset's name, and puts it in
+    place of a wrong copy a song was saved with. Third-party effects that are on are in the recording, with ours between
+    them, and its name says so (` + Pro-Q 4`); the engine skips them then (`capture::within`). `song_versions.heard` 2:
+    previewed and recorded. `plugins.in_song`: the label "Grabado en canción", which nothing takes away. An account's old
+    map of a whole plugin no longer goes over a recording (`maps::link`). Only Purity tells its preset's name here.
+    Tried with Surge XT on Linux, not with Purity on the Mac.
 
 ## Task details
 

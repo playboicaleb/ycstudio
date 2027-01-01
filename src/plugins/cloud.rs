@@ -194,28 +194,6 @@ pub fn one(a: &str, b: &str) -> bool {
     plain(a) == plain(b)
 }
 
-/// Whether the library has the plugin `module` with its knobs where they are now: a mapped preset, by itself.
-#[cfg_attr(not(desktop), allow(dead_code))]
-pub fn holds(module: &ModuleInstance) -> bool {
-    let Some(plugin) = module.file.plugin.as_deref() else {
-        return false;
-    };
-    let near = |m: &ModuleInstance| {
-        let pairs = m.params.iter().zip(&module.params);
-        // A plugin may round what it is told.
-        m.params.len() == module.params.len()
-            && m.params.len() > 1
-            && pairs.skip(1).all(|(a, b)| (a - b).abs() < 0.004)
-    };
-    !presets(|m| {
-        let same = |p: &PluginRef| {
-            p.same_identity(plugin) && (near(m) || !p.state.is_empty() && p.state == plugin.state)
-        };
-        m.type_id == module.type_id && m.file.plugin.as_deref().is_some_and(same)
-    })
-    .is_empty()
-}
-
 /// Whether the library has a recorded preset called `preset` of the plugin called `plugin`.
 #[cfg_attr(not(desktop), allow(dead_code))]
 pub fn recorded(plugin: &str, preset: &str) -> bool {
@@ -371,31 +349,7 @@ mod tests {
     }
 
     #[test]
-    fn what_the_library_has_of_a_plugin_is_told_by_its_knobs_or_its_name() {
-        let mut had = ModuleInstance::new(crate::song::plugin::PLUGIN_INSTRUMENT, 1);
-        had.params = [1.0, 0.25, 0.5].into_iter().collect();
-        let plugin = PluginRef {
-            format: "vst3".into(),
-            id: "HOLDS".into(),
-            name: "Holds Test".into(),
-            state: b"one".to_vec().into(),
-            ..PluginRef::default()
-        };
-        had.file.plugin = Some(Box::new(plugin));
-        let path = format!("{CLOUD_PLUGINS}Holds Test/Lead/Lead.flmpst");
-        register(&path, "Lead", true, Kind::Preset(Arc::new(had.clone())));
-        // The knobs a hair off, its state written another way.
-        let mut now = had.clone();
-        now.params = [1.0, 0.2501, 0.5].into_iter().collect();
-        now.file.plugin.as_mut().unwrap().state = b"two".to_vec().into();
-        assert!(holds(&now));
-        now.params = [1.0, 0.4, 0.5].into_iter().collect();
-        assert!(!holds(&now));
-        now.file.plugin.as_mut().unwrap().state = b"one".to_vec().into();
-        assert!(holds(&now), "the same state");
-        now.file.plugin.as_mut().unwrap().id = "ANOTHER".into();
-        assert!(!holds(&now));
-
+    fn what_the_library_has_of_a_plugin_is_told_by_its_name() {
         let path = format!("{CLOUD_PLUGINS}Banked/Glass/Glass.sfz");
         register(&path, "Banked: Glass", true, Kind::Copy("Glass.sfz".into()));
         assert!(recorded("Banked (VST3)", "glass "));

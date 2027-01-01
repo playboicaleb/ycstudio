@@ -45,6 +45,18 @@ pub(super) struct Api {
     pass: Option<String>,
 }
 
+/// A recording the account has, and what it is the sound of ([`crate::song::capture::key`]).
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Recording {
+    pub name: String,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub states: Option<String>,
+    preset_hash: Option<String>,
+}
+
 /// A version of a song, for the app to make its audio ([`Api::next_unheard`]).
 pub(super) struct Unheard {
     pub id: String,
@@ -52,6 +64,8 @@ pub(super) struct Unheard {
     pub version: String,
     /// The one that the browser made.
     pub audio: Option<String>,
+    /// The audio is the app's already: only the presets are left to record.
+    pub heard: bool,
 }
 pub(super) struct Next {
     pub of: Unheard,
@@ -864,9 +878,33 @@ impl Api {
             "name":plugin.name, "source":plugin.source, "files":files,
             "percent":plugin.alike.map(|a| a.percent), "measured":plugin.alike.map(|a| a.measured),
             "request":plugin.request, "category":plugin.category,
-            "identity":plugin.identity, "itself":plugin.itself,
+            "identity":plugin.identity, "itself":plugin.itself, "state":plugin.key,
         })))?;
         Ok(())
+    }
+
+    /// The recording `name` of the plugin `source` is the sound of `key` too.
+    pub fn same_recording(
+        &self,
+        source: &str,
+        identity: Option<&str>,
+        name: &str,
+        key: &str,
+    ) -> Result<()> {
+        let said = json!({"source":source,"identity":identity,"name":name,"state":key});
+        send(self.client.put(format!("{BASE}/plugins/state")).json(&said)).map(drop)
+    }
+
+    /// The recordings the account has: of which plugin, their names and what each is the sound of.
+    pub fn recordings(&self) -> Result<Vec<Recording>> {
+        #[derive(Deserialize)]
+        struct All {
+            plugins: Vec<Recording>,
+        }
+        let all: All = send(self.client.get(format!("{BASE}/plugins")))?.json()?;
+        Ok((all.plugins.into_iter())
+            .filter(|p| p.preset_hash.is_none())
+            .collect())
     }
 
     /// The category and name of the recorded presets that the account has of the plugin `source`, or of its identifier.
@@ -972,6 +1010,7 @@ impl Api {
             name: String,
             version: Option<String>,
             audio: Option<String>,
+            heard: Option<i64>,
         }
         #[derive(Deserialize)]
         struct All {
@@ -989,7 +1028,7 @@ impl Api {
         struct One {
             version: Version,
         }
-        let all: All = send(self.client.get(format!("{BASE}/unheard?mac=1")))?.json()?;
+        let all: All = send(self.client.get(format!("{BASE}/unheard?mac=2")))?.json()?;
         for song in all.songs {
             let url = format!("{BASE}/songs/{}/versions", song.id);
             let version = match song.version {
@@ -1024,14 +1063,17 @@ impl Api {
                 name: song.name,
                 version,
                 audio: song.audio,
+                heard: song.heard.is_some(),
             };
             return Ok(Some(Next { of, project, files }));
         }
         Ok(None)
     }
 
-    /// The audio of a song's version, made by this app; without it, the one it has is right.
+    /// The audio of a song's version, made by this app; without it, all of the version is done: the one it has is right,
+    /// and the presets its plugins are in are recorded.
     pub fn heard(&self, song: &str, version: &str, mp3: Option<Vec<u8>>) -> Result<()> {
+        let done = if mp3.is_some() { 1 } else { 2 };
         let hash = match mp3 {
             Some(mp3) => {
                 let sent = self.upload_sounds(&Sounds::from([("version.mp3".to_owned(), mp3)]))?;
@@ -1043,7 +1085,7 @@ impl Api {
         send(
             self.client
                 .put(url)
-                .json(&json!({"hash": hash, "mac": true})),
+                .json(&json!({"hash": hash, "mac": done})),
         )
         .map(drop)
     }

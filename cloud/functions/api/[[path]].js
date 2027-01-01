@@ -161,6 +161,7 @@ async function route(request, env, path, user, later) {
     if (id === "skipped" && !sub && method === "GET") return skippedPresets(request, env, user);
     if (id === "skipped" && !sub && method === "POST") return addSkipped(request, env, user);
     if (id === "skipped" && !sub && method === "PUT") return wantSkipped(request, env, user);
+    if (id === "state" && !sub && method === "PUT") return sameRecording(request, env, user);
     if (id === "pc" && !sub && method === "PUT") return putPcPlugins(request, env, user);
     if (id === "pc" && sub && method === "GET") return pcPlugins(env, user, sub);
     if (id === "viewers" && !sub && method === "POST") return addPcViewer(request, env, user);
@@ -200,7 +201,7 @@ async function route(request, env, path, user, later) {
     if (id && sub === "name" && method === "PUT") return renameBeat(request, env, user, id);
     if (id && sub === "history" && method === "GET") return beatHistory(env, user, id);
   }
-  if (head === "unheard" && method === "GET") return json({ songs: await projects.unheard(env, user.id, new URL(request.url).searchParams.has("mac")) });
+  if (head === "unheard" && method === "GET") return json({ songs: await projects.unheard(env, user.id, new URL(request.url).searchParams.get("mac") | 0) });
   if (head === "join" && id && method === "POST") return json({ song: (await projects.join(env, user.id, id)) ?? fail(404, "Ese enlace ya no sirve. Pide uno nuevo.") });
   if (head === "pictures") {
     if (!id && method === "POST") return json({ id: (await projects.putPicture(env, user.id, new Uint8Array(await request.arrayBuffer()))) ?? fail(400, "Esa imagen no se puede usar") }, 201);
@@ -838,7 +839,7 @@ async function project(request, env, user, [, id, sub, which, act], later) {
   if (act === "file" && method === "GET") return new Response((await version()).bytes, { headers: { "content-type": "application/octet-stream", "cache-control": "no-store" } });
   if (act === "audio" && method === "PUT") {
     const { hash, mac } = await body(request);
-    const old = await projects.setAudio(env, id, which, String(hash ?? ""), mac === true);
+    const old = await projects.setAudio(env, id, which, String(hash ?? ""), mac === 2 ? 2 : mac ? 1 : 0);
     if (old) later(dropBlob(env, old));
     return json({ ok: true });
   }
@@ -1921,7 +1922,7 @@ async function pluginFiles(env, user) {
     const rows = await env.DB.prepare(`SELECT folder_id, name, hash FROM sounds WHERE folder_id IN (${part.map(() => "?").join(",")})`).bind(...part).all();
     for (const f of rows.results) files.get(f.folder_id).push({ path: f.name.replaceAll(":", "/"), hash: f.hash });
   }
-  return plugins.map((p) => ({ id: p.id, folder: p.folder, source: p.source, main: files.get(p.id).find((f) => MAIN.test(f.path))?.path, files: files.get(p.id) })).filter((p) => p.main);
+  return plugins.map((p) => ({ id: p.id, folder: p.folder, source: p.source, states: p.states ?? null, main: files.get(p.id).find((f) => MAIN.test(f.path))?.path, files: files.get(p.id) })).filter((p) => p.main);
 }
 
 // The files of one plugin the user may play, the one that is the plugin first.
@@ -1939,8 +1940,9 @@ async function onePluginFiles(env, user, id) {
 // Keeps an instrument whose files are uploaded: `files` are { path, hash }, the SFZ (or SoundFont) at the top and its samples beside
 // it or in a folder. Made for a request of a friend's, it is shared with them and the request is done.
 async function createPlugin(request, env, user) {
-  const { name, source, percent: said, measured: how, category, files, request: asked, identity: told, itself } = await body(request);
+  const { name, source, percent: said, measured: how, category, files, request: asked, identity: told, itself, state } = await body(request);
   if (told != null && !/^[^\u0000-\u001f\u007f]{1,200}$/.test(told)) fail(400, "Datos no válidos");
+  if (state != null && !STATE.test(state)) fail(400, "Datos no válidos");
   const part = /^[^/\\:\u0000-\u001f\u007f]{1,100}$/;
   if (!Array.isArray(files) || !files.length || files.length > PLUGIN_FILES) fail(400, "Datos no válidos");
   for (const f of files) {
@@ -1962,8 +1964,11 @@ async function createPlugin(request, env, user) {
   const identity = mapped ? await presetIdentity(env, files[0].hash) : told ?? null;
   // A recording is told by its plugin's name for it, never by the name of the file: of a bank, or made by itself of a track.
   const of = await pluginCalled(env, user, cleanName(source), identity);
-  const old = mapped ? await pluginPreset(env, user, source, name, files[0].hash) : await recordedPreset(env, user, of, { name: cleanName(name), category: category ? cleanCategory(category) : null, itself, files });
-  if (old?.same && !wish) return json({ plugin: { id: old.id } }, 201);
+  const old = mapped ? await pluginPreset(env, user, source, name, files[0].hash) : await recordedPreset(env, user, of, { name: cleanName(name), category: category ? cleanCategory(category) : null, itself, state, files });
+  if (old?.same && !wish) {
+    if (state) await addState(env, old.id, state);
+    return json({ plugin: { id: old.id } }, 201);
+  }
   const again = mapped ? old : old?.id ?? null;
   const id = again ?? newId();
   const t = now();
@@ -1994,7 +1999,30 @@ async function createPlugin(request, env, user) {
   // By itself: a database without the column yet still keeps the plugin, and its percent reads as not measured.
   await env.DB.prepare("UPDATE plugins SET measured = ? WHERE folder_id = ?").bind(measured, id).run().catch(() => {});
   if (identity) await env.DB.prepare("UPDATE plugins SET identity = ? WHERE folder_id = ?").bind(identity, id).run().catch(() => {});
+  if (itself) await env.DB.prepare("UPDATE plugins SET in_song = 1 WHERE folder_id = ?").bind(id).run().catch(() => {});
+  if (state) await addState(env, id, state);
   return json({ plugin: { id } }, 201);
+}
+
+// The recording `id` is the sound of `state` too (`plugins.states`), the last 40 of them.
+const STATE = /^[0-9a-f]{24}$/;
+const addState = (env, id, state) =>
+  env.DB.prepare(
+    "UPDATE plugins SET states = trim(substr(?2 || ' ' || trim(replace(replace(coalesce(states, ''), ?2, ''), '  ', ' ')), 1, 999)) WHERE folder_id = ?1",
+  ).bind(id, state).run().catch(() => {});
+
+// The app played a preset that is in the library under another state: that one's recording is its too.
+async function sameRecording(request, env, user) {
+  const { source, identity, name, state } = await body(request);
+  if (!STATE.test(state ?? "")) fail(400, "Datos no válidos");
+  const of = await pluginCalled(env, user, cleanName(source), identity ?? null);
+  const { results } = await env.DB.prepare(
+    `SELECT f.id FROM plugins p JOIN sound_folders f ON f.id = p.folder_id WHERE f.owner_id = ? AND p.source = ? AND f.name = ?
+       AND NOT EXISTS (SELECT 1 FROM sounds s WHERE s.folder_id = f.id AND s.name LIKE '%.flmpst') ORDER BY p.created DESC LIMIT 1`,
+  ).bind(user.id, of, cleanName(name)).all();
+  if (!results.length) fail(404, "No existe ese plugin");
+  await addState(env, results[0].id, state);
+  return json({ ok: true });
 }
 
 // A plugin's name without what tells its formats apart: "Purity (VST)", "Purity x64" and "purity" are one.
@@ -2021,8 +2049,9 @@ async function pluginCalled(env, user, source, identity) {
 }
 
 // The recorded preset that this one is again: the very same files (`same`), the plugin's own preset recorded once more, or
-// what a track of this name sounded like before (`itself`: the app recorded it, nobody asked). Null for a new one.
-async function recordedPreset(env, user, source, { name, category, itself, files }) {
+// the same sound of it (`state`). One without a state that the app recorded by itself (`itself`) takes the place of what a
+// track of this name sounded like before. Null for a new one.
+async function recordedPreset(env, user, source, { name, category, itself, state, files }) {
   const { results } = await env.DB.prepare(
     `SELECT f.id, p.category, (SELECT json_group_array(s.hash) FROM sounds s WHERE s.folder_id = f.id) AS hashes,
        EXISTS (SELECT 1 FROM sounds s WHERE s.folder_id = f.id AND s.name LIKE '%.flmpst') AS mapped
@@ -2033,6 +2062,11 @@ async function recordedPreset(env, user, source, { name, category, itself, files
   const same = theirs.find((p) => all(JSON.parse(p.hashes)) === all(files.map((f) => f.hash)));
   if (same) return { id: same.id, same: true };
   if (category) return theirs.find((p) => p.category === category) ?? null;
+  // Another song's track may have this name and another sound: only the very sound is recorded again in its place.
+  if (state) {
+    const of = await env.DB.prepare("SELECT f.id FROM plugins p JOIN sound_folders f ON f.id = p.folder_id WHERE f.owner_id = ? AND p.source = ? AND instr(p.states, ?) LIMIT 1").bind(user.id, source, state).first().catch(() => null);
+    return of;
+  }
   return itself ? theirs.find((p) => !p.category) ?? null : null;
 }
 

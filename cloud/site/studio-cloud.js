@@ -347,6 +347,8 @@
     const list = [...libraryHash.keys()];
     // An .flp whose plugin does not run here plays the copy recorded from it (src/project_files/copies.rs).
     for (const p of plugins) if (p.source) list.push(`\u0001source/${p.source}${dirOf(p)}/${p.main}`);
+    // The sounds a recording is of: a song whose plugin does not run here finds its preset by them.
+    for (const p of plugins) if (p.source && p.states) list.push(`\u0001sounds/${p.states}${dirOf(p)}/${p.main}`);
     // "Usar en una canción": the editor opens a new song with it on a channel; a reload does not add it again.
     const use = plugins.find((p) => p.id === params.get("plugin"));
     if (use) {
