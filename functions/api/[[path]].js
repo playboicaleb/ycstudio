@@ -601,9 +601,10 @@ async function putSongFile(request, env, user, id, later) {
   const backs = !(last?.t > t - (song.size > BIG ? BIG_EVERY : BACKUP_EVERY));
   const gone = backs ? await oldCopies(env, id) : [];
   await env.DB.batch([...fileStatements(env, { ...song, name }, bytes, ext, t, backs), projects.changed(env, id, user.username, live, t)]);
-  later(inDrive.mirror(env, id));
-  if (backs) later(lighten(env, song.owner_id, id).then(async () => {
+  later(inDrive.mirror(env, id, { bytes, t }).finally(async () => {
+    if (backs) await lighten(env, song.owner_id, id);
     for (const hash of gone) await dropBlob(env, hash);
+    if (bytes.length > BIG) await lightenBlobs(env, song.owner_id, 1);
   }));
   return json({ song: await readableSong(env, user, id) });
 }
@@ -628,30 +629,36 @@ async function dropBlob(env, hash) {
   }
 }
 
-// Moves the newest copy of a big song of the user that is still in the database (of the song `only`) to their Drive.
-// It leaves the database only once Google holds the same bytes. Returns how many are left, null when it could not.
+// Makes blobs of the copies of the user's big songs (of the song `only`) that the database has whole; their parts then go
+// to the Drive one by one (`lightenBlobs`). The database does it alone: no byte of them comes through here.
 async function lighten(env, owner, only = null) {
-  const drive = await storesInDrive(env, owner);
-  if (!drive) return 0;
+  if (!(await storesInDrive(env, owner))) return;
   const { results } = await env.DB.prepare(
     `SELECT b.song_id, b.created, b.size FROM song_backups b JOIN songs ON songs.id = b.song_id
-     WHERE songs.owner_id = ?1 AND (?2 IS NULL OR b.song_id = ?2) AND b.idx = 0 AND b.size > ${BIG} AND NOT ${MARKED} ORDER BY b.created DESC`,
+     WHERE songs.owner_id = ?1 AND (?2 IS NULL OR b.song_id = ?2) AND b.idx = 0 AND b.size > ${BIG} AND NOT ${MARKED} ORDER BY b.created DESC LIMIT 2`,
   ).bind(owner, only).all();
-  if (!results.length) return 0;
-  const [{ song_id, created, size }] = results;
-  const rows = await env.DB.prepare("SELECT hex(data) AS data FROM song_backups WHERE song_id = ? AND created = ? ORDER BY idx").bind(song_id, created).all();
-  const bytes = fromHex(...rows.results.map((r) => r.data));
-  if (bytes.length !== size) return null;
-  const hash = await versionFiles(env, owner, false).store(bytes);
-  if (!hash) return null;
-  await env.DB.batch([
-    env.DB.prepare("UPDATE song_backups SET data = unhex(?) WHERE song_id = ? AND created = ? AND idx = 0").bind(markOf(hash), song_id, created),
-    env.DB.prepare("DELETE FROM song_backups WHERE song_id = ? AND created = ? AND idx > 0").bind(song_id, created),
-  ]);
-  return results.length - 1;
+  for (const { song_id, created, size } of results) {
+    const hash = await nameHash(`copy:${song_id}:${created}`);
+    const at = [song_id, created];
+    await env.DB.batch([
+      env.DB.prepare("INSERT OR IGNORE INTO blobs (hash, size, created) VALUES (?, ?, ?)").bind(hash, size, now()),
+      env.DB.prepare(joined("song_backups", "song_id = ?2 AND created = ?3")).bind(hash, ...at),
+      env.DB.prepare(`UPDATE song_backups SET data = unhex(?1) WHERE song_id = ?2 AND created = ?3 AND idx = 0 AND ${WHOLE}`).bind(markOf(hash), ...at, hash, size),
+      env.DB.prepare(`DELETE FROM song_backups WHERE song_id = ?2 AND created = ?3 AND idx > 0 AND ${WHOLE}`).bind(null, ...at, hash, size),
+    ]);
+  }
 }
+// The name of a blob that the database made by itself, so that nobody has hashed its bytes.
+const nameHash = async (text) => bytesToHex(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text))));
+// A song's rows (of PIECE bytes) as the parts of the blob ?1 (of CHUNK, two rows each).
+const joined = (table, where) =>
+  `INSERT OR IGNORE INTO blob_chunks (hash, idx, data) SELECT ?1, a.idx / 2, CASE WHEN b.data IS NULL THEN a.data ELSE CAST(a.data || b.data AS BLOB) END
+   FROM (SELECT idx, data FROM ${table} WHERE ${where}) a LEFT JOIN (SELECT idx, data FROM ${table} WHERE ${where}) b ON b.idx = a.idx + 1 WHERE a.idx % 2 = 0`;
+// The blob ?4 has its ?5 bytes in the database.
+const WHOLE = "(SELECT sum(length(data)) FROM blob_chunks WHERE hash = ?4) = ?5";
 
-// The same with the parts of the user's sounds, versions and beats that the database has: up to `most` of them.
+// Moves the parts of the user's sounds, versions, copies and beats that the database has: up to `most` of them. Returns
+// how many are left, null when it could not.
 async function lightenBlobs(env, owner, most = 2) {
   const drive = await storesInDrive(env, owner);
   // A job of theirs, or of an import, is at it.
@@ -710,7 +717,7 @@ async function driveSongs(request, env, user) {
   });
   if (only) return json({ brought, left: 0 });
   // Then what weighs most in the database: a step each time it is asked for. What does not go now goes another day.
-  const left = (await inDrive.catchUp(env, user)) || ((await lighten(env, user.id)) ?? 0) || ((await lightenBlobs(env, user.id)) ?? 0);
+  const left = (await inDrive.catchUp(env, user)) || (await lighten(env, user.id)) || ((await lightenBlobs(env, user.id)) ?? 0);
   return json({ brought, left, drive: (await google.account(env, user.id))?.state ?? null });
 }
 
@@ -780,16 +787,23 @@ async function duplicateSong(env, user, id) {
 // ---- Projects: versions, cover, link, people (_projects.js) ----
 
 // Where a song's versions go: its owner's Drive, or the database, as their sounds.
-// `orDatabase` false: only in the Drive, and null when it may not.
-const versionFiles = (env, owner, orDatabase = true) => ({
+const versionFiles = (env, owner) => ({
   async store(bytes) {
     const hash = bytesToHex(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)));
     if (await env.DB.prepare("SELECT 1 FROM blobs WHERE hash = ? AND ready = 1").bind(hash).first()) return hash;
     const drive = await storesInDrive(env, owner);
     const statements = [env.DB.prepare("INSERT OR REPLACE INTO blobs (hash, size, created) VALUES (?, ?, ?)").bind(hash, bytes.length, now())];
-    for (let i = 0, idx = 0; i < bytes.length; i += CHUNK, idx++) statements.push(await storePart(env, drive, hash, idx, bytes.subarray(i, i + CHUNK), orDatabase));
-    if (statements.includes(null)) return null;
+    for (let i = 0, idx = 0; i < bytes.length; i += CHUNK, idx++) statements.push(await storePart(env, drive, hash, idx, bytes.subarray(i, i + CHUNK)));
     await env.DB.batch(statements);
+    return hash;
+  },
+  // The song's file as it is in the database, `mark` being which one; its parts go to the Drive later (`lightenBlobs`).
+  async ofSong({ id }, mark) {
+    const hash = await nameHash(`song:${id}:${mark}`);
+    await env.DB.batch([
+      env.DB.prepare("INSERT OR IGNORE INTO blobs (hash, size, created) SELECT ?, size, ? FROM songs WHERE id = ?").bind(hash, now(), id),
+      env.DB.prepare(joined("song_chunks", "song_id = ?2")).bind(hash, id),
+    ]);
     return hash;
   },
   read: async (hash) => new Uint8Array(await (await getBlob(env, hash)).arrayBuffer()),
@@ -800,7 +814,7 @@ async function project(request, env, user, [, id, sub, which, act], later) {
   const reads = method === "GET" && sub !== "room" && sub !== "link";
   const song = await (reads ? readableSong : editableSong)(env, user, id);
   const files = versionFiles(env, song.owner_id);
-  const keep = async (first = false) => projects.keepVersion(env, song, await songFile(env, id), files, { by: user.username, first });
+  const keep = async (first = false) => projects.keepVersion(env, song, null, files, { by: user.username, first });
   const version = async () => (await projects.oneVersion(env, song, which, files)) ?? fail(404, "Esa versión ya no está");
   if (sub === "people" && method === "GET") return json({ people: await projects.people(env, song) });
   if (sub === "room" && method === "GET") return json({ room: await projects.room(env, id) });
@@ -845,8 +859,8 @@ async function project(request, env, user, [, id, sub, which, act], later) {
       projects.changed(env, id, user.username, null, t),
     ]);
     // It stands at the top of the history too, as the one there is now.
-    await projects.keepVersion(env, { ...song, ext: v.ext, sounds: v.sounds }, v.bytes, files, { name: v.name, by: user.username, audio: v.audio });
-    later(inDrive.mirror(env, id));
+    await projects.keepVersion(env, { ...song, ext: v.ext, sounds: v.sounds }, v.bytes, files, { name: v.name, by: user.username, audio: v.audio, file: v.file });
+    later(inDrive.mirror(env, id, { bytes: v.bytes, t }));
     return json({ ok: true });
   }
   if (act === "open" && method === "POST") {
@@ -1478,7 +1492,8 @@ const MINE = `hash IN (SELECT hash FROM blobs WHERE ready = 1) AND hash IN
   (SELECT hash FROM sounds WHERE owner_id = ?1 UNION SELECT hash FROM song_sounds WHERE song_id IN (SELECT id FROM songs WHERE owner_id = ?1)
    UNION SELECT v.file FROM song_versions v JOIN songs ON songs.id = v.song_id WHERE songs.owner_id = ?1
    UNION SELECT v.audio FROM song_versions v JOIN songs ON songs.id = v.song_id WHERE songs.owner_id = ?1 AND v.audio IS NOT NULL
-   UNION SELECT t.value ->> 'hash' FROM beats, json_tree(beats.data) t WHERE beats.owner_id = ?1 AND t.type = 'object' AND t.value ->> 'hash' IS NOT NULL)`;
+   UNION SELECT t.value ->> 'hash' FROM beats, json_tree(beats.data) t WHERE beats.owner_id = ?1 AND t.type = 'object' AND t.value ->> 'hash' IS NOT NULL
+   UNION SELECT substr(CAST(c.data AS TEXT), 9) FROM songs JOIN song_backups c ON c.song_id = songs.id WHERE songs.owner_id = ?1 AND c.idx = 0 AND ${MARKED.replace("data", "c.data")})`;
 
 // Moves the user's sounds from the database to their Drive: a job like an import's, one item a part, so that the page
 // may be closed (`driveStep`, which knows it by its id).
