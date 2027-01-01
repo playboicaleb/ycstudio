@@ -11,17 +11,24 @@ globalThis.ycMacPlugins = (() => {
     .mc-cat[aria-checked="true"] i, .mc-cat[aria-checked="mixed"] i { background: #e0294a; border-color: #e0294a; } .mc-cat[aria-checked="mixed"] i { background: none; border-color: #f2f4f7; }
     .mc-cat[aria-checked="mixed"] i::after { content: ""; width: 10px; height: 2.5px; background: #f2f4f7; border-radius: 2px; }
     .mc-row { display: flex; align-items: center; } .mc-row .mc-cat { flex: 1; } .mc-open { width: 44px; height: 50px; display: grid; place-items: center; border-bottom: 1px solid #262a32 !important; color: #9aa3b2 !important; } .mc-open.on svg { transform: rotate(90deg); }
+    .mc-foot { flex: 1; display: flex; flex-direction: column; gap: 10px; } .mc-foot .grow { flex: none; width: 100%; }
     .mc-bar { height: 6px; border-radius: 3px; background: #262a32; overflow: hidden; margin: 14px 0; } .mc-bar div { height: 100%; background: #e0294a; }`;
   let tools = null; // toast, has(name) → the categories the account has of a plugin, reload()
   let side = null; // the Mac app's own way; the relay without it
 
-  // `at`: the plugin to begin with, by its name or its uid; its categories open by themselves.
-  function open(at = null) {
+  // `at`: the plugin to begin with, by its name or its uid; its categories open by themselves, or with `one` its own
+  // window, where one preset is picked.
+  function open(at = null, one = false) {
     if (!document.getElementById("mc-css")) document.head.append(Object.assign(document.createElement("style"), { id: "mc-css", textContent: CSS }));
     const mac = side ?? ycMac;
-    let list = null, recording = null, begun = false, says = "", query = "", asked = null, cats = null, late = 0, again = 0;
+    let list = null, recording = null, begun = false, says = "", query = "", asked = null, lone = null, cats = null, late = 0, again = 0;
     const picked = new Set(), opened = new Set();
-    const s = sheet("Plugins de tu Mac", { tall: true, closed() { clearTimeout(late); clearTimeout(again); mac.close(); } });
+    const s = sheet("Plugins de tu Mac", { tall: true, closed() {
+      clearTimeout(late);
+      clearTimeout(again);
+      // The list changes once all of a recording is in the account, with this open or not.
+      if (!recording || side) mac.close();
+    } });
     const title = (text) => { s.root.querySelector("h2").textContent = text; };
     const note = (text) => `<p class="pn-dim">${esc(text)}</p>`;
     const waits = (what) => {
@@ -36,7 +43,7 @@ globalThis.ycMacPlugins = (() => {
         const p = at && (list.find((x) => x.uid === at) ?? list.find((x) => plain(x.name) === plain(at)) ?? list.find((x) => plain(x.name).startsWith(plain(at))));
         if (at && !p) says = `No encontré «${at}» en tu Mac.`;
         at = null;
-        if (p && !recording) return look(p);
+        if (p && !recording) return one ? single(p) : look(p);
       }
       // It is opening the plugin, which may read many files: asked again until it knows.
       if (m.looking && asked?.uid === m.looking) {
@@ -51,8 +58,10 @@ globalThis.ycMacPlugins = (() => {
       }
       if ("recording" in m) {
         if (begun && recording && !m.recording) {
-          says = `Listo: ${num(recording.recorded)} presets de «${recording.name}». Salen en Plugins cuando la Mac termine de subirlos.`;
+          // An app from before `sending` says that it ended before the last ones are uploaded.
+          says = `Listo: ${num(recording.recorded)} ${recording.recorded === 1 ? "preset" : "presets"} de «${recording.name}». ${recording.sending ? "Ya están en Plugins." : "Salen en Plugins cuando la Mac termine de subirlos."}`;
           tools.reload?.();
+          if (!s.root.isConnected && !side) mac.close();
         }
         if (m.recording) { begun = true; clearTimeout(late); asked = cats = null; }
         recording = m.recording;
@@ -60,12 +69,19 @@ globalThis.ycMacPlugins = (() => {
       if (m.refused != null) {
         clearTimeout(late);
         says = m.refused || "La Mac no pudo abrir ese plugin.";
+        lone = asked;
         asked = cats = null;
       }
       draw();
     }
+    // One preset, picked in the plugin's window over the song.
+    function single(p) {
+      mac.send({ do: "one", uid: p.uid });
+      s.close();
+    }
+    const alone = (p) => (side && p && tools.one?.() ? `<button class="pn-side grow" data-do="single" data-uid="${esc(p.uid)}">Mapear un preset individual</button>` : "");
     function look(p) {
-      [asked, cats, says, query] = [p, null, "", ""];
+      [asked, cats, says, query, lone] = [p, null, "", "", null];
       picked.clear();
       opened.clear();
       waits(15000);
@@ -92,7 +108,7 @@ globalThis.ycMacPlugins = (() => {
       if (asked) return cats ? categories() : void (s.body.innerHTML = note(`Abriendo «${asked.name}» en la Mac para ver sus categorías…`));
       if (!list) { s.body.innerHTML = told + note("Pidiendo la lista…"); return; }
       if (!list.length) { s.body.innerHTML = told + note("Tu Mac no tiene instrumentos, o todavía los está buscando."); return; }
-      s.body.innerHTML = `${told}${find("Buscar plugin")}<div class="rows"></div>`;
+      s.body.innerHTML = `${told}${lone ? `<p>${alone(lone)}</p>` : ""}${find("Buscar plugin")}<div class="rows"></div>`;
       typed(() => {
         const hits = list.filter((p) => plain(`${p.name} ${p.vendor}`).includes(plain(query)));
         s.body.querySelector(".rows").innerHTML = hits.map((p) => `<button class="pn-row" data-do="look" data-uid="${esc(p.uid)}">${ICON.instrument}${say(p.name, [p.vendor, p.format].filter(Boolean).join(" · "))}${ICON.on}</button>`).join("") || note("Ninguno se llama así.");
@@ -105,7 +121,8 @@ globalThis.ycMacPlugins = (() => {
     }
     // What the Mac is recording.
     function under(told) {
-      const { name, recorded, count, at: last, stopping, leftOut, failed } = recording;
+      const { name, recorded, count, at: last, stopping, leftOut, failed, sending } = recording;
+      if (sending) { s.body.innerHTML = `${told}<h3>Subiendo ${esc(name)}</h3>${note(`Ya se grabaron. ${sending === 1 ? "Falta subir 1 preset" : `Faltan por subir ${num(sending)} presets`} a tu cuenta.`)}`; return; }
       const share = count ? Math.min(100, (100 * (recorded + leftOut + failed)) / count) : 0;
       s.body.innerHTML = `${told}<h3>Mapeando ${esc(name)}</h3><p class="pn-dim">${num(recorded)}${count > recorded ? ` de ${num(count)}` : ""} ${recorded === 1 ? "preset" : "presets"}${last ? ` · ${esc(last)}` : ""}</p><div class="mc-bar" role="progressbar" aria-valuenow="${Math.round(share)}"><div style="width:${share}%"></div></div>${note("Puedes cerrar esto: la Mac sigue sola y los va subiendo.")}`;
       s.foot(`<button class="pn-side grow" data-do="stop" ${stopping ? "disabled" : ""}>${stopping ? "Deteniendo…" : "Detener"}</button>`);
@@ -144,7 +161,7 @@ globalThis.ycMacPlugins = (() => {
       };
       const foot = () => {
         const n = picked.size;
-        s.foot(`<button class="pn-main grow" data-do="record" ${n ? "" : "disabled"}>${n ? `Mapear ${n} ${n === 1 ? "categoría" : "categorías"}` : "Marca al menos una"}</button>`);
+        s.foot(`<div class="mc-foot"><button class="pn-main grow" data-do="record" ${n ? "" : "disabled"}>${n ? `Mapear ${n} ${n === 1 ? "categoría" : "categorías"}` : "Marca al menos una"}</button>${alone(asked)}</div>`);
       };
       s.rows = rows;
       if (cats.length > 8) typed(rows);
@@ -169,6 +186,7 @@ globalThis.ycMacPlugins = (() => {
     s.on = (what, b) => {
       const id = b.dataset.id;
       if (what === "look") return look(list.find((p) => p.uid === b.dataset.uid));
+      if (what === "single") return single(list.find((p) => p.uid === b.dataset.uid));
       if (what === "stop") return mac.send({ do: "stop-recording" });
       if (what === "record") {
         const categories = [...picked];

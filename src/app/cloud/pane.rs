@@ -110,6 +110,14 @@ impl Cloud {
         false
     }
 
+    /// The page's plugins are no longer all that the account has.
+    pub(super) fn page_plugins(&self) {
+        #[cfg(target_os = "macos")]
+        if let Some(page) = &self.pane.page {
+            page.run("globalThis.ycPane?.changed?.()");
+        }
+    }
+
     /// The page shows the song `id`, which was just left.
     #[cfg_attr(not(target_os = "macos"), expect(unused_variables))]
     pub(super) fn show_project(&mut self, id: &str) {
@@ -278,7 +286,7 @@ impl HoneydewApp {
         if pane.page.is_none() {
             let (sent, heard) = channel();
             let wake = ctx.clone();
-            let query = format!("?tab={}&into=1&all=1", name_of(tab));
+            let query = format!("?tab={}&into=1&all=1&one=1", name_of(tab));
             let hear = move |message| {
                 let _ = sent.send(message);
                 wake.request_repaint();

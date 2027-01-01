@@ -45,6 +45,9 @@ pub(super) const BUSY: &str = "Ya se está grabando otro. Espera a que termine."
 pub(super) enum Whose {
     /// The user, from the track's menu or `Imitar plugin de PC`.
     Menu,
+    /// The user, one preset picked in the plugin's window (`Mapear este preset`); its category, where the plugin says it.
+    #[cfg(desktop)]
+    Picked(Option<String>),
     /// Nobody: a plugin in use is recorded by itself ([`Auto`]).
     Itself,
     /// A friend, by the id of their request.
@@ -335,8 +338,13 @@ impl HoneydewApp {
         {
             self.note_recorded(&what.sound, &path);
             let itself = what.asked == Whose::Itself;
-            // Here each recording has a name of its own; in the account the track's newest takes the place of the last.
-            let name = if itself {
+            let category = match &what.asked {
+                Whose::Picked(category) => category.clone(),
+                _ => None,
+            };
+            // Here each recording has a name of its own; in the account the track's newest takes the place of the last,
+            // and so does a preset's in its category.
+            let name = if itself || category.is_some() {
                 what.name.into()
             } else {
                 name.clone()
@@ -353,7 +361,7 @@ impl HoneydewApp {
                     Whose::Friend(request) => Some(request.clone()),
                     _ => None,
                 },
-                category: None,
+                category,
                 identity: what.identity,
                 itself,
             });
@@ -599,6 +607,8 @@ impl HoneydewApp {
             };
             module.file.custom_data = Some(data);
             self.files.name_module(module, &path);
+            // What was looked for before it was here is looked for again.
+            self.audio.samples.forget_missing();
             self.song_edited(SongEdit::Final, tick);
         }
     }

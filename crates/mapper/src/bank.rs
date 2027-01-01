@@ -161,6 +161,9 @@ const PURITY: &str = "4C584352";
 const PURITY_BANKS: &str = "/Library/Application Support/SonicCat/Purity";
 /// Where the preset's name is in its state.
 const PURITY_NAME: usize = 26;
+/// How long its state is, and where that has the category's number; the preset's is two bytes on.
+const PURITY_STATE: usize = 115_257;
+const PURITY_CATEGORY: usize = 114_638;
 /// A `.pth` file: a header, then a record a preset, which starts with its name.
 const PTH_HEADER: usize = 48;
 const PTH_NAME: usize = 24;
@@ -302,6 +305,28 @@ impl Source {
             Self::Purity(banks) => banks.iter().map(|b| b.names.len()).sum(),
         }
     }
+}
+
+/// Whether the state of the plugin `id` says which preset it is in ([`preset_in`]).
+pub fn says_preset(id: &str) -> bool {
+    id.eq_ignore_ascii_case(PURITY)
+}
+
+/// The preset the plugin `id` is in, by its `state`: its name, and its category where that is known too. `None` for a
+/// plugin whose state is not known to say.
+pub fn preset_in(id: &str, state: &[u8]) -> Option<(String, Option<String>)> {
+    says_preset(id)
+        .then(|| purity_in(state, &purity(Path::new(PURITY_BANKS))))
+        .flatten()
+}
+
+fn purity_in(state: &[u8], banks: &[Bank]) -> Option<(String, Option<String>)> {
+    let name = text(state.get(PURITY_NAME..)?.get(..PTH_NAME)?)?;
+    let number = (state.len() == PURITY_STATE).then(|| state[PURITY_CATEGORY]);
+    let bank = banks
+        .iter()
+        .find(|b| b.number.is_some() && b.number == number);
+    Some((name, bank.map(|b| b.name.clone())))
 }
 
 /// Why presets of `category` are left out, if they are.
@@ -849,6 +874,25 @@ mod tests {
             [Some(2), Some(3), None]
         );
         assert_eq!([of[0].out, of[1].out], [Some("drums"), None]);
+    }
+
+    #[test]
+    fn puritys_state_says_the_preset_it_is_in() {
+        let banks = [Bank::new("052 Bell & Perc", vec!["4U FM Vibe".into()])];
+        let mut state = vec![0; PURITY_STATE];
+        state[PURITY_NAME..][..14].copy_from_slice(b"Vibra HandBell");
+        state[PURITY_CATEGORY] = 52;
+        let said = |category: Option<&str>| {
+            Some(("Vibra HandBell".to_owned(), category.map(str::to_owned)))
+        };
+        assert_eq!(purity_in(&state, &banks), said(Some("Bell & Perc")));
+        state[PURITY_CATEGORY] = 50;
+        assert_eq!(purity_in(&state, &banks), said(None));
+        // Another version's: only its name is where it was.
+        state[PURITY_CATEGORY] = 52;
+        assert_eq!(purity_in(&state[..PURITY_STATE - 1], &banks), said(None));
+        assert_eq!(purity_in(&[0; 200], &banks), None);
+        assert_eq!(preset_in("other", &state), None);
     }
 
     #[test]

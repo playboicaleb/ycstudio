@@ -653,7 +653,10 @@ impl HoneydewApp {
             if ask == Ask::Plugins {
                 self.discord.told = None;
             }
-            answers.extend(self.bank_asked(ctx, ask));
+            // The plugin's window is on the Mac, not where the browser is.
+            if !matches!(ask, Ask::One { .. }) {
+                answers.extend(self.bank_asked(ctx, ask));
+            }
         }
         let now = self.bank_told();
         if self.discord.told.as_ref() != Some(&now) {

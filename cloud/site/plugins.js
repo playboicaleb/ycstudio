@@ -498,7 +498,7 @@ globalThis.ycPlugins = (() => {
       <label class="yp-find">${icon.find}<input type="search" placeholder="Buscar en ${esc(g.name)}" aria-label="Buscar en ${esc(g.name)}" autocomplete="off" value="${esc(view.find)}"></label>
       <nav class="yp-chips" aria-label="Categorías"></nav><nav class="yp-chips in" aria-label="Categorías adentro"></nav>
       <div class="yp-of"><h2></h2><small></small></div><ul class="yp-rows"></ul><p class="yp-dim"></p>
-      <button class="yp-more" data-yp="fromMac">${icon.plus} Agregar más categorías</button></div>
+      <button class="yp-more" data-yp="fromMac">${icon.plus} Agregar más categorías</button>${tools.one?.() ? `<button class="yp-more" data-yp="oneFromMac">Mapear un preset individual</button>` : ""}</div>
       <div class="yp-foot">${nowBox()}<div class="yp-tools"><button class="yp-pill" data-yp="keys" aria-expanded="false">Teclado</button><button class="yp-oct" data-yp="down" aria-label="Octava abajo">−</button><span></span><button class="yp-oct" data-yp="up" aria-label="Octava arriba">+</button></div><div class="yp-kb"></div></div></div>`;
     const list = root.querySelector(".yp-list");
     list.addEventListener("scroll", () => {
@@ -1101,6 +1101,7 @@ globalThis.ycPlugins = (() => {
     tools.sheet(g.name, (box, close) => {
       const stars = g.presets.filter((p) => p.starred);
       if (!g.fx) tools.item(box, "Agregar más categorías", () => { close(); ycMacPlugins.open(g.source); });
+      if (!g.fx && tools.one?.()) tools.item(box, "Mapear un preset individual", () => { close(); ycMacPlugins.open(g.source, true); });
       if (preset && !g.fx) tools.item(box, `Al cambiar de preset suena: ${auto().toLowerCase()}`, () => { close(); sounds(); });
       if (preset) tools.item(box, `Compartir, renombrar o borrar "${preset.name}"`, () => { close(); tools.menu(preset); });
       if (window.caches) {
@@ -1160,6 +1161,7 @@ globalThis.ycPlugins = (() => {
     about: (b) => menu(groups.find((g) => g.key === b.dataset.key)),
     remove: () => remove(view.g),
     fromMac: () => ycMacPlugins.open(view?.g.source),
+    oneFromMac: () => ycMacPlugins.open(view.g.source, true),
     shelf(b) { shelf = b.dataset.shelf; draw(); },
     use: (b) => useIt(b.dataset.id ? presetOf(b.dataset.id) : undefined),
     keys: () => { keep(KEYS, kept(KEYS) === "no" ? "yes" : "no"); keys(); },

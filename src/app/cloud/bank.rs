@@ -13,7 +13,7 @@ use std::time::Duration;
 use eframe::egui;
 
 use super::api::Api;
-use super::{Tab, uploads_path, waiting};
+use super::{uploads_path, waiting};
 use crate::app::HoneydewApp;
 use crate::app::capture::Captured;
 use crate::plugins::mapping::bank::{
@@ -36,6 +36,10 @@ pub(in crate::app) enum Ask {
     Record {
         uid: String,
         pick: Pick,
+    },
+    /// One preset of `uid`, picked in the plugin's own window.
+    One {
+        uid: String,
     },
     Stop,
 }
@@ -69,6 +73,7 @@ impl Ask {
                     },
                 })
             }
+            "one" => Some(Self::One { uid: uid()? }),
             "stop-recording" => Some(Self::Stop),
             _ => None,
         }
@@ -165,6 +170,16 @@ struct Progress {
     at: String,
 }
 
+impl Progress {
+    /// As the page takes it, of the plugin `name`.
+    fn told(&self, name: &str) -> serde_json::Value {
+        serde_json::json!({
+            "name": name, "count": self.count, "recorded": self.recorded,
+            "leftOut": self.left_out, "failed": self.failed, "at": self.at,
+        })
+    }
+}
+
 enum Told {
     /// A recorded preset waits in this folder to be uploaded.
     Kept(PathBuf),
@@ -215,6 +230,10 @@ impl HoneydewApp {
                     Ok(list) => serde_json::json!({ "uid": uid, "categories": list }),
                     Err(why) => refused(why),
                 })
+            }
+            Ask::One { uid } => {
+                self.imitate(ctx, &uid, None);
+                None
             }
             Ask::Stop => {
                 self.stop_bank();
@@ -289,6 +308,9 @@ impl HoneydewApp {
 
     /// Each frame: what was recorded goes to be uploaded, and a bank that ended says what became of it.
     pub(super) fn bank_frame(&mut self, ctx: &egui::Context) {
+        if !self.cloud.sending() {
+            self.cloud.sent = None;
+        }
         let Some(banking) = self.cloud.banking.take() else {
             return;
         };
@@ -332,21 +354,25 @@ impl HoneydewApp {
         self.files.message = Some(lines);
         // Its last upload lists them when it ends after the bank.
         let cloud = &mut self.cloud;
-        let sent = cloud.uploading.is_none() && cloud.uploads.is_empty();
-        if sent && cloud.tab == Tab::Plugins && cloud.pending.is_none() {
-            cloud.list(ctx, String::new());
+        if cloud.sending() {
+            cloud.sent = Some(done.told(&banking.name));
+        } else {
+            cloud.list_plugins(ctx);
         }
     }
 
     /// The same for the user's browser (`app/discord/bridge.rs`).
     pub(in crate::app) fn bank_told(&self) -> Option<serde_json::Value> {
-        let banking = self.cloud.banking.as_ref()?;
-        let done = banking.progress.lock().ok()?.clone();
-        Some(serde_json::json!({
-            "name": banking.name, "count": done.count, "recorded": done.recorded,
-            "leftOut": done.left_out, "failed": done.failed, "at": done.at,
-            "stopping": banking.stop.load(Ordering::Relaxed),
-        }))
+        let Some(banking) = &self.cloud.banking else {
+            // Recorded, but the account does not have them all yet.
+            let mut told = (self.cloud.sent.clone()).filter(|_| self.cloud.sending())?;
+            let left = self.cloud.uploads.len() + usize::from(self.cloud.uploading.is_some());
+            told["sending"] = left.into();
+            return Some(told);
+        };
+        let mut told = banking.progress.lock().ok()?.told(&banking.name);
+        told["stopping"] = banking.stop.load(Ordering::Relaxed).into();
+        Some(told)
     }
 
     pub(in crate::app) fn stop_bank(&self) {
@@ -371,10 +397,7 @@ impl HoneydewApp {
             if ui.add_enabled(!stopping, button).clicked() {
                 banking.stop.store(true, Ordering::Relaxed);
             }
-            let mut line = format!(
-                "● Presets de «{}»: {} grabados",
-                banking.name, done.recorded
-            );
+            let mut line = format!("Presets de «{}»: {} grabados", banking.name, done.recorded);
             if done.count > 0 {
                 line += &format!(" de {}", done.count);
             }
@@ -679,6 +702,13 @@ mod tests {
         let few = record(few).unwrap();
         assert_eq!(few.2, Some(super::super::TRIAL));
         assert_eq!(record(json(r#"{"do":"record"}"#)), None, "of nothing");
+        let one = json(r#"{"do":"one","uid":"vst2:1"}"#);
+        assert_eq!(
+            Ask::read(&one),
+            Some(Ask::One {
+                uid: "vst2:1".into()
+            })
+        );
         assert_eq!(Ask::read(&json(r#"{"do":"start"}"#)), None);
     }
 

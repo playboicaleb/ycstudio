@@ -833,6 +833,8 @@
   // ---- Plugins (plugins.js shows them): what friends ask for, and adding, sharing and deleting ----
   const pluginTools = {
     add: () => imitateSheet(),
+    // Whether the page is in the Mac app, in a version that maps one preset picked in the plugin's window.
+    one: () => !!pluginTools.pane && params.has("one"),
     api, toast, sheet, item, pane: null, user: () => state.user, menu: pluginSheet, confirm: confirmSheet, reload: () => load(),
     // What friends ask for goes in `asked`; what the user asked for, in `mine`.
     requests(asked, mine) {
@@ -851,7 +853,7 @@
     },
   };
 
-  ycMacPlugins.start({ toast, has: ycPlugins.has, reload: () => state.kind === "plugins" && load() });
+  ycMacPlugins.start({ toast, has: ycPlugins.has, one: pluginTools.one, reload: () => state.kind === "plugins" && load() });
 
   // A song for voice preset `p`; without one, to make one there.
   function useVoice(p) {
@@ -2197,6 +2199,8 @@
       save: async (blob, name) => say({ save: [name, await encode(blob)] }),
       away: () => say({ away: true }),
       project: (id) => ycProjects.show(id, { fresh: true }),
+      // The account has more plugins than the page knows of.
+      changed() { ycPanels.changed(); if (state.kind === "plugins") load(); },
       show: (tab) => (state.tab === tab ? ["requests", "plugins"].includes(tab) && load() : openTab(tab)),
       quiet: () => { ycBeats.stop(); ycPlugins.stop(); },
       // What `src/app/beats.rs` (`export`) says the song plays; `files`: its samples, [path, base64].

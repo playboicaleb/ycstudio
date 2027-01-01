@@ -2128,6 +2128,12 @@ const CLOUD_SOURCE: &str = "\u{1}source/";
 /// Why a sound of the cloud library does not read before it came ([`ProjectFiles::fetch`]).
 pub const NOT_HERE: &str = "Se está bajando. Tócalo otra vez en un momento.";
 
+/// What is said of the sound at `path`, picked while it is in the cloud library: it loads once it is here.
+pub fn coming(path: &Path) -> String {
+    let name = path.file_stem().unwrap_or_default().to_string_lossy();
+    format!("Bajando «{name}». Se pone solo en un momento.")
+}
+
 /// How long after the last edit the recent state is written ([`ProjectFiles::keep_recent`]).
 pub const AUTOSAVE_SECS: f64 = 1.0;
 

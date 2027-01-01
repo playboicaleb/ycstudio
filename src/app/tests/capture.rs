@@ -115,6 +115,46 @@ fn a_plugin_from_the_cloud_comes_whole_and_gets_a_channel() {
     assert_eq!(rig.app.song.channels.len(), 2, "once");
 }
 
+/// A preset picked for a player while its sounds are still in the cloud goes in by itself once all of it is here; of two
+/// picked, the last.
+#[test]
+fn a_picked_preset_goes_in_once_its_sounds_are_here() {
+    let mem = MemFiles::default();
+    for name in ["Vibra", "Glass"] {
+        let at = format!("\u{1}plugins/Purity/{name}/{name}");
+        let text = format!("<region> sample={name}/notas.ogg pitch_keycenter=60");
+        let mut cloud = mem.0.borrow_mut();
+        cloud.cloud.insert(format!("{at}.sfz"), text.into_bytes());
+        (cloud.cloud).insert(format!("{at}/notas.ogg"), b"ogg".to_vec());
+    }
+    let mut rig = Rig::new();
+    rig.app.files = ProjectFiles::with_provider(Box::new(mem.clone()));
+    rig.app.song = Song::default();
+    let kind = ChannelKind::Synth(SynthKind::SoundFontPlayer);
+    let index = rig.app.song.insert_channel(1, kind).unwrap();
+    mem.list_cloud();
+    rig.frame(vec![]);
+    let dir = rig.app.files.soundfonts_dir().unwrap();
+    let at = |name: &str| dir.join(format!("Grabados/Purity/{name}/{name}.sfz"));
+    let channel = &rig.app.song.channels[index];
+    let (id, module) = (channel.id, channel.rack.modules[0].instance_id);
+    for name in ["Glass", "Vibra"] {
+        assert!(rig.app.files.fetch(&at(name)));
+        crate::plugins::cloud::wait(id, module, at(name));
+    }
+    rig.frame(vec![]);
+    let plays = |rig: &Rig| {
+        let module = &rig.app.song.channels[index].rack.modules[0];
+        let sf2d = crate::flm::sf2d::Sf2d::read(module.file.custom_data.as_deref()?)?;
+        rig.app.files.library_path(&sf2d.path)
+    };
+    assert_ne!(plays(&rig), Some(at("Vibra")), "not before it is here");
+    mem.deliver();
+    rig.frame(vec![]);
+    rig.frame(vec![]);
+    assert_eq!(plays(&rig), Some(at("Vibra")));
+}
+
 /// The web: "Usar en una canción" adds the instrument to the song the page opens, however late it comes, and leaves what
 /// it has. Before, it went on the empty song, which was then saved over that one.
 #[test]

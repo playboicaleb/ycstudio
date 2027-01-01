@@ -337,6 +337,18 @@ Songs in the user's Drive too (2026-12-28): `cloud/functions/_songs.js`, `api/aw
 
 6y9. DONE `‹ Salir` on the Mac stops the song: the library was only drawn over the studio, which played on.
 
+6y10. DONE One preset mapped, and presets that sound when picked. (a) Plugins > a plugin > `Mapear un preset individual` (under
+    `Agregar más categorías`, in its `⋯`, under the categories of mac.js, and where a plugin tells of no categories): only in the
+    Mac app (`one=1` in the page's address), by `{do:"one", uid}` (`bank::Ask::One` > `imitate`). The strip over the song has
+    `Mapear este preset`, which now RECORDS as a category does (`Whose::Picked`), stays for another and ends with `Listo`, back
+    in the library; `Mapear sus perillas` is what that button did before. Purity's state says its preset's name (byte 26) and,
+    in its 115,257 bytes, its category's number (114,638) and its own (114,640): `mapper::bank::preset_in`; seen in four real
+    states. With a category the account replaces the preset of that name. (b) Recorded is not uploaded: the page is told
+    `recording.sending` (how many are left) until the last is in the account, and then lists the plugins again, also with its
+    sheet closed (`ycPane.changed`). The owner saw 54 of 66 of Bell & Perc for that. (c) The web: a preset picked while it was
+    only listed downloaded and did nothing until picked again; it now goes in by itself (`preset_picker::wait_soundfont`,
+    `State::coming`). Tried with Surge XT on Linux and the owner's song in Chrome, not on the Mac nor in Safari.
+
 ## Task details
 
 ### 5. "Canción desde un beat"

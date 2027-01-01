@@ -329,7 +329,11 @@ pub fn get(uid: &str) -> Option<Plugin> {
 }
 
 pub fn wait(channel: i32, instance: i32, path: PathBuf) {
-    PENDING.with_borrow_mut(|pending| pending.push((channel, instance, path)));
+    PENDING.with_borrow_mut(|pending| {
+        // Picked after another that is still to come: only the last one goes in.
+        pending.retain(|(c, i, _)| (*c, *i) != (channel, instance));
+        pending.push((channel, instance, path));
+    });
 }
 
 /// The first waiting copy `ready` says is here, taken off the list.

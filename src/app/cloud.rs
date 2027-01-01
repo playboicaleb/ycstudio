@@ -100,6 +100,10 @@ struct Imitating {
     channel: i32,
     name: String,
     request: Option<Request>,
+    /// The plugin's state says the name of the preset it is in.
+    says: bool,
+    /// The last preset that was mapped here.
+    last: String,
 }
 
 /// What a frame's replies leave for the app to do.
@@ -140,6 +144,8 @@ pub(super) struct Cloud {
     banking: Option<bank::Banking>,
     /// The categories a page waits for.
     looking: Option<bank::Looking>,
+    /// What became of the last bank, while the account does not have all of it.
+    sent: Option<serde_json::Value>,
     /// Recorded plugins to upload, one at a time: the folders they wait in ([`Captured::keep`]).
     uploads: std::collections::VecDeque<PathBuf>,
     uploading: Option<Pending>,
@@ -569,10 +575,8 @@ impl Cloud {
                     polled.uploaded = (!bank).then_some(name);
                     // Listing the plugins reads all of their rows in the cloud: once for a bank, at its end.
                     let last = !bank || (self.uploads.is_empty() && self.banking.is_none());
-                    if last && self.tab == Tab::Plugins && self.pending.is_none() {
-                        let status = self.status.clone();
-                        self.list(ctx, String::new());
-                        self.status = status;
+                    if last {
+                        self.list_plugins(ctx);
                     }
                 }
                 Ok(_) => {}
@@ -657,6 +661,21 @@ impl Cloud {
             _ => {}
         }
         self.api.is_some()
+    }
+
+    /// Whether recorded plugins are still on their way to the account.
+    fn sending(&self) -> bool {
+        self.uploading.is_some() || !self.uploads.is_empty()
+    }
+
+    /// The account has more plugins than were listed: they are listed again where they show.
+    fn list_plugins(&mut self, ctx: &egui::Context) {
+        self.page_plugins();
+        if self.tab == Tab::Plugins && self.pending.is_none() {
+            let status = self.status.clone();
+            self.list(ctx, String::new());
+            self.status = status;
+        }
     }
 
     /// Uploads what waits in `folder` ([`Captured::keep`]) in its turn.
@@ -1308,10 +1327,10 @@ impl HoneydewApp {
             }
         });
         if let Some((name, done)) = self.capturing() {
-            ui.label(format!("● Grabando «{name}» {:.0}%", 100. * done));
+            ui.label(format!("Grabando «{name}» {:.0}%", 100. * done));
         }
         // Looked at only while something is on its way.
-        let sending = self.cloud.uploading.is_some() || !self.cloud.uploads.is_empty();
+        let sending = self.cloud.sending();
         let waiting = if sending { waiting() } else { Vec::new() };
         let mut declined = None;
         if self.cloud.in_page() {
@@ -1415,8 +1434,12 @@ impl HoneydewApp {
         if let Some((channel, name)) = self.plugin_track(ctx, uid, ChannelKind::Instrument) {
             self.cloud.imitating = Some(Imitating {
                 channel,
-                name,
+                // One that only the user can name has no name until then.
+                name: request.as_ref().map(|_| name).unwrap_or_default(),
                 request,
+                says: plugins::opening(uid)
+                    .is_ok_and(|(open, ..)| plugins::mapping::bank::says_preset(&open.id)),
+                last: String::new(),
             });
         }
     }
@@ -1471,7 +1494,7 @@ impl HoneydewApp {
     fn imitating_ui(&mut self, ctx: &egui::Context) {
         let recording = self.capturing().map(|(name, done)| (name.to_owned(), done));
         let mut answer = None;
-        let mut preset = None;
+        let mut picked = None;
         egui::Area::new("imitar plugin".into())
             .anchor(egui::Align2::CENTER_TOP, [0., 8.])
             .order(egui::Order::Foreground)
@@ -1481,34 +1504,70 @@ impl HoneydewApp {
                     |ui: &mut egui::Ui| ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                 if let Some(at) = &mut self.cloud.imitating {
                     egui::Frame::popup(ui.style()).show(ui, |ui| {
+                        one_line(ui);
                         if let Some(asked) = &at.request {
                             ui.label(format!("@{}: “{}”", asked.username, asked.note));
+                            ui.label("Elige el preset en el plugin y escribe su nombre aquí.");
+                            ui.horizontal(|ui| {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut at.name).desired_width(180.),
+                                );
+                                if ui.button("Grabar").clicked() {
+                                    answer = Some(true);
+                                }
+                                if ui.button("Cancelar").clicked() {
+                                    answer = Some(false);
+                                }
+                            });
+                            return;
                         }
-                        ui.label("Elige el preset en el plugin y escribe su nombre aquí.");
-                        if at.request.is_none()
-                            && ui
-                                .add_enabled(
-                                    !at.name.trim().is_empty(),
-                                    egui::Button::new("Mapear este preset"),
-                                )
-                                .clicked()
-                        {
-                            preset = Some((at.channel, at.name.clone()));
-                        }
+                        ui.label(if at.says {
+                            "Elige el preset en el plugin y toca Mapear. El nombre se pone solo."
+                        } else {
+                            "Elige el preset en el plugin y escribe su nombre aquí."
+                        });
+                        let free = recording.is_none() && (at.says || !at.name.trim().is_empty());
                         ui.horizontal(|ui| {
-                            ui.add(egui::TextEdit::singleline(&mut at.name).desired_width(180.));
-                            if ui.button("● Grabar").clicked() {
-                                answer = Some(true);
+                            let hint = if at.says {
+                                "Otro nombre, si quieres"
+                            } else {
+                                "Nombre del preset"
+                            };
+                            ui.add(
+                                egui::TextEdit::singleline(&mut at.name)
+                                    .hint_text(hint)
+                                    .desired_width(180.),
+                            );
+                            let button = egui::Button::new("Mapear este preset");
+                            if ui.add_enabled(free, button).clicked() {
+                                picked = Some(true);
                             }
-                            if ui.button("Cancelar").clicked() {
+                            if ui.button("Listo").clicked() {
                                 answer = Some(false);
                             }
                         });
+                        let named = recording.is_none() && !at.name.trim().is_empty();
+                        let knobs = ui
+                            .add_enabled(named, egui::Button::new("Mapear sus perillas").small())
+                            .on_hover_text(
+                                "Copia el sonido con perillas que se mueven, en vez de grabarlo",
+                            );
+                        if knobs.clicked() {
+                            picked = Some(false);
+                        }
+                        if let Some((name, done)) = &recording {
+                            ui.label(format!("Mapeando «{name}» {:.0}%", 100. * done));
+                        } else if !at.last.is_empty() {
+                            ui.label(format!(
+                                "«{}» ya está mapeado. Puedes elegir otro.",
+                                at.last
+                            ));
+                        }
                     });
                 } else if let Some((name, done)) = recording {
                     egui::Frame::popup(ui.style()).show(ui, |ui| {
                         one_line(ui);
-                        ui.label(format!("● Grabando «{name}» {:.0}%", 100. * done));
+                        ui.label(format!("Grabando «{name}» {:.0}%", 100. * done));
                     });
                 } else if self.cloud.uploading.is_some() {
                     egui::Frame::popup(ui.style()).show(ui, |ui| {
@@ -1517,9 +1576,13 @@ impl HoneydewApp {
                     });
                 }
             });
-        if let Some((channel, name)) = preset {
-            self.map_one_preset(channel, &name);
-            return;
+        match (picked, &self.cloud.imitating) {
+            (Some(true), _) => return self.map_picked(),
+            (Some(false), Some(at)) => {
+                let (channel, name) = (at.channel, at.name.clone());
+                return self.map_one_preset(channel, &name);
+            }
+            _ => {}
         }
         let Some(record) = answer else { return };
         if record && self.recording.is_some() {
@@ -1533,7 +1596,10 @@ impl HoneydewApp {
         let found = self.song.channels.iter().position(|c| c.id == at.channel);
         let Some(index) = found else { return };
         if !record {
-            return self.delete_channel(index, 0);
+            self.delete_channel(index, 0);
+            // Back to where the plugin was picked.
+            self.cloud.home |= at.request.is_none();
+            return;
         }
         if !at.name.trim().is_empty() {
             self.song.channels[index].name = at.name.trim().into();
@@ -1541,6 +1607,40 @@ impl HoneydewApp {
         }
         let whose = at.request.map_or(Whose::Menu, |r| Whose::Friend(r.id));
         self.capture(index, whose);
+    }
+
+    /// `Mapear este preset`: the preset the plugin's window is in is recorded as one of a bank is, and another can be
+    /// picked after it.
+    fn map_picked(&mut self) {
+        let Some(at) = &self.cloud.imitating else {
+            return;
+        };
+        let (id, typed) = (at.channel, at.name.trim().to_owned());
+        let Some(index) = self.song.channels.iter().position(|c| c.id == id) else {
+            self.cloud.imitating = None;
+            return self.files.flash("La pista ya no existe");
+        };
+        // What its window shows now, which the song may not have yet.
+        let channel = &mut self.song.channels[index];
+        plugins::store_copy_states(id, &mut channel.rack.modules);
+        let (said, category) = (channel.rack.modules.iter())
+            .filter_map(|m| m.file.plugin.as_deref())
+            .find_map(|p| plugins::mapping::bank::preset_in(&p.id, &p.state))
+            .map_or((None, None), |(name, category)| (Some(name), category));
+        let name = match typed.is_empty() {
+            true => said.unwrap_or_default(),
+            false => typed,
+        };
+        if name.is_empty() {
+            return self.files.flash("Escribe el nombre del preset");
+        }
+        channel.name = name.clone();
+        self.song_edited(SongEdit::Param, 0);
+        self.capture(index, Whose::Picked(category));
+        if let Some(at) = &mut self.cloud.imitating {
+            at.name.clear();
+            at.last = name;
+        }
     }
 
     /// "+ Instalar": copies the picked plugin to the user's plugin folder and looks for it; an installer opens with the

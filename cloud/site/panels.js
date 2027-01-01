@@ -346,6 +346,8 @@ globalThis.ycPanels = (() => {
     return library;
   }
   const tile = (g) => `<span class="pn-tile" style="--a:${g.color};--b:color-mix(in srgb, ${g.color} 55%, #3a1a5e)">${esc(g.name.replace(/^FabFilter /i, "")[0]?.toUpperCase() ?? "?")}</span>`;
+  // They are asked for again the next time.
+  const changed = () => { library = null; };
   const recent = () => kept("yc-recent", []);
 
   // ---- A new track ----
@@ -599,7 +601,7 @@ globalThis.ycPanels = (() => {
 
   return {
     start(given) { tools = given; ycVoice.tools = given; },
-    open, told, act: doIt, closeAll,
+    open, told, act: doIt, closeAll, changed,
     get busy() { return ycUI.open.length > 0; },
     // Everything changed is handed over to be saved.
     // The first is taken in one frame, saved in the next, and the second answered after that.

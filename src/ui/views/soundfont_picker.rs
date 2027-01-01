@@ -122,16 +122,18 @@ pub fn show(
             state.picker = None;
             return Some(Nav::Close);
         }
+        // The web: a recorded plugin of the cloud library comes when it is picked, and is put in once all of it is here.
+        SoundFontAction::Patch { path, .. } | SoundFontAction::Failed { path, .. }
+            if app.files.fetch(&path) =>
+        {
+            super::preset_picker::wait_soundfont(app, channel, module, &path);
+            return None;
+        }
         SoundFontAction::Patch {
             path,
             patches,
             index,
         } => (path, index, Ok(patches)),
-        // The web: a recorded plugin of the cloud library comes when it is picked.
-        SoundFontAction::Failed { path, .. } if app.files.fetch(&path) => {
-            app.files.flash(crate::project_files::NOT_HERE);
-            return None;
-        }
         SoundFontAction::Failed { path, error } => {
             stop(state, app.audio);
             state.picker = None;
