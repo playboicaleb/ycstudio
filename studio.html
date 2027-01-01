@@ -6321,11 +6321,12 @@ globalThis.ycPanels = (() => {
   // ---- Loading and errors, shown in the pill (a blank editor otherwise says nothing on a phone) ----
   let started = false;
   const t0 = Date.now();
-  addEventListener("error", (e) => setStatus(`Error: ${e.message || e.type}`, true));
-  addEventListener("unhandledrejection", (e) => setStatus(`Error: ${e.reason?.message || e.reason}`, true));
+  const cut = (why) => (/Load failed|Failed to fetch|network error|network connection|importing a module|dynamically imported/i.test(why) ? "Se cortó la conexión. Recarga la página" : `Error: ${why}`);
+  addEventListener("error", (e) => setStatus(cut(e.message || e.type), true));
+  addEventListener("unhandledrejection", (e) => setStatus(cut(String(e.reason?.message || e.reason)), true));
   const consoleError = console.error;
   console.error = (...args) => {
-    if (!started) setStatus(`Error: ${args.map(String).join(" ").slice(0, 140)}`, true);
+    if (!started) setStatus(cut(args.map(String).join(" ").slice(0, 140)), true);
     consoleError.apply(console, args);
   };
   addEventListener("DOMContentLoaded", () => {
@@ -6739,8 +6740,8 @@ globalThis.ycPanels = (() => {
     <!-- wasm-opt off here: tools/web-dist.sh runs `wasm-opt -O3` itself after Trunk, as OpenPlayground's build does. -->
     
 <script type="module">
-import init, * as bindings from './honeydew-8dff9f38ce21bfeb.js';
-const wasm = await init({ module_or_path: './honeydew-8dff9f38ce21bfeb_bg.wasm' });
+import init, * as bindings from './honeydew-87b1d43ac49bdaf2.js';
+const wasm = await init({ module_or_path: './honeydew-87b1d43ac49bdaf2_bg.wasm' });
 
 
 window.wasmBindings = bindings;
@@ -6769,11 +6770,55 @@ dispatchEvent(new CustomEvent("TrunkApplicationStarted", {detail: {wasm}}));
         // the plain .wasm. A host page that wrapped fetch first (OpenPlayground's page-prelude.js) does this itself.
         const fetchPlain = window.fetch;
         if (!/\[native code\]/.test(fetchPlain)) return;
+        // The body of `url`, which goes on where it was when the connection drops: the file's name has its hash, so what
+        // comes again is the same.
+        const TRIES = 6;
+        const steady = async (url, init) => {
+          let [at, tries] = [0, 0];
+          const again = async (err) => {
+            if (++tries >= TRIES) throw err;
+            await new Promise((r) => setTimeout(r, 500 * 2 ** tries));
+          };
+          const open = async () => {
+            for (;;) {
+              try {
+                return await fetchPlain(url, init);
+              } catch (err) {
+                await again(err);
+              }
+            }
+          };
+          const res = await open();
+          if (!res.ok || !res.body) return res;
+          let reader = res.body.getReader();
+          let skip = 0;
+          const body = new ReadableStream({
+            async pull(to) {
+              for (;;) {
+                try {
+                  const { done, value } = await reader.read();
+                  if (done) return to.close();
+                  const left = value.subarray(Math.min(skip, value.length));
+                  skip -= value.length - left.length;
+                  if (!left.length) continue;
+                  at += left.length;
+                  return to.enqueue(left);
+                } catch (err) {
+                  await again(err);
+                  const more = await open();
+                  if (!more.ok) throw err;
+                  [reader, skip] = [more.body.getReader(), at];
+                }
+              }
+            },
+          });
+          return new Response(body, { status: res.status, headers: res.headers });
+        };
         window.fetch = async (input, init) => {
           const url = new URL(input instanceof Request ? input.url : input, location.href);
           if (!url.pathname.endsWith(".wasm")) return fetchPlain(input, init);
           url.pathname += ".gz";
-          const res = await fetchPlain(url, init);
+          const res = await steady(url, init);
           if (!res.ok || /html/.test(res.headers.get("content-type"))) return fetchPlain(input, init);
           const gunzipped = /gzip/.test(res.headers.get("content-encoding"));
           const body = gunzipped ? res.body : res.body.pipeThrough(new DecompressionStream("gzip"));
@@ -6819,7 +6864,7 @@ dispatchEvent(new CustomEvent("TrunkApplicationStarted", {detail: {wasm}}));
         display: none;
       }
     </style>
-  <link rel="modulepreload" href="./honeydew-8dff9f38ce21bfeb.js" crossorigin="anonymous"><link rel="preload" href="./honeydew-8dff9f38ce21bfeb_bg.wasm.gz" as="fetch" crossorigin="anonymous"></head>
+  <link rel="modulepreload" href="./honeydew-87b1d43ac49bdaf2.js" crossorigin="anonymous"><link rel="preload" href="./honeydew-87b1d43ac49bdaf2_bg.wasm.gz" as="fetch" crossorigin="anonymous"></head>
   <body>
     <canvas id="the_canvas_id"></canvas>
     <p id="unsupported">Honeydew needs a newer browser: Chrome 96, Firefox 113 or Safari 16.4, or later.</p>

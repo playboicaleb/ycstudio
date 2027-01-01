@@ -200,7 +200,7 @@ async function route(request, env, path, user, later) {
     if (id && sub === "name" && method === "PUT") return renameBeat(request, env, user, id);
     if (id && sub === "history" && method === "GET") return beatHistory(env, user, id);
   }
-  if (head === "unheard" && method === "GET") return json({ songs: await projects.unheard(env, user.id) });
+  if (head === "unheard" && method === "GET") return json({ songs: await projects.unheard(env, user.id, new URL(request.url).searchParams.has("mac")) });
   if (head === "join" && id && method === "POST") return json({ song: (await projects.join(env, user.id, id)) ?? fail(404, "Ese enlace ya no sirve. Pide uno nuevo.") });
   if (head === "pictures") {
     if (!id && method === "POST") return json({ id: (await projects.putPicture(env, user.id, new Uint8Array(await request.arrayBuffer()))) ?? fail(400, "Esa imagen no se puede usar") }, 201);
@@ -822,7 +822,12 @@ async function project(request, env, user, [, id, sub, which, act], later) {
     return json({ version: { id: which, created: v.created, name: v.name, ext: v.ext, audio: v.audio ?? null, sounds: v.sounds } });
   }
   if (act === "file" && method === "GET") return new Response((await version()).bytes, { headers: { "content-type": "application/octet-stream", "cache-control": "no-store" } });
-  if (act === "audio" && method === "PUT") return await projects.setAudio(env, id, which, String((await body(request)).hash ?? "")), json({ ok: true });
+  if (act === "audio" && method === "PUT") {
+    const { hash, mac } = await body(request);
+    const old = await projects.setAudio(env, id, which, String(hash ?? ""), mac === true);
+    if (old) later(dropBlob(env, old));
+    return json({ ok: true });
+  }
   if (which && !act && method === "PATCH") {
     const { name } = await body(request);
     await projects.nameVersion(env, id, which, String(name ?? "").trim() ? cleanName(name, 60) : null);
