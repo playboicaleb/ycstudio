@@ -358,6 +358,14 @@ Songs in the user's Drive too (2026-12-28): `cloud/functions/_songs.js`, `api/aw
     about an eighth of the CPU in Node. (c) The Mac (`api::send`) and the studio (`api`) ask twice more when a GET or PUT is
     answered 5xx without JSON, before going to the Drive.
 
+6y12. DONE The live database reached D1's 500 MB (2027-01-01 11:34 UTC); `song_backups` was 219 MB of it: 30 copies of a 3 MB
+    song, one per 3 minutes. (a) A song over 200 KB has one per 10 minutes, and its copies go to its owner's Drive as blobs
+    (`lighten`): the row stays, its `data` being `yc-blob:<hash>` (`_bytes.js`, no schema change), read by `oneVersion`. One
+    moves with each copy made, and one each time `drive-songs` is asked for, so the library open in the web or the Mac empties
+    them. (b) Then, two parts at a time, the sounds, versions and beats' files still in `blob_chunks` (`lightenBlobs`); `MINE`,
+    so `Mover al Drive` too, now has versions' and beats'. (c) Nothing leaves the database before Google holds the same
+    bytes; a copy past the last 30 takes its blob and its Drive files along (`dropBlob`, `UNUSED`).
+
 ## Task details
 
 ### 5. "Canción desde un beat"

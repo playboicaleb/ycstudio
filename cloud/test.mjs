@@ -891,6 +891,47 @@ test("a big song is the same after the database, its copy in the Drive and a ver
   assert.deepEqual([await read(`songs/${id}/file`), await read(`songs/${id}/versions/${version}/file`), sha(inDrive("song")[0].bytes)], Array(3).fill(sha(big)));
 });
 
+test("a big song's copies go to the Drive, come back whole, and leave nothing behind", async () => {
+  const call = await signUp("ana");
+  const big = (n) => new Uint8Array(Buffer.concat([FLM(""), noise(1_100_000, n)]));
+  const id = await makeSong(call, "Grande", "uno");
+  const db = env.DB.db;
+  const save = async (n) => {
+    db.exec("UPDATE song_backups SET created = created - 700000");
+    await ok(await call("PUT", `songs/${id}/file`, big(n)));
+    await new Promise((r) => setTimeout(r, 20));
+  };
+  const weight = () => db.prepare("SELECT coalesce(sum(length(data)), 0) AS n FROM song_backups").get().n;
+  for (const n of [1, 2, 3]) await save(n);
+  assert.ok(weight() > 2_000_000, "no Drive: in the database");
+  const versions = async () => (await ok(await call("GET", `songs/${id}/versions`))).copies;
+  const count = (await versions()).length;
+  await connect(call);
+  // Google down: nothing leaves.
+  google.down = true;
+  const before = weight();
+  await call("POST", "drive-songs");
+  assert.equal(weight(), before);
+  google.down = false;
+  for (let n = 0; (await ok(await call("POST", "drive-songs"))).left; n++) assert.ok(n < 20);
+  assert.ok(weight() < 1000);
+  assert.equal((await versions()).length, count);
+  const [newest] = await versions();
+  const file = async (path) => sha(new Uint8Array(await (await call("GET", path)).arrayBuffer()));
+  assert.equal(await file(`songs/${id}/versions/${newest.id}/file`), sha(big(2)));
+  // Saved with the Drive there, it goes by itself; restored, it is the song again.
+  await save(4);
+  assert.ok(weight() < 1000);
+  await ok(await call("POST", `songs/${id}/backups?t=${(await versions())[1].id.slice(5)}`));
+  assert.equal(await file(`songs/${id}/file`), sha(big(2)));
+  // Past the last 30, its blob goes too.
+  const blob = sha(big(2));
+  for (let n = 10; n < 42; n++) await save(n);
+  assert.equal((await versions()).length, 30);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM blobs WHERE hash = ?").get(blob).n, 0);
+  assert.ok(weight() < 5_000);
+});
+
 test("what was saved away never takes the place of something newer", async () => {
   const call = await signUp("ana");
   await connect(call);

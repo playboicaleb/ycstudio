@@ -25,6 +25,12 @@ export function fromHex(...texts) {
   return out;
 }
 
+// A song's copy whose file went to a blob, in its owner's Drive: its one row says which (`song_backups.data`).
+const MARK = "yc-blob:";
+export const MARKED = `length(data) = ${MARK.length + 64}`; // in SQL; no song is that small
+export const markOf = (hash) => toHex(new TextEncoder().encode(MARK + hash));
+export const markedHash = (bytes) => (bytes.length === MARK.length + 64 ? new TextDecoder().decode(bytes).slice(MARK.length) : null);
+
 // A song's rows are of half of D1's 2 MB a value at most, in hex.
 export const PIECE = 500_000;
 export const songFile = async (env, id) =>

@@ -6,7 +6,7 @@ import * as google from "../_google.js";
 import * as inDrive from "../_songs.js";
 import * as bin from "../_trash.js";
 import * as projects from "../_projects.js";
-import { fromHex, PIECE, songFile, toHex } from "../_bytes.js";
+import { fromHex, MARKED, markedHash, markOf, PIECE, songFile, toHex } from "../_bytes.js";
 
 const SESSION_DAYS = 60;
 const CHUNK = 1_000_000; // bytes per part of a sound, under D1's 2 MB per row
@@ -580,6 +580,9 @@ function sniffExt(bytes, fallback) {
 
 const BACKUP_EVERY = 3 * 60 * 1000; // at most one saved copy of a song's previous file per 3 minutes
 const BACKUPS_KEPT = 30;
+// A song this big has one per 10 minutes, and they go to its owner's Drive (`lighten`): 30 of 3 MB are a fifth of the database.
+const BIG = 200_000;
+const BIG_EVERY = 10 * 60 * 1000;
 
 async function putSongFile(request, env, user, id, later) {
   const song = await editableSong(env, user, id);
@@ -595,9 +598,77 @@ async function putSongFile(request, env, user, id, later) {
   const t = now();
   // The last copy kept, for one every BACKUP_EVERY.
   const last = await env.DB.prepare("SELECT max(created) t FROM song_backups WHERE song_id = ?").bind(id).first();
-  await env.DB.batch([...fileStatements(env, { ...song, name }, bytes, ext, t, !(last?.t > t - BACKUP_EVERY)), projects.changed(env, id, user.username, live, t)]);
+  const backs = !(last?.t > t - (song.size > BIG ? BIG_EVERY : BACKUP_EVERY));
+  const gone = backs ? await oldCopies(env, id) : [];
+  await env.DB.batch([...fileStatements(env, { ...song, name }, bytes, ext, t, backs), projects.changed(env, id, user.username, live, t)]);
   later(inDrive.mirror(env, id));
+  if (backs) later(lighten(env, song.owner_id, id).then(async () => {
+    for (const hash of gone) await dropBlob(env, hash);
+  }));
   return json({ song: await readableSong(env, user, id) });
+}
+
+// The blobs of the song's copies that leave when one more is kept.
+async function oldCopies(env, id) {
+  const { results } = await env.DB.prepare(
+    `SELECT hex(data) AS data FROM song_backups WHERE song_id = ?1 AND idx = 0 AND ${MARKED}
+       AND created NOT IN (SELECT created FROM song_backups WHERE song_id = ?1 AND idx = 0 ORDER BY created DESC LIMIT ?2)`,
+  ).bind(id, BACKUPS_KEPT - 1).all();
+  return results.map((r) => markedHash(fromHex(r.data)));
+}
+
+// Takes a blob out, with its files in the Drive, when nothing uses it.
+async function dropBlob(env, hash) {
+  const { results } = await env.DB.prepare("SELECT user_id, file_id FROM drive_chunks WHERE hash = ?").bind(hash).all();
+  await env.DB.prepare(`DELETE FROM blobs WHERE hash = ?1 AND ${UNUSED}`).bind(hash).run();
+  if (await env.DB.prepare("SELECT 1 FROM blobs WHERE hash = ?").bind(hash).first()) return;
+  for (const { user_id, file_id } of results) {
+    const row = await google.account(env, user_id);
+    if (row) await google.deletePart(env, row, file_id).catch(() => false);
+  }
+}
+
+// Moves the newest copy of a big song of the user that is still in the database (of the song `only`) to their Drive.
+// It leaves the database only once Google holds the same bytes. Returns how many are left, null when it could not.
+async function lighten(env, owner, only = null) {
+  const drive = await storesInDrive(env, owner);
+  if (!drive) return 0;
+  const { results } = await env.DB.prepare(
+    `SELECT b.song_id, b.created, b.size FROM song_backups b JOIN songs ON songs.id = b.song_id
+     WHERE songs.owner_id = ?1 AND (?2 IS NULL OR b.song_id = ?2) AND b.idx = 0 AND b.size > ${BIG} AND NOT ${MARKED} ORDER BY b.created DESC`,
+  ).bind(owner, only).all();
+  if (!results.length) return 0;
+  const [{ song_id, created, size }] = results;
+  const rows = await env.DB.prepare("SELECT hex(data) AS data FROM song_backups WHERE song_id = ? AND created = ? ORDER BY idx").bind(song_id, created).all();
+  const bytes = fromHex(...rows.results.map((r) => r.data));
+  if (bytes.length !== size) return null;
+  const hash = await versionFiles(env, owner, false).store(bytes);
+  if (!hash) return null;
+  await env.DB.batch([
+    env.DB.prepare("UPDATE song_backups SET data = unhex(?) WHERE song_id = ? AND created = ? AND idx = 0").bind(markOf(hash), song_id, created),
+    env.DB.prepare("DELETE FROM song_backups WHERE song_id = ? AND created = ? AND idx > 0").bind(song_id, created),
+  ]);
+  return results.length - 1;
+}
+
+// The same with the parts of the user's sounds, versions and beats that the database has: up to `most` of them.
+async function lightenBlobs(env, owner, most = 2) {
+  const drive = await storesInDrive(env, owner);
+  // A job of theirs, or of an import, is at it.
+  if (!drive || (await env.DB.prepare("SELECT 1 FROM drive_imports WHERE owner_id = ? AND state = 'running'").bind(owner).first())) return 0;
+  const { results } = await env.DB.prepare(`SELECT hash, idx FROM blob_chunks WHERE ${MINE} ORDER BY hash, idx`).bind(owner).all();
+  for (const { hash, idx } of results.slice(0, most)) if (!(await movePart(env, drive, hash, idx))) return null;
+  return Math.max(0, results.length - most);
+}
+
+// A part of a blob from the database to the Drive; it leaves only once Google holds the same bytes.
+async function movePart(env, drive, hash, idx) {
+  const kept = await env.DB.prepare("SELECT hex(data) AS data FROM blob_chunks WHERE hash = ? AND idx = ?").bind(hash, idx).first();
+  if (!kept) return true;
+  const stored = await storePart(env, drive, hash, idx, fromHex(kept.data), false);
+  if (!stored) return false;
+  await env.DB.batch([stored, env.DB.prepare("DELETE FROM blob_chunks WHERE hash = ? AND idx = ?").bind(hash, idx)]);
+  return true;
 }
 
 // The statements that make `bytes` the song's file, as of `t`; `keep`: with a copy of the one it replaces.
@@ -638,7 +709,8 @@ async function driveSongs(request, env, user) {
     version: (song, bytes, more) => projects.keepVersion(env, { ...song, ext: sniffExt(bytes, song.ext) }, bytes, versionFiles(env, song.owner_id), { by: user.username, ...more }),
   });
   if (only) return json({ brought, left: 0 });
-  const left = await inDrive.catchUp(env, user);
+  // Then what weighs most in the database: a step each time it is asked for. What does not go now goes another day.
+  const left = (await inDrive.catchUp(env, user)) || ((await lighten(env, user.id)) ?? 0) || ((await lightenBlobs(env, user.id)) ?? 0);
   return json({ brought, left, drive: (await google.account(env, user.id))?.state ?? null });
 }
 
@@ -681,15 +753,9 @@ async function songBackups(env, user, id) {
 // Puts an earlier file back; the file it replaces is kept as a copy too.
 async function restoreSongBackup(env, user, id, created) {
   const song = await editableSong(env, user, id);
-  const backup = await env.DB.prepare("SELECT ext, size FROM song_backups WHERE song_id = ? AND created = ? LIMIT 1").bind(id, created).first();
-  if (!backup) fail(404, "No existe esa copia");
-  const t = now();
-  await env.DB.batch([
-    env.DB.prepare("INSERT INTO song_backups (song_id, created, idx, ext, size, data) SELECT song_id, ?, idx, ?, ?, data FROM song_chunks WHERE song_id = ?").bind(t, song.ext, song.size, id),
-    env.DB.prepare("DELETE FROM song_chunks WHERE song_id = ?").bind(id),
-    env.DB.prepare("INSERT INTO song_chunks (song_id, idx, data) SELECT song_id, idx, data FROM song_backups WHERE song_id = ? AND created = ?").bind(id, created),
-    env.DB.prepare("UPDATE songs SET ext = ?, size = ?, updated = ? WHERE id = ?").bind(backup.ext, backup.size, t, id),
-  ]);
+  const copy = await projects.oneVersion(env, song, `copy-${Number(created)}`, versionFiles(env, song.owner_id));
+  if (!copy) fail(404, "No existe esa copia");
+  await env.DB.batch(fileStatements(env, song, copy.bytes, copy.ext, now(), true));
   return json({ song: await readableSong(env, user, id) });
 }
 
@@ -714,13 +780,15 @@ async function duplicateSong(env, user, id) {
 // ---- Projects: versions, cover, link, people (_projects.js) ----
 
 // Where a song's versions go: its owner's Drive, or the database, as their sounds.
-const versionFiles = (env, owner) => ({
+// `orDatabase` false: only in the Drive, and null when it may not.
+const versionFiles = (env, owner, orDatabase = true) => ({
   async store(bytes) {
     const hash = bytesToHex(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)));
     if (await env.DB.prepare("SELECT 1 FROM blobs WHERE hash = ? AND ready = 1").bind(hash).first()) return hash;
     const drive = await storesInDrive(env, owner);
     const statements = [env.DB.prepare("INSERT OR REPLACE INTO blobs (hash, size, created) VALUES (?, ?, ?)").bind(hash, bytes.length, now())];
-    for (let i = 0, idx = 0; i < bytes.length; i += CHUNK, idx++) statements.push(await storePart(env, drive, hash, idx, bytes.subarray(i, i + CHUNK)));
+    for (let i = 0, idx = 0; i < bytes.length; i += CHUNK, idx++) statements.push(await storePart(env, drive, hash, idx, bytes.subarray(i, i + CHUNK), orDatabase));
+    if (statements.includes(null)) return null;
     await env.DB.batch(statements);
     return hash;
   },
@@ -1276,13 +1344,8 @@ async function driveStep(request, env, user, id) {
   }
 
   if (moves) {
-    const part = [item.drive_id, item.part];
-    const kept = await env.DB.prepare("SELECT data FROM blob_chunks WHERE hash = ? AND idx = ?").bind(...part).first();
-    // It goes from the database only once Google holds the same bytes.
-    const stored = kept && (await storePart(env, drive, ...part, new Uint8Array(kept.data), false));
-    if (kept && !stored) return again();
-    const moved = kept ? [stored, env.DB.prepare("DELETE FROM blob_chunks WHERE hash = ? AND idx = ?").bind(...part)] : [];
-    await env.DB.batch([...moved, ...end(1)]);
+    if (!(await movePart(env, drive, item.drive_id, item.part))) return again();
+    await env.DB.batch(end(1));
     return reply();
   }
 
@@ -1405,9 +1468,12 @@ async function switchGoogle(request, env, user) {
   return res;
 }
 
-// The parts in the database of finished sounds that the user ?1 owns, in their library or in a song.
+// The parts in the database of finished files of the user ?1: in their library, a song, one of its versions or a beat.
 const MINE = `hash IN (SELECT hash FROM blobs WHERE ready = 1) AND hash IN
-  (SELECT hash FROM sounds WHERE owner_id = ?1 UNION SELECT hash FROM song_sounds WHERE song_id IN (SELECT id FROM songs WHERE owner_id = ?1))`;
+  (SELECT hash FROM sounds WHERE owner_id = ?1 UNION SELECT hash FROM song_sounds WHERE song_id IN (SELECT id FROM songs WHERE owner_id = ?1)
+   UNION SELECT v.file FROM song_versions v JOIN songs ON songs.id = v.song_id WHERE songs.owner_id = ?1
+   UNION SELECT v.audio FROM song_versions v JOIN songs ON songs.id = v.song_id WHERE songs.owner_id = ?1 AND v.audio IS NOT NULL
+   UNION SELECT t.value ->> 'hash' FROM beats, json_tree(beats.data) t WHERE beats.owner_id = ?1 AND t.type = 'object' AND t.value ->> 'hash' IS NOT NULL)`;
 
 // Moves the user's sounds from the database to their Drive: a job like an import's, one item a part, so that the page
 // may be closed (`driveStep`, which knows it by its id).
@@ -1455,7 +1521,9 @@ const PLACES = `WITH RECURSIVE
     UNION ALL SELECT v.file, 'Versiones/' || replace(songs.name, '/', '-'), strftime('%Y-%m-%d %H.%M', v.created / 1000, 'unixepoch') || '.' || v.ext, 4
       FROM song_versions v JOIN songs ON songs.id = v.song_id WHERE songs.owner_id = ?1
     UNION ALL SELECT v.audio, 'Versiones/' || replace(songs.name, '/', '-'), strftime('%Y-%m-%d %H.%M', v.created / 1000, 'unixepoch') || '.mp3', 5
-      FROM song_versions v JOIN songs ON songs.id = v.song_id WHERE songs.owner_id = ?1 AND v.audio IS NOT NULL),
+      FROM song_versions v JOIN songs ON songs.id = v.song_id WHERE songs.owner_id = ?1 AND v.audio IS NOT NULL
+    UNION ALL SELECT substr(CAST(b.data AS TEXT), 9), 'Versiones/' || replace(songs.name, '/', '-'), strftime('%Y-%m-%d %H.%M', b.created / 1000, 'unixepoch') || ' (copia).' || b.ext, 6
+      FROM song_backups b JOIN songs ON songs.id = b.song_id WHERE songs.owner_id = ?1 AND b.idx = 0 AND ${MARKED.replace("data", "b.data")}),
   first (hash, dir, name) AS (
     SELECT hash, dir, name FROM (SELECT *, row_number() OVER (PARTITION BY hash ORDER BY sort, dir, name) AS n FROM uses) WHERE n = 1),
   places (hash, part, dir, name, place) AS (
@@ -1474,6 +1542,7 @@ const SWEEP = "sweep-";
 const UNUSED = `NOT EXISTS (SELECT 1 FROM sounds WHERE hash = ?1) AND NOT EXISTS (SELECT 1 FROM song_sounds WHERE hash = ?1)
   AND NOT EXISTS (SELECT 1 FROM beats WHERE instr(data, ?1) OR instr(draft, ?1)) AND NOT EXISTS (SELECT 1 FROM beat_history WHERE instr(data, ?1))
   AND NOT EXISTS (SELECT 1 FROM song_versions WHERE file = ?1 OR audio = ?1 OR instr(sounds, ?1))
+  AND NOT EXISTS (SELECT 1 FROM song_backups WHERE idx = 0 AND ${MARKED} AND CAST(data AS TEXT) = 'yc-blob:' || ?1)
   AND NOT EXISTS (SELECT 1 FROM trash WHERE instr(data, ?1)) AND NOT EXISTS (SELECT 1 FROM beat_copies WHERE instr(data, ?1)) AND NOT EXISTS (SELECT 1 FROM beat_stars WHERE instr(key, ?1))`;
 
 async function tidyDrive(env, user) {
