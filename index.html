@@ -686,7 +686,7 @@ const ycMac = (() => {
 })();
 </script>
 <script type="importmap">{"imports":{"./snippets/honeydew-472e52edcdb6a1f5/src/content/web.js":"./snippets/honeydew-472e52edcdb6a1f5/src/content/web.js?v=88f9dc9cc889","./snippets/honeydew-472e52edcdb6a1f5/src/recording/web_input.js":"./snippets/honeydew-472e52edcdb6a1f5/src/recording/web_input.js?v=fa04eb9c77e7"}}</script>
-<script>globalThis.ycEngineFile="./honeydew-11317e8d2e4d78e8";
+<script>globalThis.ycEngineFile="./honeydew-8dff9f38ce21bfeb";
 // "Beats": pages of ready-made drums and melodies, by genre and tempo. The library shows them in its Beats tab
 // (`ycBeats.mount`) and the editor in a sheet over the song (`ycBeats.studio`), so both pages load this file inline
 // (tools/cloud-site.sh). Who may see or change a page is decided by the API (functions/api, "Beats"); this only offers
@@ -4301,7 +4301,7 @@ globalThis.ycPlugins = (() => {
       <label class="yp-find">${icon.find}<input type="search" placeholder="Buscar en ${esc(g.name)}" aria-label="Buscar en ${esc(g.name)}" autocomplete="off" value="${esc(view.find)}"></label>
       <nav class="yp-chips" aria-label="Categorías"></nav><nav class="yp-chips in" aria-label="Categorías adentro"></nav>
       <div class="yp-of"><h2></h2><small></small></div><ul class="yp-rows"></ul><p class="yp-dim"></p>
-      <button class="yp-more" data-yp="fromMac">${icon.plus} Agregar más categorías</button></div>
+      <button class="yp-more" data-yp="fromMac">${icon.plus} Agregar más categorías</button>${tools.one?.() ? `<button class="yp-more" data-yp="oneFromMac">Mapear un preset individual</button>` : ""}</div>
       <div class="yp-foot">${nowBox()}<div class="yp-tools"><button class="yp-pill" data-yp="keys" aria-expanded="false">Teclado</button><button class="yp-oct" data-yp="down" aria-label="Octava abajo">−</button><span></span><button class="yp-oct" data-yp="up" aria-label="Octava arriba">+</button></div><div class="yp-kb"></div></div></div>`;
     const list = root.querySelector(".yp-list");
     list.addEventListener("scroll", () => {
@@ -4904,6 +4904,7 @@ globalThis.ycPlugins = (() => {
     tools.sheet(g.name, (box, close) => {
       const stars = g.presets.filter((p) => p.starred);
       if (!g.fx) tools.item(box, "Agregar más categorías", () => { close(); ycMacPlugins.open(g.source); });
+      if (!g.fx && tools.one?.()) tools.item(box, "Mapear un preset individual", () => { close(); ycMacPlugins.open(g.source, true); });
       if (preset && !g.fx) tools.item(box, `Al cambiar de preset suena: ${auto().toLowerCase()}`, () => { close(); sounds(); });
       if (preset) tools.item(box, `Compartir, renombrar o borrar "${preset.name}"`, () => { close(); tools.menu(preset); });
       if (window.caches) {
@@ -4963,6 +4964,7 @@ globalThis.ycPlugins = (() => {
     about: (b) => menu(groups.find((g) => g.key === b.dataset.key)),
     remove: () => remove(view.g),
     fromMac: () => ycMacPlugins.open(view?.g.source),
+    oneFromMac: () => ycMacPlugins.open(view.g.source, true),
     shelf(b) { shelf = b.dataset.shelf; draw(); },
     use: (b) => useIt(b.dataset.id ? presetOf(b.dataset.id) : undefined),
     keys: () => { keep(KEYS, kept(KEYS) === "no" ? "yes" : "no"); keys(); },
@@ -5389,6 +5391,8 @@ globalThis.ycPanels = (() => {
     return library;
   }
   const tile = (g) => `<span class="pn-tile" style="--a:${g.color};--b:color-mix(in srgb, ${g.color} 55%, #3a1a5e)">${esc(g.name.replace(/^FabFilter /i, "")[0]?.toUpperCase() ?? "?")}</span>`;
+  // They are asked for again the next time.
+  const changed = () => { library = null; };
   const recent = () => kept("yc-recent", []);
 
   // ---- A new track ----
@@ -5642,7 +5646,7 @@ globalThis.ycPanels = (() => {
 
   return {
     start(given) { tools = given; ycVoice.tools = given; },
-    open, told, act: doIt, closeAll,
+    open, told, act: doIt, closeAll, changed,
     get busy() { return ycUI.open.length > 0; },
     // Everything changed is handed over to be saved.
     // The first is taken in one frame, saved in the next, and the second answered after that.
@@ -5662,17 +5666,24 @@ globalThis.ycMacPlugins = (() => {
     .mc-cat[aria-checked="true"] i, .mc-cat[aria-checked="mixed"] i { background: #e0294a; border-color: #e0294a; } .mc-cat[aria-checked="mixed"] i { background: none; border-color: #f2f4f7; }
     .mc-cat[aria-checked="mixed"] i::after { content: ""; width: 10px; height: 2.5px; background: #f2f4f7; border-radius: 2px; }
     .mc-row { display: flex; align-items: center; } .mc-row .mc-cat { flex: 1; } .mc-open { width: 44px; height: 50px; display: grid; place-items: center; border-bottom: 1px solid #262a32 !important; color: #9aa3b2 !important; } .mc-open.on svg { transform: rotate(90deg); }
+    .mc-foot { flex: 1; display: flex; flex-direction: column; gap: 10px; } .mc-foot .grow { flex: none; width: 100%; }
     .mc-bar { height: 6px; border-radius: 3px; background: #262a32; overflow: hidden; margin: 14px 0; } .mc-bar div { height: 100%; background: #e0294a; }`;
   let tools = null; // toast, has(name) → the categories the account has of a plugin, reload()
   let side = null; // the Mac app's own way; the relay without it
 
-  // `at`: the plugin to begin with, by its name or its uid; its categories open by themselves.
-  function open(at = null) {
+  // `at`: the plugin to begin with, by its name or its uid; its categories open by themselves, or with `one` its own
+  // window, where one preset is picked.
+  function open(at = null, one = false) {
     if (!document.getElementById("mc-css")) document.head.append(Object.assign(document.createElement("style"), { id: "mc-css", textContent: CSS }));
     const mac = side ?? ycMac;
-    let list = null, recording = null, begun = false, says = "", query = "", asked = null, cats = null, late = 0, again = 0;
+    let list = null, recording = null, begun = false, says = "", query = "", asked = null, lone = null, cats = null, late = 0, again = 0;
     const picked = new Set(), opened = new Set();
-    const s = sheet("Plugins de tu Mac", { tall: true, closed() { clearTimeout(late); clearTimeout(again); mac.close(); } });
+    const s = sheet("Plugins de tu Mac", { tall: true, closed() {
+      clearTimeout(late);
+      clearTimeout(again);
+      // The list changes once all of a recording is in the account, with this open or not.
+      if (!recording || side) mac.close();
+    } });
     const title = (text) => { s.root.querySelector("h2").textContent = text; };
     const note = (text) => `<p class="pn-dim">${esc(text)}</p>`;
     const waits = (what) => {
@@ -5687,7 +5698,7 @@ globalThis.ycMacPlugins = (() => {
         const p = at && (list.find((x) => x.uid === at) ?? list.find((x) => plain(x.name) === plain(at)) ?? list.find((x) => plain(x.name).startsWith(plain(at))));
         if (at && !p) says = `No encontré «${at}» en tu Mac.`;
         at = null;
-        if (p && !recording) return look(p);
+        if (p && !recording) return one ? single(p) : look(p);
       }
       // It is opening the plugin, which may read many files: asked again until it knows.
       if (m.looking && asked?.uid === m.looking) {
@@ -5702,8 +5713,10 @@ globalThis.ycMacPlugins = (() => {
       }
       if ("recording" in m) {
         if (begun && recording && !m.recording) {
-          says = `Listo: ${num(recording.recorded)} presets de «${recording.name}». Salen en Plugins cuando la Mac termine de subirlos.`;
+          // An app from before `sending` says that it ended before the last ones are uploaded.
+          says = `Listo: ${num(recording.recorded)} ${recording.recorded === 1 ? "preset" : "presets"} de «${recording.name}». ${recording.sending ? "Ya están en Plugins." : "Salen en Plugins cuando la Mac termine de subirlos."}`;
           tools.reload?.();
+          if (!s.root.isConnected && !side) mac.close();
         }
         if (m.recording) { begun = true; clearTimeout(late); asked = cats = null; }
         recording = m.recording;
@@ -5711,12 +5724,19 @@ globalThis.ycMacPlugins = (() => {
       if (m.refused != null) {
         clearTimeout(late);
         says = m.refused || "La Mac no pudo abrir ese plugin.";
+        lone = asked;
         asked = cats = null;
       }
       draw();
     }
+    // One preset, picked in the plugin's window over the song.
+    function single(p) {
+      mac.send({ do: "one", uid: p.uid });
+      s.close();
+    }
+    const alone = (p) => (side && p && tools.one?.() ? `<button class="pn-side grow" data-do="single" data-uid="${esc(p.uid)}">Mapear un preset individual</button>` : "");
     function look(p) {
-      [asked, cats, says, query] = [p, null, "", ""];
+      [asked, cats, says, query, lone] = [p, null, "", "", null];
       picked.clear();
       opened.clear();
       waits(15000);
@@ -5743,7 +5763,7 @@ globalThis.ycMacPlugins = (() => {
       if (asked) return cats ? categories() : void (s.body.innerHTML = note(`Abriendo «${asked.name}» en la Mac para ver sus categorías…`));
       if (!list) { s.body.innerHTML = told + note("Pidiendo la lista…"); return; }
       if (!list.length) { s.body.innerHTML = told + note("Tu Mac no tiene instrumentos, o todavía los está buscando."); return; }
-      s.body.innerHTML = `${told}${find("Buscar plugin")}<div class="rows"></div>`;
+      s.body.innerHTML = `${told}${lone ? `<p>${alone(lone)}</p>` : ""}${find("Buscar plugin")}<div class="rows"></div>`;
       typed(() => {
         const hits = list.filter((p) => plain(`${p.name} ${p.vendor}`).includes(plain(query)));
         s.body.querySelector(".rows").innerHTML = hits.map((p) => `<button class="pn-row" data-do="look" data-uid="${esc(p.uid)}">${ICON.instrument}${say(p.name, [p.vendor, p.format].filter(Boolean).join(" · "))}${ICON.on}</button>`).join("") || note("Ninguno se llama así.");
@@ -5756,7 +5776,8 @@ globalThis.ycMacPlugins = (() => {
     }
     // What the Mac is recording.
     function under(told) {
-      const { name, recorded, count, at: last, stopping, leftOut, failed } = recording;
+      const { name, recorded, count, at: last, stopping, leftOut, failed, sending } = recording;
+      if (sending) { s.body.innerHTML = `${told}<h3>Subiendo ${esc(name)}</h3>${note(`Ya se grabaron. ${sending === 1 ? "Falta subir 1 preset" : `Faltan por subir ${num(sending)} presets`} a tu cuenta.`)}`; return; }
       const share = count ? Math.min(100, (100 * (recorded + leftOut + failed)) / count) : 0;
       s.body.innerHTML = `${told}<h3>Mapeando ${esc(name)}</h3><p class="pn-dim">${num(recorded)}${count > recorded ? ` de ${num(count)}` : ""} ${recorded === 1 ? "preset" : "presets"}${last ? ` · ${esc(last)}` : ""}</p><div class="mc-bar" role="progressbar" aria-valuenow="${Math.round(share)}"><div style="width:${share}%"></div></div>${note("Puedes cerrar esto: la Mac sigue sola y los va subiendo.")}`;
       s.foot(`<button class="pn-side grow" data-do="stop" ${stopping ? "disabled" : ""}>${stopping ? "Deteniendo…" : "Detener"}</button>`);
@@ -5795,7 +5816,7 @@ globalThis.ycMacPlugins = (() => {
       };
       const foot = () => {
         const n = picked.size;
-        s.foot(`<button class="pn-main grow" data-do="record" ${n ? "" : "disabled"}>${n ? `Mapear ${n} ${n === 1 ? "categoría" : "categorías"}` : "Marca al menos una"}</button>`);
+        s.foot(`<div class="mc-foot"><button class="pn-main grow" data-do="record" ${n ? "" : "disabled"}>${n ? `Mapear ${n} ${n === 1 ? "categoría" : "categorías"}` : "Marca al menos una"}</button>${alone(asked)}</div>`);
       };
       s.rows = rows;
       if (cats.length > 8) typed(rows);
@@ -5820,6 +5841,7 @@ globalThis.ycMacPlugins = (() => {
     s.on = (what, b) => {
       const id = b.dataset.id;
       if (what === "look") return look(list.find((p) => p.uid === b.dataset.uid));
+      if (what === "single") return single(list.find((p) => p.uid === b.dataset.uid));
       if (what === "stop") return mac.send({ do: "stop-recording" });
       if (what === "record") {
         const categories = [...picked];
@@ -7156,6 +7178,8 @@ globalThis.ycProjects = (() => {
   // ---- Plugins (plugins.js shows them): what friends ask for, and adding, sharing and deleting ----
   const pluginTools = {
     add: () => imitateSheet(),
+    // Whether the page is in the Mac app, in a version that maps one preset picked in the plugin's window.
+    one: () => !!pluginTools.pane && params.has("one"),
     api, toast, sheet, item, pane: null, user: () => state.user, menu: pluginSheet, confirm: confirmSheet, reload: () => load(),
     // What friends ask for goes in `asked`; what the user asked for, in `mine`.
     requests(asked, mine) {
@@ -7174,7 +7198,7 @@ globalThis.ycProjects = (() => {
     },
   };
 
-  ycMacPlugins.start({ toast, has: ycPlugins.has, reload: () => state.kind === "plugins" && load() });
+  ycMacPlugins.start({ toast, has: ycPlugins.has, one: pluginTools.one, reload: () => state.kind === "plugins" && load() });
 
   // A song for voice preset `p`; without one, to make one there.
   function useVoice(p) {
@@ -8520,6 +8544,8 @@ globalThis.ycProjects = (() => {
       save: async (blob, name) => say({ save: [name, await encode(blob)] }),
       away: () => say({ away: true }),
       project: (id) => ycProjects.show(id, { fresh: true }),
+      // The account has more plugins than the page knows of.
+      changed() { ycPanels.changed(); if (state.kind === "plugins") load(); },
       show: (tab) => (state.tab === tab ? ["requests", "plugins"].includes(tab) && load() : openTab(tab)),
       quiet: () => { ycBeats.stop(); ycPlugins.stop(); },
       // What `src/app/beats.rs` (`export`) says the song plays; `files`: its samples, [path, base64].

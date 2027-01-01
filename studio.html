@@ -4402,7 +4402,7 @@ globalThis.ycPlugins = (() => {
       <label class="yp-find">${icon.find}<input type="search" placeholder="Buscar en ${esc(g.name)}" aria-label="Buscar en ${esc(g.name)}" autocomplete="off" value="${esc(view.find)}"></label>
       <nav class="yp-chips" aria-label="Categorías"></nav><nav class="yp-chips in" aria-label="Categorías adentro"></nav>
       <div class="yp-of"><h2></h2><small></small></div><ul class="yp-rows"></ul><p class="yp-dim"></p>
-      <button class="yp-more" data-yp="fromMac">${icon.plus} Agregar más categorías</button></div>
+      <button class="yp-more" data-yp="fromMac">${icon.plus} Agregar más categorías</button>${tools.one?.() ? `<button class="yp-more" data-yp="oneFromMac">Mapear un preset individual</button>` : ""}</div>
       <div class="yp-foot">${nowBox()}<div class="yp-tools"><button class="yp-pill" data-yp="keys" aria-expanded="false">Teclado</button><button class="yp-oct" data-yp="down" aria-label="Octava abajo">−</button><span></span><button class="yp-oct" data-yp="up" aria-label="Octava arriba">+</button></div><div class="yp-kb"></div></div></div>`;
     const list = root.querySelector(".yp-list");
     list.addEventListener("scroll", () => {
@@ -5005,6 +5005,7 @@ globalThis.ycPlugins = (() => {
     tools.sheet(g.name, (box, close) => {
       const stars = g.presets.filter((p) => p.starred);
       if (!g.fx) tools.item(box, "Agregar más categorías", () => { close(); ycMacPlugins.open(g.source); });
+      if (!g.fx && tools.one?.()) tools.item(box, "Mapear un preset individual", () => { close(); ycMacPlugins.open(g.source, true); });
       if (preset && !g.fx) tools.item(box, `Al cambiar de preset suena: ${auto().toLowerCase()}`, () => { close(); sounds(); });
       if (preset) tools.item(box, `Compartir, renombrar o borrar "${preset.name}"`, () => { close(); tools.menu(preset); });
       if (window.caches) {
@@ -5064,6 +5065,7 @@ globalThis.ycPlugins = (() => {
     about: (b) => menu(groups.find((g) => g.key === b.dataset.key)),
     remove: () => remove(view.g),
     fromMac: () => ycMacPlugins.open(view?.g.source),
+    oneFromMac: () => ycMacPlugins.open(view.g.source, true),
     shelf(b) { shelf = b.dataset.shelf; draw(); },
     use: (b) => useIt(b.dataset.id ? presetOf(b.dataset.id) : undefined),
     keys: () => { keep(KEYS, kept(KEYS) === "no" ? "yes" : "no"); keys(); },
@@ -5490,6 +5492,8 @@ globalThis.ycPanels = (() => {
     return library;
   }
   const tile = (g) => `<span class="pn-tile" style="--a:${g.color};--b:color-mix(in srgb, ${g.color} 55%, #3a1a5e)">${esc(g.name.replace(/^FabFilter /i, "")[0]?.toUpperCase() ?? "?")}</span>`;
+  // They are asked for again the next time.
+  const changed = () => { library = null; };
   const recent = () => kept("yc-recent", []);
 
   // ---- A new track ----
@@ -5743,7 +5747,7 @@ globalThis.ycPanels = (() => {
 
   return {
     start(given) { tools = given; ycVoice.tools = given; },
-    open, told, act: doIt, closeAll,
+    open, told, act: doIt, closeAll, changed,
     get busy() { return ycUI.open.length > 0; },
     // Everything changed is handed over to be saved.
     // The first is taken in one frame, saved in the next, and the second answered after that.
@@ -6729,8 +6733,8 @@ globalThis.ycPanels = (() => {
     <!-- wasm-opt off here: tools/web-dist.sh runs `wasm-opt -O3` itself after Trunk, as OpenPlayground's build does. -->
     
 <script type="module">
-import init, * as bindings from './honeydew-11317e8d2e4d78e8.js';
-const wasm = await init({ module_or_path: './honeydew-11317e8d2e4d78e8_bg.wasm' });
+import init, * as bindings from './honeydew-8dff9f38ce21bfeb.js';
+const wasm = await init({ module_or_path: './honeydew-8dff9f38ce21bfeb_bg.wasm' });
 
 
 window.wasmBindings = bindings;
@@ -6809,7 +6813,7 @@ dispatchEvent(new CustomEvent("TrunkApplicationStarted", {detail: {wasm}}));
         display: none;
       }
     </style>
-  <link rel="modulepreload" href="./honeydew-11317e8d2e4d78e8.js" crossorigin="anonymous"><link rel="preload" href="./honeydew-11317e8d2e4d78e8_bg.wasm.gz" as="fetch" crossorigin="anonymous"></head>
+  <link rel="modulepreload" href="./honeydew-8dff9f38ce21bfeb.js" crossorigin="anonymous"><link rel="preload" href="./honeydew-8dff9f38ce21bfeb_bg.wasm.gz" as="fetch" crossorigin="anonymous"></head>
   <body>
     <canvas id="the_canvas_id"></canvas>
     <p id="unsupported">Honeydew needs a newer browser: Chrome 96, Firefox 113 or Safari 16.4, or later.</p>
