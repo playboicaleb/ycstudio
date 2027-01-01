@@ -173,6 +173,8 @@
   .yp .yp-ic { width: 44px; height: 44px; border-radius: 50%; background: #232733; display: grid; place-items: center; flex: none; }
   .yp-bar > span { flex: 1; }
   .yp-now { display: grid; grid-template-columns: 52px minmax(0, 1fr) 52px; align-items: center; padding: 6px 8px 0; text-align: center; } .yp .yp-now button { height: 56px; display: grid; place-items: center; color: var(--c); }
+  .yp-song { display: inline-block; width: max-content; margin: 4px 0 0 6px; padding: 2px 8px; border-radius: 99px; background: rgba(255, 255, 255, .1); color: #c9d0db; font-size: 11.5px; font-weight: 600; line-height: 1.4; }
+  .yp-now .yp-song { margin: 0 0 0 8px; vertical-align: middle; }
   .yp .yp-now h2 { margin: 0; font-size: 18px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .yp-now p { margin: 2px 0 0; font-size: 13.5px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .yp .yp-now small:empty { display: none; } .yp .yp-now small { display: block; font-size: 12px; }
   .yp-chips { display: flex; gap: 8px; overflow-x: auto; margin: 12px -16px 0; padding: 0 16px 2px; scrollbar-width: none; } .yp-chips::-webkit-scrollbar { display: none; } .yp-chips.in .yp-pill { height: 36px; background: none; box-shadow: inset 0 0 0 1px #343a47; font-weight: 500; } .yp-chips.in .yp-pill.on { background: #fff; box-shadow: none; }
   .yp-list { overflow-y: auto; overscroll-behavior: contain; padding: 0 16px 12px; } .yp-list li.on .yp-t span { color: var(--c); font-weight: 700; }
@@ -686,7 +688,7 @@ const ycMac = (() => {
 })();
 </script>
 <script type="importmap">{"imports":{"./snippets/honeydew-472e52edcdb6a1f5/src/content/web.js":"./snippets/honeydew-472e52edcdb6a1f5/src/content/web.js?v=88f9dc9cc889","./snippets/honeydew-472e52edcdb6a1f5/src/recording/web_input.js":"./snippets/honeydew-472e52edcdb6a1f5/src/recording/web_input.js?v=fa04eb9c77e7"}}</script>
-<script>globalThis.ycEngineFile="./honeydew-fca60c507a46ef09";
+<script>globalThis.ycEngineFile="./honeydew-4b7a3b08062707e2";
 // "Beats": pages of ready-made drums and melodies, by genre and tempo. The library shows them in its Beats tab
 // (`ycBeats.mount`) and the editor in a sheet over the song (`ycBeats.studio`), so both pages load this file inline
 // (tools/cloud-site.sh). Who may see or change a page is decided by the API (functions/api, "Beats"); this only offers
@@ -4170,8 +4172,10 @@ globalThis.ycPlugins = (() => {
 
   // ---- The section ----
   const playIt = (p) => `<button class="yp-pb" data-yp-play="${esc(p.id)}" data-yp="play" aria-label="Oír ${esc(p.name)}">${icon.play}</button>`;
+  // A preset that the computer recorded of a song that plays it says so for good.
+  const songTag = (p) => (p.in_song ? '<b class="yp-song">Grabado en canción</b>' : "");
   const presetRow = (p, away) =>
-    `<li style="--c:${p.group.color}" data-id="${esc(p.id)}">${p.group.fx ? tile(p.group) : playIt(p)}<button class="yp-t" data-yp="${away ? "go" : "pick"}" data-id="${esc(p.id)}"><span>${esc(p.name)}</span><small>${esc([away && p.group.name, p.kind, p.owner_id !== tools.user().id && `@${p.owner}`].filter(Boolean).join(" · "))}</small></button><button class="yp-heart ${p.starred ? "on" : ""}" data-yp="star" data-id="${esc(p.id)}" aria-label="Favorito" aria-pressed="${!!p.starred}">${icon.heart}</button>${away ? "" : `<button class="yp-plus" data-yp="use" data-id="${esc(p.id)}" aria-label="Usar ${esc(p.name)} en una canción">${icon.plus}</button>`}</li>`;
+    `<li style="--c:${p.group.color}" data-id="${esc(p.id)}">${p.group.fx ? tile(p.group) : playIt(p)}<button class="yp-t" data-yp="${away ? "go" : "pick"}" data-id="${esc(p.id)}"><span>${esc(p.name)}</span><small>${esc([away && p.group.name, p.kind, p.owner_id !== tools.user().id && `@${p.owner}`].filter(Boolean).join(" · "))}</small>${songTag(p)}</button><button class="yp-heart ${p.starred ? "on" : ""}" data-yp="star" data-id="${esc(p.id)}" aria-label="Favorito" aria-pressed="${!!p.starred}">${icon.heart}</button>${away ? "" : `<button class="yp-plus" data-yp="use" data-id="${esc(p.id)}" aria-label="Usar ${esc(p.name)} en una canción">${icon.plus}</button>`}</li>`;
   const presetsSay = (g) => `${num(g.presets.length)} ${g.presets.length === 1 ? "preset" : "presets"}`;
   // The categories the plugin itself has them in, the outermost ones; none for one that told nothing of them.
   const topOf = (kind) => kind.split(" › ")[0];
@@ -4337,7 +4341,7 @@ globalThis.ycPlugins = (() => {
     const { preset, g, root } = view;
     const list = shownNow();
     const at = list.indexOf(preset);
-    root.querySelector(".yp-now h2").textContent = preset.name;
+    root.querySelector(".yp-now h2").innerHTML = esc(preset.name) + songTag(preset);
     root.querySelector(".yp-now small").textContent = ycLib.likeness(preset);
     root.querySelector(".yp-now p").textContent = [preset.kind, at < 0 ? presetsSay(g) : `${num(at + 1)} de ${num(list.length)}`].filter(Boolean).join(" · ");
     for (const li of root.querySelectorAll(".yp-list li")) li.classList.toggle("on", li.dataset.id === preset.id);
@@ -4617,7 +4621,7 @@ globalThis.ycPlugins = (() => {
       <div class="yp-foot"><div class="yp-tools tall"><button class="yp-pb ${round || view.working ? "on" : ""}" data-yp="sing" aria-label="Oír la voz">${round || view.working ? icon.stop : icon.play}</button><small>${view.working ? "Preparando…" : round ? "Suena en bucle" : "Oír la voz"}</small></div></div></div>`;
     const list = g.presets;
     if (list.length > 1) {
-      root.querySelector(".yp-now h2").textContent = preset.name;
+      root.querySelector(".yp-now h2").innerHTML = esc(preset.name) + songTag(preset);
       root.querySelector(".yp-now small").textContent = ycLib.likeness(preset);
       root.querySelector(".yp-now p").textContent = `${num(preset.i + 1)} de ${num(list.length)}`;
     }
@@ -5102,7 +5106,7 @@ const ycUI = (() => {
     e.stopImmediatePropagation();
     open.at(-1).close();
   }, true);
-  const say = (title, sub) => `<span class="pn-t"><b>${esc(title)}</b>${sub ? `<small>${esc(sub)}</small>` : ""}</span>`;
+  const say = (title, sub, tag = "") => `<span class="pn-t"><b>${esc(title)}</b>${sub ? `<small>${esc(sub)}</small>` : ""}${tag}</span>`;
   const row = (what, icon, title, sub = "", more = "") => `<button class="pn-row ${more}" data-do="${what}">${icon}${say(title, sub)}</button>`;
   // A name asked for: null when it was closed.
   const ask = (title, value, label, under = true) => new Promise((ok) => {
@@ -5493,7 +5497,7 @@ globalThis.ycPanels = (() => {
       rows.innerHTML = found.slice(0, shown).map((p) => {
         const x = groupOf(p);
         const heard = x.plugin || x.fx ? tile(x.plugin ? { ...x, name: p.name } : x) : `<button class="pn-pb" data-do="play" data-id="${esc(p.id)}" data-yp-play="${esc(p.id)}" aria-label="Oír ${esc(p.name)}">${ICON.play}</button>`;
-        return `<div class="pn-item">${heard}${say(p.name, [searching && x.name, x.plugin ? searching && p.kind : p.kind || (!searching && x.says), x.plugin ? p.says : alike(p)].filter(Boolean).join(" · ") || p.kind)}${x.plugin ? "" : `<b class="pn-like">${p.percent != null && MEASURED[p.measured] ? `${p.percent}%` : "—"}</b>`}<button class="pn-add" data-do="add" data-id="${esc(p.id)}" aria-label="Agregar ${esc(p.name)}">${ICON.plus}</button></div>`;
+        return `<div class="pn-item">${heard}${say(p.name, [searching && x.name, x.plugin ? searching && p.kind : p.kind || (!searching && x.says), x.plugin ? p.says : alike(p)].filter(Boolean).join(" · ") || p.kind, p.in_song ? '<b class="yp-song">Grabado en canción</b>' : "")}${x.plugin ? "" : `<b class="pn-like">${p.percent != null && MEASURED[p.measured] ? `${p.percent}%` : "—"}</b>`}<button class="pn-add" data-do="add" data-id="${esc(p.id)}" aria-label="Agregar ${esc(p.name)}">${ICON.plus}</button></div>`;
       }).join("") || `<p class="pn-dim">${searching ? "Nada se llama así." : g ? "Este plugin no tiene presets guardados." : mapped ? "Todavía no has mapeado ninguno." : "Los plugins de tu computadora salen en la app de Mac."}</p>`;
       if (top) s.body.scrollTop = 0;
       ycPlugins.remark();

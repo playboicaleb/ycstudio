@@ -100,7 +100,7 @@ const SILENT = "silent";
 // whatever a browser makes later. Returns the hash of the one it took the place of.
 export async function setAudio(env, song, id, hash, mac = false) {
   const old = mac && hash ? (await env.DB.prepare("SELECT audio FROM song_versions WHERE song_id = ? AND id = ?").bind(song, id).first())?.audio : null;
-  if (mac && !hash) await env.DB.prepare("UPDATE song_versions SET heard = 1 WHERE song_id = ? AND id = ?").bind(song, id).run();
+  if (mac && !hash) await env.DB.prepare("UPDATE song_versions SET heard = max(?, coalesce(heard, 0)) WHERE song_id = ? AND id = ?").bind(Number(mac), song, id).run();
   else if (hash === SILENT) await env.DB.prepare("UPDATE song_versions SET audio = ? WHERE song_id = ? AND id = ? AND audio IS NULL").bind(SILENT, song, id).run();
   else
     await env.DB.prepare("UPDATE song_versions SET audio = ?1, heard = ?4 WHERE song_id = ?2 AND id = ?3 AND (?4 OR heard IS NULL) AND EXISTS (SELECT 1 FROM blobs WHERE hash = ?1 AND ready = 1)")
@@ -108,12 +108,12 @@ export async function setAudio(env, song, id, hash, mac = false) {
   return old && old !== SILENT && old !== hash ? old : null;
 }
 // The user's songs whose newest version has no audio yet (`version`), or that have no version (null).
-// `mac`: those whose audio no Mac has looked at.
+// `mac`: 1: those whose audio no Mac has looked at; 2: and those whose plugins' presets it has not.
 export async function unheard(env, user, mac = false) {
   const { results } = await env.DB.prepare(
-    `SELECT songs.id, songs.name, songs.updated, v.id AS version, v.audio FROM songs ${JOIN_INFO}
+    `SELECT songs.id, songs.name, songs.updated, v.id AS version, v.audio, v.heard FROM songs ${JOIN_INFO}
        LEFT JOIN song_versions v ON v.id = (SELECT id FROM song_versions WHERE song_id = songs.id ORDER BY created DESC LIMIT 1)
-     WHERE songs.owner_id = ? AND songs.size > 0 AND coalesce(v.ext, songs.ext) = 'flm' AND v.${mac ? "heard" : "audio"} IS NULL AND (v.id IS NOT NULL OR edited IS NULL)
+     WHERE songs.owner_id = ? AND songs.size > 0 AND coalesce(v.ext, songs.ext) = 'flm' AND ${mac ? `coalesce(v.heard, 0) < ${mac === 2 ? 2 : 1}` : "v.audio IS NULL"} AND (v.id IS NOT NULL OR edited IS NULL)
      ORDER BY songs.updated DESC LIMIT 60`,
   ).bind(user).all();
   return results;

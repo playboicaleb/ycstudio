@@ -4271,8 +4271,10 @@ globalThis.ycPlugins = (() => {
 
   // ---- The section ----
   const playIt = (p) => `<button class="yp-pb" data-yp-play="${esc(p.id)}" data-yp="play" aria-label="Oír ${esc(p.name)}">${icon.play}</button>`;
+  // A preset that the computer recorded of a song that plays it says so for good.
+  const songTag = (p) => (p.in_song ? '<b class="yp-song">Grabado en canción</b>' : "");
   const presetRow = (p, away) =>
-    `<li style="--c:${p.group.color}" data-id="${esc(p.id)}">${p.group.fx ? tile(p.group) : playIt(p)}<button class="yp-t" data-yp="${away ? "go" : "pick"}" data-id="${esc(p.id)}"><span>${esc(p.name)}</span><small>${esc([away && p.group.name, p.kind, p.owner_id !== tools.user().id && `@${p.owner}`].filter(Boolean).join(" · "))}</small></button><button class="yp-heart ${p.starred ? "on" : ""}" data-yp="star" data-id="${esc(p.id)}" aria-label="Favorito" aria-pressed="${!!p.starred}">${icon.heart}</button>${away ? "" : `<button class="yp-plus" data-yp="use" data-id="${esc(p.id)}" aria-label="Usar ${esc(p.name)} en una canción">${icon.plus}</button>`}</li>`;
+    `<li style="--c:${p.group.color}" data-id="${esc(p.id)}">${p.group.fx ? tile(p.group) : playIt(p)}<button class="yp-t" data-yp="${away ? "go" : "pick"}" data-id="${esc(p.id)}"><span>${esc(p.name)}</span><small>${esc([away && p.group.name, p.kind, p.owner_id !== tools.user().id && `@${p.owner}`].filter(Boolean).join(" · "))}</small>${songTag(p)}</button><button class="yp-heart ${p.starred ? "on" : ""}" data-yp="star" data-id="${esc(p.id)}" aria-label="Favorito" aria-pressed="${!!p.starred}">${icon.heart}</button>${away ? "" : `<button class="yp-plus" data-yp="use" data-id="${esc(p.id)}" aria-label="Usar ${esc(p.name)} en una canción">${icon.plus}</button>`}</li>`;
   const presetsSay = (g) => `${num(g.presets.length)} ${g.presets.length === 1 ? "preset" : "presets"}`;
   // The categories the plugin itself has them in, the outermost ones; none for one that told nothing of them.
   const topOf = (kind) => kind.split(" › ")[0];
@@ -4438,7 +4440,7 @@ globalThis.ycPlugins = (() => {
     const { preset, g, root } = view;
     const list = shownNow();
     const at = list.indexOf(preset);
-    root.querySelector(".yp-now h2").textContent = preset.name;
+    root.querySelector(".yp-now h2").innerHTML = esc(preset.name) + songTag(preset);
     root.querySelector(".yp-now small").textContent = ycLib.likeness(preset);
     root.querySelector(".yp-now p").textContent = [preset.kind, at < 0 ? presetsSay(g) : `${num(at + 1)} de ${num(list.length)}`].filter(Boolean).join(" · ");
     for (const li of root.querySelectorAll(".yp-list li")) li.classList.toggle("on", li.dataset.id === preset.id);
@@ -4718,7 +4720,7 @@ globalThis.ycPlugins = (() => {
       <div class="yp-foot"><div class="yp-tools tall"><button class="yp-pb ${round || view.working ? "on" : ""}" data-yp="sing" aria-label="Oír la voz">${round || view.working ? icon.stop : icon.play}</button><small>${view.working ? "Preparando…" : round ? "Suena en bucle" : "Oír la voz"}</small></div></div></div>`;
     const list = g.presets;
     if (list.length > 1) {
-      root.querySelector(".yp-now h2").textContent = preset.name;
+      root.querySelector(".yp-now h2").innerHTML = esc(preset.name) + songTag(preset);
       root.querySelector(".yp-now small").textContent = ycLib.likeness(preset);
       root.querySelector(".yp-now p").textContent = `${num(preset.i + 1)} de ${num(list.length)}`;
     }
@@ -5203,7 +5205,7 @@ const ycUI = (() => {
     e.stopImmediatePropagation();
     open.at(-1).close();
   }, true);
-  const say = (title, sub) => `<span class="pn-t"><b>${esc(title)}</b>${sub ? `<small>${esc(sub)}</small>` : ""}</span>`;
+  const say = (title, sub, tag = "") => `<span class="pn-t"><b>${esc(title)}</b>${sub ? `<small>${esc(sub)}</small>` : ""}${tag}</span>`;
   const row = (what, icon, title, sub = "", more = "") => `<button class="pn-row ${more}" data-do="${what}">${icon}${say(title, sub)}</button>`;
   // A name asked for: null when it was closed.
   const ask = (title, value, label, under = true) => new Promise((ok) => {
@@ -5594,7 +5596,7 @@ globalThis.ycPanels = (() => {
       rows.innerHTML = found.slice(0, shown).map((p) => {
         const x = groupOf(p);
         const heard = x.plugin || x.fx ? tile(x.plugin ? { ...x, name: p.name } : x) : `<button class="pn-pb" data-do="play" data-id="${esc(p.id)}" data-yp-play="${esc(p.id)}" aria-label="Oír ${esc(p.name)}">${ICON.play}</button>`;
-        return `<div class="pn-item">${heard}${say(p.name, [searching && x.name, x.plugin ? searching && p.kind : p.kind || (!searching && x.says), x.plugin ? p.says : alike(p)].filter(Boolean).join(" · ") || p.kind)}${x.plugin ? "" : `<b class="pn-like">${p.percent != null && MEASURED[p.measured] ? `${p.percent}%` : "—"}</b>`}<button class="pn-add" data-do="add" data-id="${esc(p.id)}" aria-label="Agregar ${esc(p.name)}">${ICON.plus}</button></div>`;
+        return `<div class="pn-item">${heard}${say(p.name, [searching && x.name, x.plugin ? searching && p.kind : p.kind || (!searching && x.says), x.plugin ? p.says : alike(p)].filter(Boolean).join(" · ") || p.kind, p.in_song ? '<b class="yp-song">Grabado en canción</b>' : "")}${x.plugin ? "" : `<b class="pn-like">${p.percent != null && MEASURED[p.measured] ? `${p.percent}%` : "—"}</b>`}<button class="pn-add" data-do="add" data-id="${esc(p.id)}" aria-label="Agregar ${esc(p.name)}">${ICON.plus}</button></div>`;
       }).join("") || `<p class="pn-dim">${searching ? "Nada se llama así." : g ? "Este plugin no tiene presets guardados." : mapped ? "Todavía no has mapeado ninguno." : "Los plugins de tu computadora salen en la app de Mac."}</p>`;
       if (top) s.body.scrollTop = 0;
       ycPlugins.remark();
@@ -6101,6 +6103,8 @@ globalThis.ycPanels = (() => {
     const list = [...libraryHash.keys()];
     // An .flp whose plugin does not run here plays the copy recorded from it (src/project_files/copies.rs).
     for (const p of plugins) if (p.source) list.push(`\u0001source/${p.source}${dirOf(p)}/${p.main}`);
+    // The sounds a recording is of: a song whose plugin does not run here finds its preset by them.
+    for (const p of plugins) if (p.source && p.states) list.push(`\u0001sounds/${p.states}${dirOf(p)}/${p.main}`);
     // "Usar en una canción": the editor opens a new song with it on a channel; a reload does not add it again.
     const use = plugins.find((p) => p.id === params.get("plugin"));
     if (use) {
@@ -6767,8 +6771,8 @@ globalThis.ycPanels = (() => {
     <!-- wasm-opt off here: tools/web-dist.sh runs `wasm-opt -O3` itself after Trunk, as OpenPlayground's build does. -->
     
 <script type="module">
-import init, * as bindings from './honeydew-fca60c507a46ef09.js';
-const wasm = await init({ module_or_path: './honeydew-fca60c507a46ef09_bg.wasm' });
+import init, * as bindings from './honeydew-4b7a3b08062707e2.js';
+const wasm = await init({ module_or_path: './honeydew-4b7a3b08062707e2_bg.wasm' });
 
 
 window.wasmBindings = bindings;
@@ -6891,7 +6895,7 @@ dispatchEvent(new CustomEvent("TrunkApplicationStarted", {detail: {wasm}}));
         display: none;
       }
     </style>
-  <link rel="modulepreload" href="./honeydew-fca60c507a46ef09.js" crossorigin="anonymous"><link rel="preload" href="./honeydew-fca60c507a46ef09_bg.wasm.gz" as="fetch" crossorigin="anonymous"></head>
+  <link rel="modulepreload" href="./honeydew-4b7a3b08062707e2.js" crossorigin="anonymous"><link rel="preload" href="./honeydew-4b7a3b08062707e2_bg.wasm.gz" as="fetch" crossorigin="anonymous"></head>
   <body>
     <canvas id="the_canvas_id"></canvas>
     <p id="unsupported">Honeydew needs a newer browser: Chrome 96, Firefox 113 or Safari 16.4, or later.</p>
