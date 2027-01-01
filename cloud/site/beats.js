@@ -1240,13 +1240,21 @@ globalThis.ycBeats = (() => {
       toast(`Le llegó a @${username} en Solicitudes ✓`, 4000);
     }, { hint: "Usuario, por ejemplo lilsanfo", label: "Compartir" });
   }
-  // Racks kept before their samples were get them from the user's songs, so that they sound wherever they go.
+  // Racks kept before their samples were get them from the user's songs, so that they sound wherever they go; and each says
+  // which plugin and preset it plays, for the friend to get that one too (`givePlugins` in the API).
   async function complete(place, rows) {
     for (const r of rows) {
-      const old = parts(r.data ?? {}).filter((p) => p.snapshot && !p.samples);
-      if (!old.length || r.draft) continue;
+      const racks = parts(r.data ?? {}).filter((p) => p.snapshot);
+      const old = racks.filter((p) => !p.samples);
+      const unnamed = racks.filter((p) => !p.plugin);
+      if (!(old.length || unnamed.length) || r.draft) continue;
       try {
         let found = 0;
+        for (const p of unnamed) {
+          const [mod, bytes] = await Promise.all([studioEngine(), ycLib.getBlob(p.snapshot.hash)]);
+          const names = mod.beat_plugin(bytes);
+          if (names.length) { p.plugin = names; found++; }
+        }
         for (const p of old) {
           const { have, lost } = await samplesOf(p);
           if (!lost.length) p.samples = [...have].map(([path, hash]) => ({ path, hash }));
@@ -1357,7 +1365,7 @@ globalThis.ycBeats = (() => {
     if (at) beat.layers.splice(at - 1, 1);
     else {
       const next = beat.layers.shift();
-      const own = ["rows", "notes", "hit", "sound", "root", "tip", "kept", "snapshot", "samples", "preview", "previewBars", "instrument", "swing"];
+      const own = ["rows", "notes", "hit", "sound", "root", "tip", "kept", "snapshot", "samples", "plugin", "preview", "previewBars", "instrument", "swing"];
       for (const k of own) delete beat[k];
       for (const k of own) if (next[k] !== undefined) beat[k] = next[k];
       beat.part = next.name;
@@ -2053,7 +2061,7 @@ globalThis.ycBeats = (() => {
         close();
         soundSheet((sound, builtin) => {
           if (builtin) return toast("Ese es un drum. Escoge un 808, un bajo o una nota de tus sonidos.");
-          delete beat.snapshot; delete beat.instrument;
+          delete beat.snapshot; delete beat.instrument; delete beat.plugin;
           beat.sound = sound;
           delete beat.kept;
           touched();

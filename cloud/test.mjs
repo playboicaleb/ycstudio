@@ -1082,6 +1082,27 @@ test("a beat that is accepted brings its sounds, to the friend's own Drive too",
   await ok(await bob("POST", `beats/${copy.id}/share`, { page: "copies", username: "eva" }));
   assert.equal((await accept(eva)).sounds, 2);
   assert.equal(await (await eva("GET", `blobs/${sample}`)).text(), "sample");
+  // A melody brings the plugin it plays too, with its own preset and no other, once.
+  const preset = async (call, source, name, texts) => {
+    const files = [];
+    for (const [path, text] of Object.entries(texts)) { await ok(await call("PUT", `blobs/${sha(text)}`, new TextEncoder().encode(text))); files.push({ path, hash: sha(text) }); }
+    return ok(await call("POST", "plugins", { name, source, files }));
+  };
+  for (const name of ["Warm Pad", "Bell", "Lead"]) await preset(ana, "Purity", name, { [`${name}.sfz`]: `sfz ${name}`, "C4.wav": `c4 ${name}` });
+  await preset(ana, "Twin 2", "Pad", { "Pad.sfz": "sfz twin" });
+  const melody = (plugin, samples = []) => ({ ...beat, layers: [{ ...beat.layers[0], plugin, samples }] });
+  const plugins = async (call) => (await ok(await call("GET", "plugins"))).plugins.map((p) => `${p.source}/${p.name}`).sort();
+  const melodies = async (b) => { await ok(await ana("PUT", "beats/mel", { page: "beats", beat: b })); await ok(await ana("POST", "beats/mel/share", { page: "beats", username: "beto" })); return accept(bob); };
+  assert.equal((await melodies(melody(["Purity", "warm pad"]))).plugins, 1);
+  assert.deepEqual(await plugins(bob), ["Purity/Warm Pad"]);
+  const [pad] = (await ok(await bob("GET", "plugins"))).plugins;
+  assert.equal(await (await bob("GET", `blobs/${(await ok(await bob("GET", `plugins/${pad.id}/files`))).files[0].hash}`)).text(), "sfz Warm Pad");
+  assert.equal((await melodies(melody(["Purity", "Warm Pad"]))).plugins, 0, "has it");
+  // Told by the recording's own file; and one bob recorded himself stays his.
+  assert.equal((await melodies(melody(undefined, [{ path: "x/Bell.sfz", hash: sha("sfz Bell") }]))).plugins, 1);
+  await preset(bob, "FabFilter Twin 2", "Pad", { "Pad.sfz": "de beto" });
+  assert.equal((await melodies(melody(["Twin 2", "Pad"]))).plugins, 0);
+  assert.deepEqual(await plugins(bob), ["FabFilter Twin 2/Pad", "Purity/Bell", "Purity/Warm Pad"]);
   // A page brings the sounds its owner opened, and no others.
   const other = await up("snare");
   await ok(await ana("PUT", "beats/pages/mis", { name: "Mis", kind: "steps" }));

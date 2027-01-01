@@ -622,7 +622,8 @@ pub fn render_beat_with(
     render_rack(json, rack, Some(&copy))
 }
 
-/// What to look a saved rack's plugin up by: the plugin's name, then the names its preset may have, the likeliest first.
+/// What to look a saved rack's plugin up by: the plugin's name (empty where it does not say), then the names its
+/// preset may have, the likeliest first.
 #[cfg(any(target_arch = "wasm32", test))]
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen::prelude::wasm_bindgen)]
 pub fn beat_plugin(rack: &[u8]) -> Vec<String> {
@@ -632,9 +633,15 @@ pub fn beat_plugin(rack: &[u8]) -> Vec<String> {
     let Some(channel) = channel else {
         return Vec::new();
     };
-    let Some(module) = (channel.rack.modules.iter()).find(|m| m.type_id == PLUGIN_INSTRUMENT)
+    let Some(module) = (channel.rack.modules.iter())
+        .find(|m| m.type_id == PLUGIN_INSTRUMENT || m.type_id == MAPPED)
     else {
         return Vec::new();
+    };
+    // The Knobs do not say which plugin their preset is of.
+    let plugin = match module.type_id {
+        MAPPED => "",
+        _ => module.title(),
     };
     // A copy in the plugin's module says which recording it is.
     let copy = (module.file.custom_data.as_deref())
@@ -650,7 +657,7 @@ pub fn beat_plugin(rack: &[u8]) -> Vec<String> {
         Some(channel.file.preset_name.clone()),
         Some(channel.name.clone()),
     ];
-    std::iter::once(module.title().to_owned())
+    std::iter::once(plugin.to_owned())
         .chain(
             names
                 .into_iter()

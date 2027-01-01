@@ -909,7 +909,7 @@ async function acceptRequest(env, user, id, later) {
       env.DB.prepare("INSERT INTO beat_copies (user_id, id, data, updated) VALUES (?, ?, ?, ?)").bind(user.id, newId(), JSON.stringify({ ...beat, open: false }), now()),
       env.DB.prepare("DELETE FROM share_requests WHERE id = ?").bind(id),
     ]);
-    return json({ ok: true, sounds: await giveSounds(env, user, r.from_id, [beat], later) });
+    return json({ ok: true, ...(await give(env, user, r.from_id, [beat], later)) });
   }
   if (!gone && r.item_type === "voice") {
     const { name, data } = await voiceOf(env, r.from_id, r.item_id);
@@ -937,14 +937,84 @@ async function acceptRequest(env, user, id, later) {
   if (r.item_type !== "beat_page") return json({ ok: true });
   const { results } = await env.DB.prepare("SELECT data FROM beats WHERE owner_id = ? AND page = ? AND data IS NOT NULL AND removed IS NULL").bind(r.from_id, r.item_id).all();
   const beats = results.map((b) => guestBeat(b.data, r.can));
-  return json({ ok: true, sounds: await giveSounds(env, user, r.from_id, beats, later) });
+  return json({ ok: true, ...(await give(env, user, r.from_id, beats, later)) });
+}
+
+// What beats that `user` accepted play: { sounds, plugins }, how many of each are new to them.
+async function give(env, user, from, beats, later) {
+  const plugins = await givePlugins(env, user, from, beats);
+  return { sounds: await giveSounds(env, user, from, beats, plugins.hashes, later), plugins: plugins.given };
+}
+
+// A user's own presets: { id, name, color, source, percent, measured, identity, category, hashes, mapped }, the recorded ones first, as
+// the one that plays a beat's rack is looked for (`copyOf` in beats.js).
+async function ownPresets(env, id) {
+  const { results } = await env.DB.prepare(
+    `SELECT f.id, f.name, f.color, p.source, p.percent, p.measured, p.identity, p.category, json_group_array(json_object('name', s.name, 'hash', s.hash)) AS files
+     FROM plugins p JOIN sound_folders f ON f.id = p.folder_id JOIN sounds s ON s.folder_id = f.id WHERE f.owner_id = ? GROUP BY f.id ORDER BY p.created`,
+  ).bind(id).all();
+  const list = results.map((p) => ({ ...p, files: JSON.parse(p.files) })).map((p) => ({ ...p, mapped: p.files.some((f) => /\.flmpst$/i.test(f.name)) }));
+  return list.sort((a, b) => a.mapped - b.mapped);
+}
+const plainWords = (name) => String(name ?? "").toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+// The same words, or one with its maker's name in front ("FabFilter Twin 2", "Twin 2"), as in beats.js.
+function samePlugin(a, b) {
+  if (plainPlugin(a) === plainPlugin(b)) return true;
+  const [short, long] = [plainWords(a), plainWords(b)].sort((x, y) => x.length - y.length);
+  return short.length > 0 && short.join(" ") === long.slice(-short.length).join(" ");
+}
+// The presets that the racks of `beats` play, those and no others, become the user's own too, each once: one they have
+// already, recorded by themselves or given before, is not given again.
+async function givePlugins(env, user, from, beats) {
+  const parts = beats.flatMap((beat) => [beat, ...(beat.layers ?? [])]).filter((p) => p.snapshot);
+  if (!parts.length) return { given: 0, hashes: [] };
+  const named = (a, b) => plainWords(a).join(" ") === plainWords(b).join(" ");
+  const has = await ownPresets(env, from);
+  const wanted = new Set();
+  for (const part of parts) {
+    // A recording that the rack plays from its own files.
+    const played = new Set((part.samples ?? []).map((s) => s.hash));
+    for (const p of has) if (!p.mapped && p.files.some((f) => MAIN.test(f.name) && played.has(f.hash))) wanted.add(p);
+    const [plugin, ...names] = part.plugin ?? [];
+    if (plugin == null) continue;
+    // The Knobs say no plugin, only the preset.
+    const of = has.filter((p) => (plugin ? samePlugin(p.source, plugin) : p.mapped));
+    const exact = names.map((n) => of.find((p) => named(p.name, n))).find(Boolean);
+    const one = exact ?? (plugin ? of[0] : null);
+    if (!one) continue;
+    wanted.add(one);
+    // A mapped plugin's presets may have their map in this one.
+    const map = one.mapped && has.find((p) => p.mapped && p.source === one.source && p.name === "General");
+    if (map) wanted.add(map);
+  }
+  const mine = await ownPresets(env, user.id);
+  const all = (p) => p.files.map((f) => f.hash).sort().join();
+  const statements = [];
+  const hashes = [];
+  for (const p of wanted) {
+    if (mine.some((m) => all(m) === all(p) || (named(m.name, p.name) && samePlugin(m.source, p.source)))) continue;
+    mine.push(p);
+    hashes.push(...p.files.map((f) => f.hash));
+    const source = await pluginCalled(env, user, p.source, p.identity);
+    const [id, t] = [newId(), now()];
+    statements.push(
+      env.DB.prepare("INSERT INTO sound_folders (id, owner_id, parent_id, name, color, created, updated) VALUES (?, ?, NULL, ?, ?, ?, ?)").bind(id, user.id, p.name, p.color, t, t),
+      env.DB.prepare("INSERT INTO plugins (folder_id, source, percent, measured, identity, category, created) VALUES (?, ?, ?, ?, ?, ?, ?)").bind(id, source, p.percent, p.measured, p.identity, p.category, t),
+      env.DB.prepare(
+        `INSERT INTO sounds (id, owner_id, folder_id, name, hash, size, created, updated)
+         SELECT lower(hex(randomblob(16))), ?1, ?2, name, hash, size, ?3, ?3 FROM sounds WHERE folder_id = ?4`,
+      ).bind(user.id, id, t, p.id),
+    );
+  }
+  if (statements.length) await env.DB.batch(statements);
+  return { given: statements.length / 3, hashes };
 }
 
 // The sounds of beats that `user` accepted, in a folder of their library, and their files in their own Drive when they
 // have one: they go on playing with the other's Drive away. Answers how many are new to them.
-async function giveSounds(env, user, from, beats, later) {
+async function giveSounds(env, user, from, beats, plugins, later) {
   const named = new Map();
-  const files = new Set();
+  const files = new Set(plugins);
   for (const beat of beats) for (const part of [beat, ...(beat.layers ?? [])]) {
     for (const s of [part.sound, ...(part.rows ?? []).map((r) => r.sound)]) if (s) named.set(s.hash, s.name);
     for (const s of part.samples ?? []) if (!named.has(s.hash)) named.set(s.hash, s.path.split("/").pop());
@@ -2181,6 +2251,8 @@ function cleanBeat(b, stored = null, nested = false) {
     out.instrument = text(source.instrument, 120);
     // The samples that the rack plays, by the path it has for each.
     if (Array.isArray(source.samples)) out.samples = source.samples.slice(0, 800).filter((s) => typeof s?.path === "string" && s.path && s.path.length <= 500 && /^[0-9a-f]{64}$/.test(s.hash)).map(({ path, hash }) => ({ path, hash }));
+    // What to look its plugin up by: the plugin's name ("" where the rack has none), then those its preset may have.
+    if (Array.isArray(source.plugin) && source.plugin.length) out.plugin = source.plugin.slice(0, 6).map((n) => text(n, 120));
     if (!out.snapshot) fail(400, "Rack no válido");
   }
   if (Array.isArray(b.notes)) {
@@ -2222,6 +2294,7 @@ function guestBeat(json, can) {
       delete s.preview;
       delete s.instrument;
       delete s.samples;
+      delete s.plugin;
       s.kept = true;
     }
     if (!s.sound) continue;

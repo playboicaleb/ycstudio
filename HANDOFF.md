@@ -314,6 +314,10 @@ Songs in the user's Drive too (2026-12-28): `cloud/functions/_songs.js`, `api/aw
    `sounds_of` in `src/app/cloud/api.rs`); the page says how many are here (`ycPane.opening`), and a second press on
    Studio no longer starts the download over, which could leave a song at "Abriendo…" for good.
 
+6y4. DONE Accepting a beat or a page also gives the friend the presets its racks play (`givePlugins` in the API): only those, each
+   once, told by the recording's own file or by the names the sharer's page writes on the rack (`plugin`, from `beat_plugin`,
+   in `complete` of beats.js). A page gives what it has when it is accepted; beats added later bring none.
+
 ## Task details
 
 ### 5. "Canción desde un beat"

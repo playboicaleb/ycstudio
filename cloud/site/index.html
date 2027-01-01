@@ -505,8 +505,9 @@
         b.addEventListener("click", async () => {
           li.querySelectorAll("button").forEach((x) => (x.disabled = true));
           try {
-            const { sounds } = await api(`requests/${enc(r.id)}`, { method });
-            toast(sounds ? `${done}, y sus sonidos en Sonidos` : done, 4000);
+            const { sounds, plugins } = await api(`requests/${enc(r.id)}`, { method });
+            const more = [sounds && "sus sonidos en Sonidos", plugins && (plugins > 1 ? "sus presets en Plugins" : "su preset en Plugins")].filter(Boolean).join(" y ");
+            toast(more ? `${done}, y ${more}` : done, 4000);
             if (yes) loadImports();
           } catch (err) {
             toast(err.message);
