@@ -172,6 +172,13 @@ fn list(
     for (k, (uid, name)) in page.enumerate() {
         let rect = row(k);
         let current = *name == module.file.preset_name;
+        // On the channel's colour, which may be as light as the text.
+        let on_ink = egui::Rgba::from(ink).intensity() > 0.35;
+        let text = if current && on_ink {
+            Color32::BLACK
+        } else {
+            text
+        };
         if current {
             ui.painter().rect_filled(rect, 0.2 * u, ink);
         }
@@ -217,7 +224,13 @@ fn list(
             );
         } else {
             let ask = if sure { "¿Borrar?" } else { "×" };
-            if word(ui, &format!("delete {uid}"), last, ask) {
+            let b = Button {
+                fill_off: Color32::TRANSPARENT,
+                text_off: Some(text),
+                font: FontSize::Pt10,
+                ..Button::new(id.with(format!("delete {uid}")), last, ask, false, colors)
+            };
+            if widgets::button(ui, cx, &b, false).clicked() {
                 card.deleting = (!sure).then_some(*uid);
                 if sure {
                     done.ask = Some(PresetAsk::Delete(uid));

@@ -96,9 +96,20 @@ pub(super) struct SongInfo {
     pub updated: i64,
     pub access: String,
     sounds: Vec<Sound>,
+    #[serde(default)]
+    owner: Option<String>,
+    /// Who changed it last.
+    #[serde(default)]
+    by: Option<String>,
     /// It was opened from the Drive or saved there, and the cloud does not have that yet.
     #[serde(default)]
     pub drive: Option<Visit>,
+}
+impl SongInfo {
+    /// Whether the user, whose song it is, was the last to change it.
+    fn mine(&self) -> bool {
+        self.access == "own" && (self.by.is_none() || self.by == self.owner)
+    }
 }
 /// What the saves in the Drive go on from: `base` is the version the cloud had and the last one saved there.
 #[derive(Clone, Deserialize, Serialize)]
@@ -609,6 +620,8 @@ impl Api {
             updated: found.updated,
             access: "own".into(),
             sounds: sounds.iter().map(|(sound, _)| sound.clone()).collect(),
+            owner: None,
+            by: None,
             drive: Some(Visit {
                 by: found.by.map_or_else(random::<16>, Ok)?,
                 base: found.base,
@@ -964,6 +977,8 @@ impl Api {
                     updated: 0,
                     access: "own".into(),
                     sounds: Vec::new(),
+                    owner: None,
+                    by: None,
                     drive: Some(Visit {
                         by: random::<16>()?,
                         base: String::new(),
@@ -1061,6 +1076,7 @@ impl Api {
         lived: Option<&str>,
     ) -> Result<SongInfo> {
         let mut manifest = self.upload_sounds(sounds)?;
+        let had = target.is_some();
         let song = if let Some(previous) = target {
             if let Some(visit) = &previous.drive {
                 let lost = visit.lost.iter();
@@ -1075,26 +1091,40 @@ impl Api {
                 let others = (latest.sounds.iter()).filter(|s| !sounds.contains_key(&s.path));
                 manifest.extend(others.cloned());
             }
-            let alone = previous.drive.is_none() && lived.is_none();
-            if latest.access == "read"
-                || alone && latest.updated != previous.updated
-                || alone && latest.sounds != previous.sounds
-            {
-                return Err(
-                    "La canción cambió en la nube. Guarda una copia o vuelve a abrirla.".into(),
-                );
+            if latest.access == "read" {
+                return Err("Solo puedes ver esta canción: guarda una copia".into());
             }
-            latest
+            let alone = previous.drive.is_none() && lived.is_none();
+            let same = |list: &[Sound]| -> HashSet<(String, String)> {
+                (list.iter())
+                    .map(|s| (s.path.clone(), s.hash.clone()))
+                    .collect()
+            };
+            // Changed since this app last heard of it. By this user (a save whose answer was lost, or another device): what
+            // is there stays as a version and this one is saved. By somebody else: this one is saved beside it.
+            let changed = alone
+                && (latest.updated != previous.updated
+                    || same(&latest.sounds) != same(&previous.sounds));
+            if changed && latest.mine() {
+                self.keep_version(&latest.id)?;
+            }
+            (!changed || latest.mine()).then_some(latest)
         } else {
-            let folder = (!folder.is_empty() && folder != "shared").then_some(folder);
-            send(
-                self.client
-                    .post(format!("{BASE}/songs"))
-                    .json(&json!({"name":format!("{name}.flm"), "ext":"flm", "folder":folder})),
-            )?
-            .json::<Meta>()?
-            .song
+            None
         };
+        let beside = had && song.is_none();
+        let song =
+            if let Some(song) = song {
+                song
+            } else {
+                let folder = (!folder.is_empty() && folder != "shared").then_some(folder);
+                let copy = if beside { " (copia)" } else { "" };
+                send(self.client.post(format!("{BASE}/songs")).json(
+                    &json!({"name":format!("{name}{copy}.flm"), "ext":"flm", "folder":folder}),
+                ))?
+                .json::<Meta>()?
+                .song
+            };
         let url = format!("{BASE}/songs/{}", song.id);
         let mut put = self.client.put(format!("{url}/file")).body(data.to_vec());
         if let Some(live) = lived.filter(|l| !l.is_empty()) {
@@ -1260,5 +1290,30 @@ mod tests {
         assert_eq!((list.drive, list.songs.len()), (false, 2));
         let (_, name, data) = again.open(&fresh.id).unwrap();
         assert_eq!((name, data), ("Nueva.flm".into(), flm("n")));
+    }
+
+    /// With the library's functions running at `YC_API` (cloud/README.md) and a session of it in `YC_SESSION`.
+    #[test]
+    #[ignore = "needs a local library"]
+    fn a_song_that_changed_in_the_cloud_is_saved_over_it_with_a_version_kept() {
+        let api = Api::new(std::env::var("YC_SESSION").unwrap(), None).unwrap();
+        let save = |target: Option<SongInfo>, data: &[u8]| {
+            let (folder, name) = (String::new(), "Tarde".to_owned());
+            api.save(target, folder, name, data.to_vec(), Sounds::new(), None)
+                .unwrap()
+        };
+        let first = save(None, b"10LFHEDT one");
+        std::thread::sleep(Duration::from_millis(5));
+        save(Some(first.clone()), b"10LFHEDT two");
+        // The app never heard of the second one.
+        let third = save(Some(first.clone()), b"10LFHEDT three");
+        assert_eq!((&third.id, third.size), (&first.id, 14));
+        let url = format!("{BASE}/songs/{}/versions", first.id);
+        let kept: serde_json::Value = send(api.client.get(url)).unwrap().json().unwrap();
+        assert_eq!(kept["versions"][0]["size"], 12);
+        // And by somebody else: beside it.
+        let mut theirs = third.clone();
+        theirs.by = Some("x".into());
+        assert!(third.mine() && !theirs.mine());
     }
 }

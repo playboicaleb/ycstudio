@@ -322,6 +322,11 @@ Songs in the user's Drive too (2026-12-28): `cloud/functions/_songs.js`, `api/aw
    app's own) and Mapeados, each preset with its percent and what it was measured on. A real effect takes the map of its
    plugin into the song (`carry_maps`), so the browser plays it; one never mapped is silent there, and the row says so.
 
+6y6. DONE The Mac said "No se pudo guardar" for ever once the cloud's song had another date than the one it knew (seen on the
+   owner's Mac: it knew 9:02 pm, the cloud had 10:14). `cloud_save` now keeps what is there as a version and saves over it
+   when the owner changed it last, and saves a "(copia)" beside it when somebody else did. Test against a local library:
+   `a_song_that_changed_in_the_cloud…` (ignored; `YC_API`, `YC_SESSION`). Also: the preset in use is legible on light colours.
+
 ## Task details
 
 ### 5. "Canción desde un beat"
