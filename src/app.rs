@@ -2371,6 +2371,11 @@ impl HoneydewApp {
         if matches!(self.calibration, Some(input::Calibrating::Running(_))) {
             self.main_screen.playing = false;
         }
+        // The library covers the song: it stops, a take with it. A beat listened to there plays on.
+        #[cfg(desktop)]
+        if self.cloud.home && self.listen.is_none() {
+            self.main_screen.playing = false;
+        }
         // A call, another app taking the sound, or the app leaving the screen ended Android's take there and then
         // (`android::recording`), a call, Siri or an alarm iOS's (`ios::recording`): the transport stops, which leaves
         // the clips.
@@ -4010,6 +4015,19 @@ mod tests {
         assert_eq!(rig.take(), ["NoteOff 1 52"]);
         rig.frame(vec![]);
         assert_eq!(rig.take(), Vec::<String>::new());
+    }
+
+    /// Leaving the studio stops the song: the library would cover it, still sounding.
+    #[cfg(desktop)]
+    #[test]
+    fn the_library_stops_the_song() {
+        let mut rig = Rig::with_synth();
+        rig.click(PLAY);
+        rig.take();
+        rig.app.cloud.home = true;
+        rig.frame(vec![]);
+        assert!(!rig.app.main_screen.playing);
+        assert!(rig.take().contains(&"Stop".to_owned()));
     }
 
     #[test]

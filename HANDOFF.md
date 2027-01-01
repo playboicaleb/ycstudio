@@ -335,6 +335,8 @@ Songs in the user's Drive too (2026-12-28): `cloud/functions/_songs.js`, `api/aw
 6y8. DONE In the Mac app's column over a song, the pages the library had open (a project, the bin, a plugin) hide (`.aside`),
    and the notices of a recording stay on one line (`imitating_ui`).
 
+6y9. DONE `‹ Salir` on the Mac stops the song: the library was only drawn over the studio, which played on.
+
 ## Task details
 
 ### 5. "Canción desde un beat"

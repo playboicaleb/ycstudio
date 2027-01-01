@@ -118,7 +118,7 @@ struct Polled {
 #[derive(Default)]
 pub(super) struct Cloud {
     /// The Biblioteca covers the editor.
-    home: bool,
+    pub(super) home: bool,
     /// The saved session was checked (once, at the start).
     started: bool,
     /// Asked, in this run, for the songs that the cloud and the user's Drive lack of each other.
