@@ -31,11 +31,55 @@
         // the plain .wasm. A host page that wrapped fetch first (OpenPlayground's page-prelude.js) does this itself.
         const fetchPlain = window.fetch;
         if (!/\[native code\]/.test(fetchPlain)) return;
+        // The body of `url`, which goes on where it was when the connection drops: the file's name has its hash, so what
+        // comes again is the same.
+        const TRIES = 6;
+        const steady = async (url, init) => {
+          let [at, tries] = [0, 0];
+          const again = async (err) => {
+            if (++tries >= TRIES) throw err;
+            await new Promise((r) => setTimeout(r, 500 * 2 ** tries));
+          };
+          const open = async () => {
+            for (;;) {
+              try {
+                return await fetchPlain(url, init);
+              } catch (err) {
+                await again(err);
+              }
+            }
+          };
+          const res = await open();
+          if (!res.ok || !res.body) return res;
+          let reader = res.body.getReader();
+          let skip = 0;
+          const body = new ReadableStream({
+            async pull(to) {
+              for (;;) {
+                try {
+                  const { done, value } = await reader.read();
+                  if (done) return to.close();
+                  const left = value.subarray(Math.min(skip, value.length));
+                  skip -= value.length - left.length;
+                  if (!left.length) continue;
+                  at += left.length;
+                  return to.enqueue(left);
+                } catch (err) {
+                  await again(err);
+                  const more = await open();
+                  if (!more.ok) throw err;
+                  [reader, skip] = [more.body.getReader(), at];
+                }
+              }
+            },
+          });
+          return new Response(body, { status: res.status, headers: res.headers });
+        };
         window.fetch = async (input, init) => {
           const url = new URL(input instanceof Request ? input.url : input, location.href);
           if (!url.pathname.endsWith(".wasm")) return fetchPlain(input, init);
           url.pathname += ".gz";
-          const res = await fetchPlain(url, init);
+          const res = await steady(url, init);
           if (!res.ok || /html/.test(res.headers.get("content-type"))) return fetchPlain(input, init);
           const gunzipped = /gzip/.test(res.headers.get("content-encoding"));
           const body = gunzipped ? res.body : res.body.pipeThrough(new DecompressionStream("gzip"));

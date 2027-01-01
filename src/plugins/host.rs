@@ -127,6 +127,8 @@ struct Host {
     notices: BTreeSet<String>,
     rate: u32,
     rendering: bool,
+    /// A render takes no state from the live instances ([`from_file`]).
+    from_file: bool,
     #[cfg(plugin_host)]
     scan: Option<mpsc::Receiver<Cache>>,
     /// A scan asked for while one ran, started when it ends: its folders, `all`, the scanner.
@@ -1289,6 +1291,15 @@ pub fn rendering<T>(f: impl FnOnce() -> T) -> T {
     out
 }
 
+/// While `f` runs, a render plays its plugins as its song has them, whatever the open song's are at: it is another song,
+/// whose channels may have the same ids.
+pub fn from_file<T>(f: impl FnOnce() -> T) -> T {
+    let was = with(|host| std::mem::replace(&mut host.from_file, true));
+    let out = f();
+    with(|host| host.from_file = was);
+    out
+}
+
 /// An engine built now renders offline ([`rendering`]): its streamed samples are read as it needs them, never by the
 /// streamer (`honeydew_audio::stream`).
 pub fn is_rendering() -> bool {
@@ -1308,7 +1319,8 @@ fn engine_instance(
             return Some((hosted.plugin.clone(), hosted.params.clone()));
         }
         let plugin_ref = module.file.plugin.as_deref()?;
-        let live_state = host.live.get(&key).and_then(state_now);
+        let live = (host.live.get(&key)).filter(|_| !host.from_file);
+        let live_state = live.and_then(state_now);
         let state = live_state.as_deref().unwrap_or(&plugin_ref.state);
         let entry = host.find(plugin_ref)?;
         let plugin = start_instance(&entry.file, &entry.desc, Some(state), rate).ok()?;

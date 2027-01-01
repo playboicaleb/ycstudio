@@ -365,6 +365,15 @@ Songs in the user's Drive too (2026-12-28): `cloud/functions/_songs.js`, `api/aw
     them. (b) Then, two parts at a time, the sounds, versions and beats' files still in `blob_chunks` (`lightenBlobs`); `MINE`,
     so `Mover al Drive` too, now has versions' and beats'. (c) Nothing leaves the database before Google holds the same
     bytes; a copy past the last 30 takes its blob and its Drive files along (`dropBlob`, `UNUSED`).
+6y13. DONE Previews recorded with the real plugins, and a studio that downloads through a bad connection (2027-01-01).
+    (a) Caleb: the library's preview of a song with plugins should be a recording, not the browser's imitation. While the
+    Mac app shows the library, it renders the newest version of each song nothing did this for (`src/app/cloud/hear.rs`,
+    `GET unheard?mac=1`) offline with the plugins installed there, and its MP3 takes the browser's place
+    (`song_versions.heard`, additive, on the live D1). The browser's never replaces it. A song with a plugin the Mac lacks
+    stays as it was; a version the app died in the middle of is not tried twice (`cloud-hearing`, by the session). A
+    version made on the phone has the browser's until the Mac app is open. Tried with Surge XT on Linux, two songs on two
+    states; not with Purity on a Mac. (b) "TypeError: Load failed" on a blank studio (iPhone): the wasm's download was cut.
+    The loader in `index.html` now goes on where it was, 5 times; an error that is still one says so in words.
 
 ## Task details
 

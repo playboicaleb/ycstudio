@@ -3,6 +3,7 @@
 //! itself a few seconds after each change. Requests run off the audio and UI threads.
 mod api;
 mod bank;
+mod hear;
 pub(super) use bank::Ask;
 mod pane;
 mod room;
@@ -173,6 +174,8 @@ pub(super) struct Cloud {
     lived: bool,
     /// The version on its way, answered with the id of its song.
     versioning: Option<Receiver<String>>,
+    /// The songs' audio, made here for the library's player.
+    hearing: hear::Hearing,
     /// The cloud is away, so the library is the user's Drive, which the page cannot show here.
     page_away: bool,
     /// The cloud song the files know ([`HoneydewApp::keep_cloud_song`]): its id and date, or empty for a new one.
@@ -782,6 +785,7 @@ impl HoneydewApp {
         self.cloud_leave(ctx);
         self.cloud_autosave(ctx);
         self.leave_version(ctx);
+        self.hear_frame(ctx);
         self.keep_cloud_song();
         self.show_saved(ctx);
         self.auto_capture(ctx);
@@ -1818,6 +1822,7 @@ impl HoneydewApp {
         if let Some(id) = made {
             self.cloud.versioning = None;
             self.cloud.show_project(&id);
+            self.cloud.hearing.soon();
         }
         if !self.cloud.version_due || self.cloud.saving.is_some() {
             return;

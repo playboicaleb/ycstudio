@@ -2199,6 +2199,8 @@
       save: async (blob, name) => say({ save: [name, await encode(blob)] }),
       away: () => say({ away: true }),
       project: (id) => ycProjects.show(id, { fresh: true }),
+      // This Mac makes the audio of that song's version, or is done with it.
+      heard: (id, version) => ycProjects.heard(id, version),
       // The account has more plugins than the page knows of.
       changed() { ycPanels.changed(); if (state.kind === "plugins") load(); },
       show: (tab) => (state.tab === tab ? ["requests", "plugins"].includes(tab) && load() : openTab(tab)),

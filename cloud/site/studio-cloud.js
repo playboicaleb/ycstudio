@@ -565,11 +565,12 @@
   // ---- Loading and errors, shown in the pill (a blank editor otherwise says nothing on a phone) ----
   let started = false;
   const t0 = Date.now();
-  addEventListener("error", (e) => setStatus(`Error: ${e.message || e.type}`, true));
-  addEventListener("unhandledrejection", (e) => setStatus(`Error: ${e.reason?.message || e.reason}`, true));
+  const cut = (why) => (/Load failed|Failed to fetch|network error|network connection|importing a module|dynamically imported/i.test(why) ? "Se cortó la conexión. Recarga la página" : `Error: ${why}`);
+  addEventListener("error", (e) => setStatus(cut(e.message || e.type), true));
+  addEventListener("unhandledrejection", (e) => setStatus(cut(String(e.reason?.message || e.reason)), true));
   const consoleError = console.error;
   console.error = (...args) => {
-    if (!started) setStatus(`Error: ${args.map(String).join(" ").slice(0, 140)}`, true);
+    if (!started) setStatus(cut(args.map(String).join(" ").slice(0, 140)), true);
     consoleError.apply(console, args);
   };
   addEventListener("DOMContentLoaded", () => {

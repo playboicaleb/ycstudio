@@ -4,7 +4,9 @@
 use crate::flm::chunk::{ContentPath, ContentRoot};
 use crate::project_files::ProjectFiles;
 use crate::project_files::export::{Done, Export, Job, Split};
+use crate::render::RenderError;
 use crate::sample_cache::SampleCache;
+use crate::song::Song;
 use crate::ui::save_dialog::{ExportFormat, RenderPage};
 use crate::zip::Entry;
 
@@ -29,13 +31,8 @@ pub fn render_song(
     })
 }
 
-/// `files` by their path in the user folder, as the song has them.
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-fn render(
-    project: &[u8],
-    files: &[Entry],
-    progress: &mut dyn FnMut(f32),
-) -> Result<Vec<u8>, String> {
+/// The song of `project` with its samples. `files` by their path in the user folder, as the song has them.
+pub(super) fn prepare(project: &[u8], files: &[Entry]) -> Result<(Song, SampleCache), String> {
     let mut song = crate::flm::read(project).map_err(|e| e.to_string())?;
     let library = ProjectFiles::default();
     let bundled = crate::sample_cache::reader(&library);
@@ -53,17 +50,32 @@ fn render(
     }
     let mut samples = SampleCache::default();
     samples.load(&song, &read);
+    Ok((song, samples))
+}
+
+/// The render of `song` to an MP3.
+pub(super) fn job(song: &Song, samples: &SampleCache) -> Result<Job, RenderError> {
     let export = Export {
         format: ExportFormat::Mp3,
         path: "song.mp3".into(),
         split: Split::Off,
         send: false,
     };
+    Job::new(song, samples, export, RenderPage::default(), RATE)
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+fn render(
+    project: &[u8],
+    files: &[Entry],
+    progress: &mut dyn FnMut(f32),
+) -> Result<Vec<u8>, String> {
+    let (song, samples) = prepare(project, files)?;
     let failed = |e| match e {
-        crate::render::RenderError::Silent => "silent".to_owned(),
+        RenderError::Silent => "silent".to_owned(),
         e => format!("{e:?}"),
     };
-    let mut job = Job::new(&song, &samples, export, RenderPage::default(), RATE).map_err(failed)?;
+    let mut job = job(&song, &samples).map_err(failed)?;
     loop {
         // About a second of the song between two reports.
         let mut blocks = 0;
@@ -83,7 +95,7 @@ fn render(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::song::{ChannelKind, Event, Song};
+    use crate::song::{ChannelKind, Event};
 
     #[test]
     fn a_song_renders_from_its_file() {

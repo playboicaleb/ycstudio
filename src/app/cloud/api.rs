@@ -45,6 +45,20 @@ pub(super) struct Api {
     pass: Option<String>,
 }
 
+/// A version of a song, for the app to make its audio ([`Api::next_unheard`]).
+pub(super) struct Unheard {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    /// The one that the browser made.
+    pub audio: Option<String>,
+}
+pub(super) struct Next {
+    pub of: Unheard,
+    pub project: Vec<u8>,
+    pub files: Vec<crate::zip::Entry>,
+}
+
 /// An answer that is an error.
 #[derive(Debug)]
 struct Refused(u16, String);
@@ -940,6 +954,90 @@ impl Api {
     pub fn keep_version(&self, id: &str) -> Result<()> {
         let url = format!("{BASE}/songs/{id}/versions");
         send(self.client.post(url).json(&json!({}))).map(drop)
+    }
+
+    /// The next song whose newest version has no audio made by this app, but those in `not`, with all it plays.
+    pub fn next_unheard(&self, not: &BTreeSet<String>) -> Result<Option<Next>> {
+        #[derive(Deserialize)]
+        struct Listed {
+            id: String,
+            name: String,
+            version: Option<String>,
+            audio: Option<String>,
+        }
+        #[derive(Deserialize)]
+        struct All {
+            songs: Vec<Listed>,
+        }
+        #[derive(Deserialize)]
+        struct Made {
+            id: Option<String>,
+        }
+        #[derive(Deserialize)]
+        struct Version {
+            sounds: Vec<Sound>,
+        }
+        #[derive(Deserialize)]
+        struct One {
+            version: Version,
+        }
+        let all: All = send(self.client.get(format!("{BASE}/unheard?mac=1")))?.json()?;
+        for song in all.songs {
+            let url = format!("{BASE}/songs/{}/versions", song.id);
+            let version = match song.version {
+                Some(version) => version,
+                // From before there were versions.
+                None => {
+                    let made = self.client.post(&url).json(&json!({"first": true}));
+                    let Some(id) = send(made)?.json::<Made>()?.id else {
+                        continue;
+                    };
+                    id
+                }
+            };
+            if not.contains(&version) {
+                continue;
+            }
+            let One { version: about } =
+                send(self.client.get(format!("{url}/{version}")))?.json()?;
+            let mut project = Vec::new();
+            send(self.client.get(format!("{url}/{version}/file")))?
+                .take(LIMIT as u64)
+                .read_to_end(&mut project)?;
+            let dir = super::sounds_path();
+            let files = (about.sounds.into_iter())
+                .map(|s| {
+                    let data = self.kept_sound(&s.hash, dir.as_deref())?;
+                    Ok(crate::zip::Entry { path: s.path, data })
+                })
+                .collect::<Result<_>>()?;
+            let of = Unheard {
+                id: song.id,
+                name: song.name,
+                version,
+                audio: song.audio,
+            };
+            return Ok(Some(Next { of, project, files }));
+        }
+        Ok(None)
+    }
+
+    /// The audio of a song's version, made by this app; without it, the one it has is right.
+    pub fn heard(&self, song: &str, version: &str, mp3: Option<Vec<u8>>) -> Result<()> {
+        let hash = match mp3 {
+            Some(mp3) => {
+                let sent = self.upload_sounds(&Sounds::from([("version.mp3".to_owned(), mp3)]))?;
+                sent.into_iter().next().map(|s| s.hash)
+            }
+            None => None,
+        };
+        let url = format!("{BASE}/songs/{song}/versions/{version}/audio");
+        send(
+            self.client
+                .put(url)
+                .json(&json!({"hash": hash, "mac": true})),
+        )
+        .map(drop)
     }
 
     /// Has the cloud take in `song` as the Drive has it. It is another song when the cloud's changed since.

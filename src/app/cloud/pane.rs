@@ -127,6 +127,19 @@ impl Cloud {
         }
     }
 
+    /// The audio of the song `id` is being made here (of its version `version`), or that is over.
+    #[cfg_attr(
+        not(target_os = "macos"),
+        expect(unused_variables, clippy::unused_self)
+    )]
+    pub(super) fn page_heard(&self, id: &str, version: Option<&str>) {
+        #[cfg(target_os = "macos")]
+        if let Some(page) = &self.pane.page {
+            let said = serde_json::json!([id, version]);
+            page.run(&format!("globalThis.ycPane?.heard?.(...{said})"));
+        }
+    }
+
     /// The page lists the plugins again, if it is showing them.
     pub(super) fn list_page(&mut self) {
         #[cfg(target_os = "macos")]

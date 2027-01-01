@@ -932,6 +932,34 @@ test("a big song's copies go to the Drive, come back whole, and leave nothing be
   assert.ok(weight() < 5_000);
 });
 
+test("the audio a Mac makes stays, and takes the browser's away", async () => {
+  const call = await signUp("ana");
+  await connect(call);
+  const id = await makeSong(call, "Con Purity", "uno");
+  const { id: version } = await ok(await call("POST", `songs/${id}/versions`, {}));
+  const put = async (bytes, more) => ok(await call("PUT", `songs/${id}/versions/${version}/audio`, { hash: sha(bytes), ...more }));
+  const audio = async () => (await ok(await call("GET", `songs/${id}/versions/${version}`))).version.audio;
+  const [browser, mac] = [noise(900, 1), noise(900, 2)];
+  for (const bytes of [browser, mac]) await ok(await call("PUT", `blobs/${sha(bytes)}`, bytes));
+  await put(browser);
+  assert.equal((await ok(await call("GET", "unheard"))).songs.length, 0);
+  assert.deepEqual((await ok(await call("GET", "unheard?mac=1"))).songs.map((s) => [s.id, s.version, s.audio]), [[id, version, sha(browser)]]);
+  await put(mac, { mac: true });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(await audio(), sha(mac));
+  assert.equal(env.DB.db.prepare("SELECT count(*) AS n FROM blobs WHERE hash = ?").get(sha(browser)).n, 0);
+  await put(browser);
+  assert.equal(await audio(), sha(mac));
+  assert.equal((await ok(await call("GET", "unheard?mac=1"))).songs.length, 0);
+  // The next version is another one; without plugins, the browser's is right.
+  await ok(await call("PUT", `songs/${id}/file`, FLM("dos")));
+  const { id: next } = await ok(await call("POST", `songs/${id}/versions`, {}));
+  assert.equal((await ok(await call("GET", "unheard?mac=1"))).songs[0].version, next);
+  await ok(await call("PUT", `songs/${id}/versions/${next}/audio`, { mac: true }));
+  assert.equal((await ok(await call("GET", "unheard?mac=1"))).songs.length, 0);
+  assert.equal((await ok(await call("GET", "unheard"))).songs.length, 1);
+});
+
 test("what was saved away never takes the place of something newer", async () => {
   const call = await signUp("ana");
   await connect(call);

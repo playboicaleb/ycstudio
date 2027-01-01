@@ -173,8 +173,14 @@ globalThis.ycProjects = (() => {
     if (!made.has(key)) {
       const work = (async () => {
         if (v.audio && v.audio !== SILENT) return ycLib.getBlob(v.audio);
-        await last.catch(() => {});
         const base = `songs/${enc(song.id)}/versions/${enc(v.id)}`;
+        // The app is making it, with the real plugins.
+        if (hearing === v.id) {
+          while (hearing === v.id) await new Promise((r) => setTimeout(r, 300));
+          v.audio = (await T.api(base)).version.audio;
+          if (v.audio && v.audio !== SILENT) return ycLib.getBlob(v.audio);
+        }
+        await last.catch(() => {});
         const { version } = await T.api(base);
         if (version.ext !== "flm") throw new Error("Ábrela una vez en el Studio para poder oírla aquí");
         const res = await fetch(`api/${base}/file`);
@@ -211,7 +217,17 @@ globalThis.ycProjects = (() => {
 
   // The songs nobody heard yet: made before there were versions, or closed before their audio was. One after another,
   // while the library is open. One that fails is not tried again here until it changes.
+  let hearing = null; // the version whose audio the Mac app is making
+  async function heard(id, version) {
+    hearing = version;
+    if (version) return;
+    for (const key of made.keys()) if (key.startsWith(`${id}/`) && !onWay.has(key)) made.delete(key);
+    if (open?.id === id) await show(id, { fresh: true });
+  }
+
   async function hearAll() {
+    // The Mac app makes them, with its plugins.
+    if (globalThis.ycPane?.open) return;
     const { songs } = await T.api("unheard");
     const KEY = "ycUnheard";
     const not = JSON.parse(localStorage.getItem(KEY) ?? "{}");
@@ -647,7 +663,7 @@ globalThis.ycProjects = (() => {
       document.head.append(el("style", "", css));
       document.body.append(small);
     },
-    when, show, me, join, lookBack, hearAll, opening, account, coverSheet, dress, face, stop, isOpen: () => Boolean(open), refresh: () => open && show(open.id),
+    when, show, me, join, lookBack, hearAll, heard, opening, account, coverSheet, dress, face, stop, isOpen: () => Boolean(open), refresh: () => open && show(open.id),
     close: () => { if (open) { open.el.remove(); open = null; history.replaceState(null, "", "./"); } document.querySelectorAll(".pj-page").forEach((page) => page.remove()); whole = null; },
     gone: (id) => { if (P.song?.id === id) stop(); if (open?.id === id) hide(); },
   };

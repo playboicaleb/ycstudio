@@ -372,7 +372,8 @@ CREATE TABLE IF NOT EXISTS song_versions (
   size INTEGER NOT NULL,
   file TEXT NOT NULL REFERENCES blobs(hash),
   audio TEXT,
-  sounds TEXT NOT NULL
+  sounds TEXT NOT NULL,
+  heard INTEGER -- 1: the app of a Mac made `audio`, or found it right (ALTER TABLE song_versions ADD COLUMN heard INTEGER, 2027-01-01)
 );
 CREATE INDEX IF NOT EXISTS song_versions_song ON song_versions(song_id, created);
 CREATE INDEX IF NOT EXISTS song_versions_file ON song_versions(file);
