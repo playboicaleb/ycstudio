@@ -40,12 +40,16 @@ export const changed = (env, id, by, live, t) =>
 
 // `first`: only for a song that has none yet, from before there were versions; it is as old as the song's last change.
 // `t`, when it is from, and `id` its own, for one that another step may be keeping too.
-// `blobs`: { store(bytes) → hash, read(hash) → bytes } of the song's owner.
-export async function keepVersion(env, song, bytes, blobs, { name = null, by = null, audio = null, first = false, id = newId(), t = now() } = {}) {
+// `blobs`: { store(bytes) → hash, ofSong(song, mark) → hash, read(hash) → bytes } of the song's owner.
+// `bytes` null: the song's file as the database has it, which is copied there without coming through here (a song of 3 MB
+// is more than a Worker of the free plan may handle twice: leaving and recovering answered 503). `file`: a blob there is.
+export async function keepVersion(env, song, bytes, blobs, { name = null, by = null, audio = null, first = false, id = newId(), t = now(), file = null, size = bytes?.length ?? song.size } = {}) {
   const info = await env.DB.prepare("SELECT edited, by FROM song_info WHERE song_id = ?").bind(song.id).first();
   const last = await env.DB.prepare("SELECT id, file FROM song_versions WHERE song_id = ? ORDER BY created DESC LIMIT 1").bind(song.id).first();
-  if (!bytes.length || (first && last)) return last?.id ?? null;
-  const file = await blobs.store(bytes);
+  if (!size || (first && last)) return last?.id ?? null;
+  // No save since the last one.
+  if (!bytes && !file && last && info && info.edited == null) return last.id;
+  file ??= bytes ? await blobs.store(bytes) : await blobs.ofSong(song, info?.edited ?? song.updated);
   const done = env.DB.prepare("UPDATE song_info SET edited = NULL WHERE song_id = ? AND edited IS ?").bind(song.id, info?.edited ?? null);
   // Looked at and left as it was.
   if (last?.file === file) {
@@ -54,7 +58,7 @@ export async function keepVersion(env, song, bytes, blobs, { name = null, by = n
   }
   const [put] = await env.DB.batch([
     env.DB.prepare("INSERT OR IGNORE INTO song_versions (id, song_id, created, by, name, ext, size, file, sounds, audio) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10 WHERE NOT EXISTS (SELECT 1 FROM song_versions WHERE song_id = ?2 AND (?11 OR (file = ?8 AND created = (SELECT max(created) FROM song_versions WHERE song_id = ?2))))").bind(
-      id, song.id, first ? song.updated : t, info?.by ?? by, name, song.ext, bytes.length, file, JSON.stringify(song.sounds.map(({ path, hash }) => ({ path, hash }))), audio, first ? 1 : 0, // two that leave at once make one
+      id, song.id, first ? song.updated : t, info?.by ?? by, name, song.ext, size, file, JSON.stringify(song.sounds.map(({ path, hash }) => ({ path, hash }))), audio, first ? 1 : 0, // two that leave at once make one
     ),
     env.DB.prepare(
       `DELETE FROM song_versions WHERE song_id = ?1 AND name IS NULL AND id NOT IN
@@ -85,7 +89,7 @@ export async function oneVersion(env, song, id, blobs) {
     const hash = markedHash(kept);
     const bytes = hash ? await blobs.read(hash) : kept;
     // What it played was not written down: the song's own list has most of it.
-    return { ext: results[0].ext, sounds: song.sounds, bytes, name: null, created: Number(t) };
+    return { ext: results[0].ext, sounds: song.sounds, bytes, name: null, created: Number(t), file: hash };
   }
   const v = await env.DB.prepare("SELECT * FROM song_versions WHERE song_id = ? AND id = ?").bind(song.id, id).first();
   return v && { ...v, sounds: JSON.parse(v.sounds), bytes: await blobs.read(v.file) };

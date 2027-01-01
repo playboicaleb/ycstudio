@@ -888,7 +888,17 @@ test("a big song is the same after the database, its copy in the Drive and a ver
   await ok(await call("PUT", `songs/${id}/file`, big));
   const read = async (path) => sha(new Uint8Array(await (await call("GET", path)).arrayBuffer()));
   const { id: version } = await ok(await call("POST", `songs/${id}/versions`, {}));
+  assert.equal((await ok(await call("POST", `songs/${id}/versions`, {}))).id, version);
   assert.deepEqual([await read(`songs/${id}/file`), await read(`songs/${id}/versions/${version}/file`), sha(inDrive("song")[0].bytes)], Array(3).fill(sha(big)));
+  // Its parts go to the Drive later; from there it is the same, and the song can go back to it.
+  while ((await ok(await call("POST", "drive-songs"))).left);
+  assert.equal(env.DB.db.prepare("SELECT count(*) AS n FROM blob_chunks").get().n, 0);
+  assert.equal(await read(`songs/${id}/versions/${version}/file`), sha(big));
+  await ok(await call("PUT", `songs/${id}/file`, FLM("otra")));
+  await ok(await call("POST", `songs/${id}/versions/${version}/restore`));
+  assert.equal(await read(`songs/${id}/file`), sha(big));
+  const { versions } = await ok(await call("GET", `songs/${id}/versions`));
+  assert.deepEqual(versions.map((v) => v.size), [big.length, FLM("otra").length, big.length]);
 });
 
 test("a big song's copies go to the Drive, come back whole, and leave nothing behind", async () => {
@@ -901,7 +911,8 @@ test("a big song's copies go to the Drive, come back whole, and leave nothing be
     await ok(await call("PUT", `songs/${id}/file`, big(n)));
     await new Promise((r) => setTimeout(r, 20));
   };
-  const weight = () => db.prepare("SELECT coalesce(sum(length(data)), 0) AS n FROM song_backups").get().n;
+  const weight = () => db.prepare("SELECT (SELECT coalesce(sum(length(data)), 0) FROM song_backups) + (SELECT coalesce(sum(length(data)), 0) FROM blob_chunks) AS n").get().n;
+  const moved = async () => { for (let n = 0; (await ok(await call("POST", "drive-songs"))).left; n++) assert.ok(n < 20); };
   for (const n of [1, 2, 3]) await save(n);
   assert.ok(weight() > 2_000_000, "no Drive: in the database");
   const versions = async () => (await ok(await call("GET", `songs/${id}/versions`))).copies;
@@ -913,7 +924,7 @@ test("a big song's copies go to the Drive, come back whole, and leave nothing be
   await call("POST", "drive-songs");
   assert.equal(weight(), before);
   google.down = false;
-  for (let n = 0; (await ok(await call("POST", "drive-songs"))).left; n++) assert.ok(n < 20);
+  await moved();
   assert.ok(weight() < 1000);
   assert.equal((await versions()).length, count);
   const [newest] = await versions();
@@ -921,14 +932,16 @@ test("a big song's copies go to the Drive, come back whole, and leave nothing be
   assert.equal(await file(`songs/${id}/versions/${newest.id}/file`), sha(big(2)));
   // Saved with the Drive there, it goes by itself; restored, it is the song again.
   await save(4);
+  assert.equal(weight() > 0 && weight() < 1_000_000, true, "a part each save");
+  await moved();
   assert.ok(weight() < 1000);
   await ok(await call("POST", `songs/${id}/backups?t=${(await versions())[1].id.slice(5)}`));
   assert.equal(await file(`songs/${id}/file`), sha(big(2)));
   // Past the last 30, its blob goes too.
-  const blob = sha(big(2));
   for (let n = 10; n < 42; n++) await save(n);
+  await moved();
   assert.equal((await versions()).length, 30);
-  assert.equal(db.prepare("SELECT count(*) AS n FROM blobs WHERE hash = ?").get(blob).n, 0);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM blobs").get().n, 30);
   assert.ok(weight() < 5_000);
 });
 

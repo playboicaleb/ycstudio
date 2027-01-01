@@ -617,9 +617,13 @@ globalThis.ycProjects = (() => {
       box.classList.add("pj-recover");
       box.append(cover, el("h2", "pj-center", `¿Recuperar «${song.name}»?`), el("p", "pj-dim pj-center", `Se cerró sin salir del studio: ${when(song.edited).replace(/^H/, "h").replace(/^A/, "a")}. Tenemos guardado hasta tu último cambio.`));
       const act = el("div", "pj-acts");
-      const go = (fn) => run(async () => { close(); await T.api(base, { method: "POST", json: {} }); await fn(); });
+      const go = (fn) => run(async () => { close(); await fn(); });
       act.append(
-        el("button", "pj-go", "Recuperar y seguir", go(() => T.openSong(song.id))),
+        el("button", "pj-go", "Recuperar y seguir", go(async () => {
+          // The version is for the history; the changes are in the song already.
+          await T.api(base, { method: "POST", json: {} }).catch((err) => console.warn("version:", err.message));
+          T.openSong(song.id);
+        })),
         el("button", "pj-pill", "Usar la última versión", go(async () => { await T.api(`${base}/${enc(versions[0].id)}/restore`, { method: "POST" }); globalThis.ycPane?.restored(song.id); T.toast("Volviste a la última versión ✓"); await show(song.id); })),
         el("button", "pj-link", "Ahora no", () => { close(); T.load(); }),
       );

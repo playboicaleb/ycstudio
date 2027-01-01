@@ -61,7 +61,8 @@ const digest = async (text) => [...new Uint8Array(await crypto.subtle.digest("SH
 
 // Copies the song `id` to its owner's Drive as the database has it now. True once it is there, false when the owner keeps
 // none there.
-export async function mirror(env, id) {
+// `known`: the file just saved, { bytes, t }, so that it is not read again while it is still that one.
+export async function mirror(env, id, known = null) {
   const t = stamp(); // before the reads: a copy with a later `t` has read later
   const song = await env.DB.prepare("SELECT id, owner_id, folder_id, name, ext, size, updated FROM songs WHERE id = ?").bind(id).first();
   const row = song?.size && (await account(env, song.owner_id));
@@ -70,7 +71,7 @@ export async function mirror(env, id) {
   const access = await accessToken(env, row);
   if (!access) return false;
   const [bytes, sounds, folder, lists] = await Promise.all([
-    songFile(env, id),
+    known?.t === song.updated ? known.bytes : songFile(env, id),
     songSounds(env, song),
     folderAt(env, row, access, FOLDER),
     folderAt(env, row, access, `${FOLDER}/${LISTS}`),
