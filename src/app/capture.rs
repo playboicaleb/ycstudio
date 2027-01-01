@@ -312,6 +312,13 @@ impl HoneydewApp {
     }
 
     fn captured(&mut self, what: Capture, cut: Cut) {
+        #[cfg(desktop)]
+        if what.asked == Whose::Itself
+            && let Some(path) = self.same_copy(&what, &cut)
+        {
+            self.note_recorded(&what.sound, &path);
+            return;
+        }
         let kept = (self.files).keep_captured(&what.source, &what.name, &cut.files, |folder| {
             cut.text.replace(FOLDER, folder)
         });
@@ -732,6 +739,7 @@ impl HoneydewApp {
         }
         self.auto_capture.looked = now;
         self.carry_maps();
+        self.name_by_plugin();
         let Some(list) = self.recorded_list() else {
             return;
         };
@@ -786,6 +794,61 @@ impl HoneydewApp {
             self.auto_capture.tried.insert(sound);
             self.capture(index, Whose::Itself);
         }
+    }
+
+    /// A track still called by the plugin it had before another took its place is called by the one it has: its name is
+    /// the recording's too.
+    pub(super) fn name_by_plugin(&mut self) {
+        use crate::plugins::cloud::{is_plugin_name, plain};
+        let mut renamed = false;
+        for channel in &mut self.song.channels {
+            let Some(module) = capture::instrument(channel).filter(|m| freeze::third_party(m))
+            else {
+                continue;
+            };
+            let title = module.title().trim().to_owned();
+            let own = plain(&title);
+            if !own.is_empty()
+                && !plain(&channel.name).starts_with(&own)
+                && is_plugin_name(&channel.name)
+            {
+                channel.name = title;
+                renamed = true;
+            }
+        }
+        if renamed {
+            // No undo step: nothing the user did.
+            self.files.song_changed();
+            self.history.sync(&self.song);
+        }
+    }
+
+    /// The copy there already is of what was just recorded: one of the same plugin that plays it as well as it played
+    /// its own original. A plugin may tell its state differently each time, with the same preset.
+    // Eight points are some 2 dB a band: how far a moving pad is from itself; another preset is several times that.
+    // ponytail: on the UI thread like `captured_likeness`, so only the newest few; a worker if a plugin has many.
+    fn same_copy(&self, what: &Capture, cut: &Cut) -> Option<PathBuf> {
+        const LOOKED_AT: usize = 5;
+        let list = self.recorded_list()?;
+        let text = self.files.read_user_file(&list).ok()?;
+        let text = String::from_utf8_lossy(&text);
+        let mut seen = HashSet::new();
+        let copies = (text.lines().rev())
+            .filter_map(|line| Some(line.split_once('\t')?.1))
+            .filter(|copy| Path::new(copy).parent() == Some(Path::new(&what.source)))
+            .filter(|copy| seen.insert(*copy));
+        for copy in copies.take(LOOKED_AT) {
+            let path = list.parent()?.join(copy);
+            let noted = (self.files.read_user_file(&path).ok())
+                .and_then(|text| ProjectFiles::captured_likeness(&text));
+            if let Some(noted) = noted.filter(|n| *n >= 70)
+                && let Some(now) = self.captured_likeness(&path, what, cut)
+                && now * 100.0 >= f32::from(noted) - 8.0
+            {
+                return Some(path);
+            }
+        }
+        None
     }
 
     /// The effects that run here and whose plugin the user has mapped carry their map: it is what plays, with these very

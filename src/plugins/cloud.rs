@@ -229,6 +229,17 @@ pub fn recorded(plugin: &str, preset: &str) -> bool {
     !preset.is_empty() && LIST.with_borrow(|list| list.iter().any(|p| is(p) == Some(true)))
 }
 
+/// Whether `name` is that of some plugin, installed here or of the library, maybe with a number after it (`Purity 2`).
+#[cfg_attr(not(desktop), allow(dead_code))]
+pub fn is_plugin_name(name: &str) -> bool {
+    let counted = |c: char| c.is_ascii_digit() || matches!(c, ' ' | '(' | ')');
+    let names = [plain(name), plain(name.trim_end_matches(counted))];
+    let is = |plugin: &str| names.contains(&plain(plugin));
+    !name.trim().is_empty()
+        && (super::available().iter().any(|p| is(&p.name))
+            || LIST.with_borrow(|l| l.iter().any(|p| family(p.uid).is_some_and(|f| is(&f)))))
+}
+
 /// Takes the entry `uid` off the list.
 pub fn remove(uid: &str) {
     LIST.with_borrow_mut(|list| list.retain(|p| p.uid != uid));

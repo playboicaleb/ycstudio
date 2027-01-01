@@ -327,6 +327,11 @@ Songs in the user's Drive too (2026-12-28): `cloud/functions/_songs.js`, `api/aw
    when the owner changed it last, and saves a "(copia)" beside it when somebody else did. Test against a local library:
    `a_song_that_changed_in_the_cloud…` (ignored; `YC_API`, `YC_SESSION`). Also: the preset in use is legible on light colours.
 
+6y7. DONE The recorder by itself (`auto_capture`): a track still called by the plugin it had before is renamed to the one it
+   has (`name_by_plugin`; the owner got a Hybrid recorded as "Purity"), and a recording that an older copy of that plugin
+   plays as well (`same_copy`, within 8 points) is dropped for that copy: Hybrid's state differs each time, so the same
+   "13 Soft Sine Pad" was kept four times. The copies made before stay until the owner says.
+
 ## Task details
 
 ### 5. "Canción desde un beat"

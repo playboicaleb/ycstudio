@@ -811,3 +811,70 @@ fn a_mapped_plugins_real_effect_carries_its_map() {
     let data = |i: usize| modules[modules.len() - i].file.custom_data.clone();
     assert_eq!((data(2), data(1)), (map.file.custom_data, None));
 }
+
+/// Records the synth, then it again by itself once `change` was made to it; the copies noted for the two.
+#[cfg(desktop)]
+fn recorded_twice(change: impl FnOnce(&mut ModuleInstance)) -> Vec<String> {
+    use crate::app::capture::Whose;
+    let mut rig = capture(SynthKind::MiniSynth);
+    rig.app.song.channels[1].name = "Otro".into();
+    change(&mut rig.app.song.channels[1].rack.modules[0]);
+    rig.app.capture(1, Whose::Itself);
+    while rig.app.recording.is_some() {
+        rig.frame(vec![]);
+    }
+    let dir = rig.app.files.soundfonts_dir().unwrap();
+    let list = dir.join("Grabados/ya-grabados.txt");
+    let text = String::from_utf8(rig.app.files.read_user_file(&list).unwrap()).unwrap();
+    let copies = text.lines().filter_map(|l| l.split_once('\t'));
+    copies.map(|(_, copy)| copy.to_owned()).collect()
+}
+
+/// A plugin's state may differ each time with the same preset: what sounds the same is not kept twice.
+#[cfg(desktop)]
+#[test]
+fn a_sound_recorded_before_is_not_kept_again() {
+    // `Slide Time`, which no single note plays.
+    let copies = recorded_twice(|synth| synth.params[3] = 0.1);
+    assert_eq!(copies, ["MiniSynth/Mi pad.sfz"; 2]);
+}
+
+#[cfg(desktop)]
+#[test]
+fn another_sound_of_the_same_plugin_is_kept() {
+    // `FLT Freq`.
+    let copies = recorded_twice(|synth| synth.params[9] = 0.6);
+    assert_eq!(copies, ["MiniSynth/Mi pad.sfz", "MiniSynth/Otro.sfz"]);
+}
+
+/// A track called by the plugin it had is called by the one that took its place; a name of the user's stays.
+#[cfg(desktop)]
+#[test]
+fn a_replaced_plugins_name_does_not_stay() {
+    use crate::plugins::cloud::{Kind, register, title};
+    use crate::project_files::CLOUD_PLUGINS;
+    use crate::song::plugin::{PLUGIN_INSTRUMENT, PluginRef};
+    let mut module = ModuleInstance::new(PLUGIN_INSTRUMENT, 9);
+    module.file.plugin = Some(Box::new(PluginRef {
+        format: "vst2".into(),
+        id: "1".into(),
+        name: "Hybrid".into(),
+        ..Default::default()
+    }));
+    let old = Kind::Preset(std::sync::Arc::new(module.clone()));
+    let path = format!("{CLOUD_PLUGINS}Purity/FM EP/FM EP.flmpst");
+    register(&path, &title("Purity", "FM EP"), true, old);
+    let mut rig = Rig::with_synth();
+    rig.app.song.channels[1].rack.modules = vec![module];
+    for (was, is) in [
+        ("Purity", "Hybrid"),
+        ("Purity (2)", "Hybrid"),
+        ("Hybrid 2", "Hybrid 2"),
+        ("Campanas", "Campanas"),
+        ("", ""),
+    ] {
+        rig.app.song.channels[1].name = was.into();
+        rig.app.name_by_plugin();
+        assert_eq!(rig.app.song.channels[1].name, is, "{was}");
+    }
+}

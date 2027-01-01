@@ -216,7 +216,7 @@ impl ProjectFiles {
 
     /// How alike the recorded instrument `text`, an SFZ, is to its original, in percent, as [`Self::note_likeness`]
     /// noted it.
-    #[cfg(test)]
+    #[cfg_attr(not(desktop), allow(dead_code))]
     pub(crate) fn captured_likeness(text: &[u8]) -> Option<u8> {
         let line = text.split(|&b| b == b'\n').next()?;
         let percent = std::str::from_utf8(line).ok()?.strip_prefix(LIKENESS)?;
