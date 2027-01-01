@@ -14,7 +14,7 @@ const here = new URL(".", import.meta.url).pathname;
 const dir = mkdtempSync(join(tmpdir(), "yc-api-"));
 mkdirSync(join(dir, "api"));
 writeFileSync(join(dir, "package.json"), '{"type":"module"}');
-for (const file of ["_google.js", "_songs.js", "_trash.js", "_projects.js"]) copyFileSync(join(here, "functions", file), join(dir, file));
+for (const file of ["_google.js", "_songs.js", "_trash.js", "_projects.js", "_bytes.js"]) copyFileSync(join(here, "functions", file), join(dir, file));
 copyFileSync(join(here, "functions/api/[[path]].js"), join(dir, "api/path.js"));
 const { onRequest } = await import(pathToFileURL(join(dir, "api/path.js")));
 
@@ -880,6 +880,17 @@ test("with the database away a song opens and saves in the Drive, and comes back
   assert.equal((await ok(await call("GET", `songs/${id}/backups`))).backups.length, 1, "the one it replaced is kept");
 });
 
+test("a big song is the same after the database, its copy in the Drive and a version", async () => {
+  const call = await signUp("ana");
+  await connect(call);
+  const id = await makeSong(call, "Grande", "uno");
+  const big = new Uint8Array(Buffer.concat([FLM(""), noise(1_234_567, 3)]));
+  await ok(await call("PUT", `songs/${id}/file`, big));
+  const read = async (path) => sha(new Uint8Array(await (await call("GET", path)).arrayBuffer()));
+  const { id: version } = await ok(await call("POST", `songs/${id}/versions`, {}));
+  assert.deepEqual([await read(`songs/${id}/file`), await read(`songs/${id}/versions/${version}/file`), sha(inDrive("song")[0].bytes)], Array(3).fill(sha(big)));
+});
+
 test("what was saved away never takes the place of something newer", async () => {
   const call = await signUp("ana");
   await connect(call);
@@ -890,9 +901,20 @@ test("what was saved away never takes the place of something newer", async () =>
   await new Promise((r) => setTimeout(r, 5));
   await ok(await call("PUT", `songs/${id}/file`, FLM("de la Mac")));
   assert.ok(inDrive("song").some((f) => f.out), "a normal copy leaves it there");
-  const [{ copy }] = await bring(call, id);
-  assert.deepEqual([await fileOf(call, id), await fileOf(call, copy)], ["de la Mac", "del iPhone"]);
-  assert.equal((await ok(await call("GET", `songs/${copy}`))).song.name, "Old Nav (sin conexión)");
+  const versions = async () => (await ok(await call("GET", `songs/${id}/versions`))).versions;
+  const [{ copy, both }] = await bring(call, id);
+  assert.deepEqual([await fileOf(call, id), both, copy, count("songs")], ["de la Mac", true, undefined, 1]);
+  const [kept] = await versions();
+  assert.equal((await (await call("GET", `songs/${id}/versions/${kept.id}/file`)).text()).slice(9), "del iPhone");
+  // The one saved away is the last: it stays, and the song's own goes to the versions.
+  await ok(await awayPut(call, id, "la ultima", { base: song.base, by: "visit2" }));
+  assert.equal((await bring(call, id))[0].both, true);
+  assert.equal(await fileOf(call, id), "la ultima");
+  assert.deepEqual((await versions()).map((v) => v.size), [FLM("de la Mac").length, FLM("del iPhone").length]);
+  // A save that did get there, whose answer was lost: nothing new.
+  await ok(await awayPut(call, id, "la ultima", { base: song.base, by: "visit4" }));
+  await bring(call, id);
+  assert.deepEqual([(await versions()).length, count("songs")], [2, 1]);
   assert.equal((await bring(call, id)).length, 0);
   // Google down half way: the same again, not a second copy.
   await ok(await awayPut(call, id, "otra", { base: "1", by: "visit3" }));
@@ -901,7 +923,7 @@ test("what was saved away never takes the place of something newer", async () =>
   await bring(call, id);
   globalThis.fetch = keep;
   await bring(call, id);
-  assert.equal(count("songs"), 3);
+  assert.deepEqual([await fileOf(call, id), (await versions()).length, count("songs")], ["otra", 3, 1]);
   assert.equal(inDrive("song").filter((f) => f.out).length, 0);
 });
 

@@ -170,8 +170,26 @@ pub(super) struct Request {
 }
 pub(super) type Sounds = BTreeMap<String, Vec<u8>>;
 
-fn send(req: RequestBuilder) -> Result<Response> {
-    let response = req.send()?;
+fn send(mut req: RequestBuilder) -> Result<Response> {
+    let mut waits = [1, 3].into_iter();
+    let response = loop {
+        let again = req.try_clone().zip(waits.next());
+        let (client, built) = req.build_split();
+        let built = built?;
+        // What makes something new is not asked for twice.
+        let posts = built.method() == reqwest::Method::POST;
+        let response = client.execute(built)?;
+        let json = (response.headers().get(reqwest::header::CONTENT_TYPE))
+            .is_some_and(|t| t.to_str().is_ok_and(|t| t.contains("json")));
+        match again {
+            // Cut half way by the server, without words of its own: the cloud is not away.
+            Some((again, wait)) if response.status().is_server_error() && !json && !posts => {
+                std::thread::sleep(Duration::from_secs(wait));
+                req = again;
+            }
+            _ => break response,
+        }
+    };
     if !response.status().is_success() {
         let status = response.status();
         let error = response.json::<serde_json::Value>().unwrap_or_default();
@@ -1290,6 +1308,31 @@ mod tests {
         assert_eq!((list.drive, list.songs.len()), (false, 2));
         let (_, name, data) = again.open(&fresh.id).unwrap();
         assert_eq!((name, data), ("Nueva.flm".into(), flm("n")));
+    }
+
+    #[test]
+    fn an_answer_cut_by_the_server_is_asked_for_again_and_one_in_its_words_is_not() {
+        use std::io::Write;
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", server.local_addr().unwrap());
+        let served = std::thread::spawn(move || {
+            let cut = "HTTP/1.1 503 Cut\r\nContent-Type: text/html\r\n";
+            let good = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n";
+            let away = "HTTP/1.1 503 Away\r\nContent-Type: application/json\r\n";
+            for head in [cut, good, away] {
+                let (mut to, _) = server.accept().unwrap();
+                let _ = to.read(&mut [0; 4096]).unwrap();
+                (write!(
+                    to,
+                    "{head}Connection: close\r\nContent-Length: 2\r\n\r\n{{}}"
+                ))
+                .unwrap();
+            }
+        });
+        let client = Client::new();
+        assert!(send(client.put(&url).body(vec![1, 2])).is_ok());
+        assert!(send(client.get(&url)).is_err());
+        served.join().unwrap();
     }
 
     /// With the library's functions running at `YC_API` (cloud/README.md) and a session of it in `YC_SESSION`.

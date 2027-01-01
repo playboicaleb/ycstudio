@@ -349,6 +349,15 @@ Songs in the user's Drive too (2026-12-28): `cloud/functions/_songs.js`, `api/aw
     only listed downloaded and did nothing until picked again; it now goes in by itself (`preset_picker::wait_soundfont`,
     `State::coming`). Tried with Surge XT on Linux and the owner's song in Chrome, not on the Mac nor in Safari.
 
+6y11. DONE No more «(sin conexión)» songs. Cause, seen in the live counters (`exceededResources`, 12 in 10 minutes): a save of
+    the owner's 3 MB song took more CPU than the free plan gives, most of it D1's bytes as lists of numbers; the error came
+    after the database had the save, so the Mac took the cloud for away, saved in the Drive from an older version, and
+    `bringIn` made it a song of its own, again and again. (a) `bringIn`: for one's own song the last of the two stays and the
+    other goes to its versions (`both`); equal files, nothing. A new song only when it is in the bin (same name) or a
+    friend's («(copia)»). (b) `_bytes.js`: song files and sounds' parts go to D1 by `unhex(?)` and come by `hex(data)`,
+    about an eighth of the CPU in Node. (c) The Mac (`api::send`) and the studio (`api`) ask twice more when a GET or PUT is
+    answered 5xx without JSON, before going to the Drive.
+
 ## Task details
 
 ### 5. "Canción desde un beat"

@@ -5,6 +5,7 @@
 // the editor saves it, and the list of its sounds ("list"), JSON, which says in which Drive files they are. A save makes
 // new files and then deletes those of an earlier `t`, so a slow save never takes the place of a newer one. What was saved
 // with the database away carries `out`: only `bringIn` ends one, once the database has it.
+import { songFile } from "./_bytes.js";
 import { accessToken, account, FILES, folderAt, passAccess, uploadFile } from "./_google.js";
 
 const FOLDER = "Proyectos";
@@ -68,16 +69,14 @@ export async function mirror(env, id) {
   const turn = (await env.DB.prepare("SELECT turn FROM drive_songs WHERE song_id = ?").bind(id).first())?.turn ?? 0;
   const access = await accessToken(env, row);
   if (!access) return false;
-  const [chunks, sounds, folder, lists] = await Promise.all([
-    env.DB.prepare("SELECT data FROM song_chunks WHERE song_id = ? ORDER BY idx").bind(id).all(),
+  const [bytes, sounds, folder, lists] = await Promise.all([
+    songFile(env, id),
     songSounds(env, song),
     folderAt(env, row, access, FOLDER),
     folderAt(env, row, access, `${FOLDER}/${LISTS}`),
   ]);
   if (!folder || !lists) throw busy();
-  const project = new Blob(chunks.results.map((c) => new Uint8Array(c.data)));
-  if (project.size !== song.size) throw problem(409, "La canción cambió mientras se copiaba");
-  const bytes = new Uint8Array(await project.arrayBuffer());
+  if (bytes.length !== song.size) throw problem(409, "La canción cambió mientras se copiaba");
   const old = (await find(access, song.owner_id, { id })).filter((f) => f.t < t && !f.out);
   const list = JSON.stringify({ sounds });
   const same = await digest(list);
@@ -141,9 +140,11 @@ export async function catchUp(env, user, most = 3) {
 }
 
 // Brings what was saved with the database away into it: all of the user's songs, or the song `only`. One the database
-// has a newer file of than the one it was made from becomes a song of its own, so neither is lost.
-// `keep(song, bytes, t)` writes a song's file, `can(song)` says whether the user may. Returns [{ id, updated, copy }].
-export async function bringIn(env, user, only, { keep, can }) {
+// has another file of than the one it was made from: the last of the two stays as the song, and the other one in its
+// versions (`both`). It becomes a song of its own (`copy`) only when that song is somebody else's, or is gone.
+// `keep(song, bytes, t)` writes a song's file, `can(song)` says whether the user may, `version(song, bytes, more)` keeps
+// one of its versions. Returns [{ id, updated, both, copy }].
+export async function bringIn(env, user, only, { keep, can, version }) {
   const row = await account(env, user.id);
   if (!row || row.state === "lost") return [];
   const access = await accessToken(env, row);
@@ -159,8 +160,9 @@ export async function bringIn(env, user, only, { keep, can }) {
     const seen = (f.base ?? "").split(",").map(Number);
     let id = f.song;
     let there = has && song.updated === f.t;
+    const both = has && !there && !seen.includes(song.updated) && song.owner_id === user.id;
     // Its own song when there is none any more, it is not the user's to change, or it changed in the database since.
-    if (song ? !has || !(there || seen.includes(song.updated)) : !f.fresh) {
+    if (song ? !has || !(there || both || seen.includes(song.updated)) : !f.fresh) {
       id = f.by;
       const made = await env.DB.prepare("SELECT updated FROM songs WHERE id = ?").bind(id).first();
       there = made?.updated === f.t;
@@ -169,14 +171,28 @@ export async function bringIn(env, user, only, { keep, can }) {
     if (!there) {
       const bytes = new Uint8Array(await (await read(access, f.id)).arrayBuffer());
       const { sounds } = listed ? await (await read(access, listed.id)).json() : { sounds: null };
+      if (both) {
+        const had = await env.DB.prepare("SELECT path, hash FROM song_sounds WHERE song_id = ? ORDER BY path").bind(id).all();
+        const now = { ...song, sounds: had.results };
+        const file = await songFile(env, id);
+        // The same: that save did get there, and only its answer was lost.
+        if (file.length === bytes.length && file.every((b, i) => b === bytes[i])) there = true;
+        else if (f.t > song.updated) await version(now, file);
+        else {
+          await env.DB.batch(newSounds(env, user, sounds ?? []));
+          await version({ ...now, sounds: sounds ?? now.sounds }, bytes, { id: `${f.by}-${f.t}`, t: f.t });
+          there = true;
+        }
+      }
       const own = id !== song?.id;
-      const name = (id === f.song ? nameOf(f) : `${nameOf(f)} (sin conexión)`).slice(0, 100);
+      // The bin has the other one, or it is a friend's.
+      const name = (own && song && song.owner_id !== "nobody" ? `${nameOf(f)} (copia)` : nameOf(f)).slice(0, 100);
       const folder = own && f.dir && (await env.DB.prepare("SELECT id FROM folders WHERE id = ? AND owner_id = ?").bind(f.dir, user.id).first());
       const before = own
         ? [env.DB.prepare("INSERT INTO songs (id, owner_id, folder_id, name, ext, color, created, updated) VALUES (?, ?, ?, ?, 'flm', ?, ?, ?)")
             .bind(id, user.id, folder ? f.dir : null, name, f.t % 8, f.t, f.t)]
         : [];
-      await env.DB.batch([
+      if (!there) await env.DB.batch([
         ...before,
         ...(await keep(own ? { id, size: 0, ext: "flm", name } : song, bytes, f.t)),
         ...(sounds ? takeSounds(env, user, id, sounds) : []),
@@ -185,15 +201,20 @@ export async function bringIn(env, user, only, { keep, can }) {
     const copied = await mirror(env, id).catch(() => false);
     // Its files go once the Drive has the song as the database does; until then this is done again, to the same end.
     if (copied) await remove(access, files.filter((l) => l.song === f.song && l.by === f.by && l.t <= f.t));
-    brought.push({ id: f.song, updated: f.t, ...(id !== f.song && { copy: id }) });
+    brought.push({ id: f.song, updated: f.t, ...(both && { both }), ...(id !== f.song && { copy: id }) });
   }
   return brought;
 }
 
 // The statements that give the song `id` these sounds, those only the Drive had first.
-function takeSounds(env, user, id, sounds) {
-  const out = [env.DB.prepare("DELETE FROM song_sounds WHERE song_id = ?").bind(id)];
-  for (const { path, hash, size, files } of sounds) {
+const takeSounds = (env, user, id, sounds) => [
+  ...newSounds(env, user, sounds),
+  env.DB.prepare("DELETE FROM song_sounds WHERE song_id = ?").bind(id),
+  ...sounds.map(({ path, hash }) => env.DB.prepare("INSERT OR IGNORE INTO song_sounds (song_id, path, hash) SELECT ?, ?, hash FROM blobs WHERE hash = ?").bind(id, path, hash)),
+];
+function newSounds(env, user, sounds) {
+  const out = [];
+  for (const { hash, size, files } of sounds) {
     if (files.length) {
       out.push(env.DB.prepare("INSERT INTO blobs (hash, size, created) VALUES (?1, ?2, ?3) ON CONFLICT (hash) DO UPDATE SET size = ?2, ready = 1 WHERE ready = 0").bind(hash, size, Date.now()));
       files.forEach((file, idx) =>
@@ -205,7 +226,6 @@ function takeSounds(env, user, id, sounds) {
         ),
       );
     }
-    out.push(env.DB.prepare("INSERT OR IGNORE INTO song_sounds (song_id, path, hash) SELECT ?, ?, hash FROM blobs WHERE hash = ?").bind(id, path, hash));
   }
   return out;
 }
