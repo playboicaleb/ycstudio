@@ -3883,7 +3883,7 @@ globalThis.ycBar = (() => {
     .yb-sheet .yb-wide { width: 100%; min-height: 50px; border-radius: 25px; background: #2a2f38; font-weight: 700; font-size: 15px; margin-top: 10px; display: flex; align-items: center; justify-content: center; gap: 9px; } .yb-sheet .yb-wide.main { background: #e0294a; }
     .yb-dim { color: #9aa3b2; font-size: 13.5px; margin: 14px 0 4px; }
     #yc-toast { position: fixed; z-index: 12; left: 50%; bottom: calc(var(--yb-low) + 128px); transform: translateX(-50%); max-width: 86vw; background: #2a2f38; border-radius: 22px; padding: 11px 18px; font-weight: 600; opacity: 0; transition: opacity .2s; pointer-events: none; text-align: center; } #yc-toast.on { opacity: 1; }
-    @media (max-height: 520px) { :root { --yb-top: calc(42px + env(safe-area-inset-top)); --yb-low: 0px; } #yc-dock { inset: env(safe-area-inset-top) 150px auto auto; height: 42px; padding: 0; border: 0; background: none; z-index: 11; } #yc-dock button { display: flex; min-width: 0; min-height: 40px; padding: 0 9px; } #yc-dock svg { width: 17px; } #yc-bar .yb-words { max-width: 30vw; } #yc-toast { bottom: 90px; } }
+    @media (max-height: 520px) { :root { --yb-top: calc(42px + env(safe-area-inset-top)); --yb-low: 0px; } #yc-dock { inset: env(safe-area-inset-top) 150px auto auto; height: 42px; padding: 0; border: 0; background: none; z-index: 11; } #yc-dock button { display: flex; min-width: 0; min-height: 40px; padding: 0 9px; } #yc-dock svg { width: 17px; } #yc-bar .yb-words { max-width: 30vw; margin-right: auto; } #yc-toast { bottom: 90px; } }
     @media (prefers-reduced-motion: reduce) { #yc-toast { transition: none; } }`;
   document.head.append(make("style", { textContent: css }));
   addEventListener("DOMContentLoaded", () => document.body.append(top, dock));
@@ -4916,20 +4916,18 @@ globalThis.ycPlugins = (() => {
   function useIt(p = view.preset) {
     hush();
     voiceStop();
-    if (tools.pane) return tools.sheet(`Usar ${p.name}`, (box, close) => {
-      const go = (fresh) => async () => {
-        close();
+    if (tools.pane) {
+      const go = (fresh, into) => async () => {
         tools.toast("Preparando…", 4000);
         try {
-          await tools.pane({ name: p.name, source: p.source, fresh, files: p.presetHash ? await mappedFiles(p) : await bytesOf(p) });
+          await tools.pane({ name: p.name, source: p.source, fresh, into, files: p.presetHash ? await mappedFiles(p) : await bytesOf(p) });
         } catch (err) {
           tools.toast(err.message, 4000);
         }
       };
-      tools.item(box, "En la canción abierta", go(false));
-      tools.item(box, "En una canción nueva", go(true));
-      tools.item(box, "Cancelar", close);
-    });
+      // In the library no song is open.
+      return songs(`Usar ${p.name}`, [["＋  Canción nueva", go(true)]], (s) => go(false, s.id)());
+    }
     const go = (id) => { location.href = `studio.html?song=${enc(id)}&plugin=${enc(p.id)}`; };
     songs(`Usar ${p.name}`, [["＋  Canción nueva", async () => {
       try {
@@ -5816,7 +5814,11 @@ globalThis.ycPanels = (() => {
     });
     document.getElementById("yc-back").addEventListener("click", async (e) => {
       e.preventDefault();
+      if (going) return;
+      going = true;
       setStatus("Guardando…");
+      // Nothing of the studio sounds on the way out.
+      if (songOpen && globalThis.ycStudio) await Promise.race([ycPanels.act({ do: "stop" }).catch(() => {}), new Promise((r) => setTimeout(r, 1500))]);
       // The last edits too, which would save themselves in a moment.
       const stays = await ycLive.leave();
       if (songOpen && globalThis.ycPanels) await ycPanels.settle();
@@ -5825,18 +5827,36 @@ globalThis.ycPanels = (() => {
       // Not saved: leaving loses it, so only a second tap does.
       if (unsaved && !leaving) {
         leaving = true;
+        going = false;
         return setStatus("No se guardó. Toca otra vez para salir así", true);
       }
       leaving = true;
-      location.href = await left(stays);
+      const to = await left(stays);
+      gone = true;
+      location.href = to;
     });
   });
+  let going = false; // on the way out
+  let gone = false; // out: this page is over
+  let changed = false; // this visit saved something that no version has yet
+  let met = false; // somebody else was in, who may have saved and left
+  ycLive.listen((s) => (met ||= s.here.length > 1));
+  // Closed without the way back (the tab, another address): with all of it in the cloud, that is leaving too. With
+  // something still on its way no version is made, and the library asks.
+  addEventListener("pagehide", () => {
+    if (gone || !changed || !songId || !songOpen || readOnly || away || trying || running || waiting || unsaved || ycLive.status.here.length > 1) return;
+    changed = false;
+    fetch(`api/songs/${encodeURIComponent(songId)}/versions`, { method: "POST", credentials: "same-origin", keepalive: true, headers: { "content-type": "application/json" }, body: "{}" }).catch(() => {});
+  });
+  // Brought back as it was by the phone's own back: what it shows is from before it was left.
+  addEventListener("pageshow", (e) => e.persisted && gone && location.reload());
   let currentFolder = folder;
   // Leaving makes the version of what changed, if nobody stays inside; the song's page shows it.
   async function left(stays) {
     if (!songId || away || !songOpen) return "./";
     const page = `./?project=${encodeURIComponent(songId)}`;
-    if (readOnly) return page;
+    // Looked at and left as it was: what there was stays the current one.
+    if (readOnly || (!changed && !met)) return page;
     setStatus("Creando la versión…");
     if (!stays) await api(`songs/${encodeURIComponent(songId)}/versions`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }).catch((err) => console.warn("version:", err.message));
     return `${page}&left=1`;
@@ -6133,7 +6153,10 @@ globalThis.ycPanels = (() => {
     const said = away && Date.now() >= backAt ? await comeBack() : undefined;
     if (!away) {
       try {
-        if (job.bytes) await upload(job);
+        if (job.bytes) {
+          await upload(job);
+          changed = true;
+        }
         return saved(said);
       } catch (err) {
         if (!isAway(err)) throw err;
@@ -6236,7 +6259,11 @@ globalThis.ycPanels = (() => {
       if (trying) tried = job;
       // Another one here saves the song, with this change in it.
       else if (!ycLive.saves) setStatus("Guardado ✓");
-      else queue(job);
+      else {
+        // The page is going out of sight, maybe for good: kept here too until the cloud has it.
+        if (document.hidden) keepCopy(job);
+        queue(job);
+      }
     },
   };
 
@@ -6740,8 +6767,8 @@ globalThis.ycPanels = (() => {
     <!-- wasm-opt off here: tools/web-dist.sh runs `wasm-opt -O3` itself after Trunk, as OpenPlayground's build does. -->
     
 <script type="module">
-import init, * as bindings from './honeydew-87b1d43ac49bdaf2.js';
-const wasm = await init({ module_or_path: './honeydew-87b1d43ac49bdaf2_bg.wasm' });
+import init, * as bindings from './honeydew-fca60c507a46ef09.js';
+const wasm = await init({ module_or_path: './honeydew-fca60c507a46ef09_bg.wasm' });
 
 
 window.wasmBindings = bindings;
@@ -6864,7 +6891,7 @@ dispatchEvent(new CustomEvent("TrunkApplicationStarted", {detail: {wasm}}));
         display: none;
       }
     </style>
-  <link rel="modulepreload" href="./honeydew-87b1d43ac49bdaf2.js" crossorigin="anonymous"><link rel="preload" href="./honeydew-87b1d43ac49bdaf2_bg.wasm.gz" as="fetch" crossorigin="anonymous"></head>
+  <link rel="modulepreload" href="./honeydew-fca60c507a46ef09.js" crossorigin="anonymous"><link rel="preload" href="./honeydew-fca60c507a46ef09_bg.wasm.gz" as="fetch" crossorigin="anonymous"></head>
   <body>
     <canvas id="the_canvas_id"></canvas>
     <p id="unsupported">Honeydew needs a newer browser: Chrome 96, Firefox 113 or Safari 16.4, or later.</p>

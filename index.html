@@ -686,7 +686,7 @@ const ycMac = (() => {
 })();
 </script>
 <script type="importmap">{"imports":{"./snippets/honeydew-472e52edcdb6a1f5/src/content/web.js":"./snippets/honeydew-472e52edcdb6a1f5/src/content/web.js?v=88f9dc9cc889","./snippets/honeydew-472e52edcdb6a1f5/src/recording/web_input.js":"./snippets/honeydew-472e52edcdb6a1f5/src/recording/web_input.js?v=fa04eb9c77e7"}}</script>
-<script>globalThis.ycEngineFile="./honeydew-87b1d43ac49bdaf2";
+<script>globalThis.ycEngineFile="./honeydew-fca60c507a46ef09";
 // "Beats": pages of ready-made drums and melodies, by genre and tempo. The library shows them in its Beats tab
 // (`ycBeats.mount`) and the editor in a sheet over the song (`ycBeats.studio`), so both pages load this file inline
 // (tools/cloud-site.sh). Who may see or change a page is decided by the API (functions/api, "Beats"); this only offers
@@ -4815,20 +4815,18 @@ globalThis.ycPlugins = (() => {
   function useIt(p = view.preset) {
     hush();
     voiceStop();
-    if (tools.pane) return tools.sheet(`Usar ${p.name}`, (box, close) => {
-      const go = (fresh) => async () => {
-        close();
+    if (tools.pane) {
+      const go = (fresh, into) => async () => {
         tools.toast("Preparando…", 4000);
         try {
-          await tools.pane({ name: p.name, source: p.source, fresh, files: p.presetHash ? await mappedFiles(p) : await bytesOf(p) });
+          await tools.pane({ name: p.name, source: p.source, fresh, into, files: p.presetHash ? await mappedFiles(p) : await bytesOf(p) });
         } catch (err) {
           tools.toast(err.message, 4000);
         }
       };
-      tools.item(box, "En la canción abierta", go(false));
-      tools.item(box, "En una canción nueva", go(true));
-      tools.item(box, "Cancelar", close);
-    });
+      // In the library no song is open.
+      return songs(`Usar ${p.name}`, [["＋  Canción nueva", go(true)]], (s) => go(false, s.id)());
+    }
     const go = (id) => { location.href = `studio.html?song=${enc(id)}&plugin=${enc(p.id)}`; };
     songs(`Usar ${p.name}`, [["＋  Canción nueva", async () => {
       try {
@@ -5976,7 +5974,8 @@ globalThis.ycProjects = (() => {
     await T.api("photo", { method: "PUT", json: { picture } });
     T.state.user.photo = picture;
     me();
-    T.toast("Foto guardada ✓ Tus canciones nuevas la llevan de portada", 4000);
+    T.toast("Foto guardada ✓ Es la portada de tus canciones sin foto propia", 4000);
+    T.load();
     return true;
   }
   const me = () => document.getElementById("me").replaceChildren(T.state.away ? "Mi Drive" : face(T.state.user));
@@ -5997,6 +5996,7 @@ globalThis.ycProjects = (() => {
 
   // ---- The audio of a version ----
   const SILENT = "silent"; // said by the engine, and kept as a version's audio
+  const LACKS = "plugins"; // it plays plugins that are not here
   const NOTHING = "No tiene nada que se escuche todavía";
   const onWay = new Set(); // those of `made` still on their way
   let kept = null; // the last one on its way to the cloud
@@ -6018,13 +6018,16 @@ globalThis.ycProjects = (() => {
         await m.default({ module_or_path: bytes });
         return m;
       };
-      onmessage = async ({ data: { id, file, paths, sounds } }) => {
+      onmessage = async ({ data: { id, file, paths, sounds, whole } }) => {
+        let lacks = "";
         try {
           const m = await (mod ??= load());
+          lacks = m.lacks_plugins?.(file) ?? "";
+          if (lacks && whole) return postMessage({ id, error: "plugins", lacks });
           let said = 0;
           const out = m.render_song(file, paths, sounds, (p) => { if (p - said > 0.02) postMessage({ id, progress: (said = p) }); });
-          postMessage({ id, out }, [out.buffer]);
-        } catch (err) { postMessage({ id, error: String(err?.message ?? err) }); }
+          postMessage({ id, out, lacks }, [out.buffer]);
+        } catch (err) { const error = String(err?.message ?? err); postMessage({ id, error: lacks && error === "silent" ? "plugins" : error, lacks }); }
       };`;
     worker = new Worker(URL.createObjectURL(new Blob([code], { type: "text/javascript" })), { type: "module" });
     worker.onmessage = ({ data }) => {
@@ -6034,7 +6037,7 @@ globalThis.ycProjects = (() => {
       waiting.delete(data.id);
       // Its memory never shrinks: with nothing left to make it goes.
       if (!waiting.size) { worker.terminate(); worker = null; }
-      data.out ? job.resolve(data.out) : job.reject(new Error(data.error === SILENT ? SILENT : `No se pudo tocar esta versión (${data.error})`));
+      data.out ? job.resolve(data) : job.reject(Object.assign(new Error([SILENT, LACKS].includes(data.error) ? data.error : `No se pudo tocar esta versión (${data.error})`), { lacks: data.lacks }));
     };
     worker.onerror = () => {
       for (const job of waiting.values()) job.reject(new Error("No se pudo tocar esta versión en este navegador"));
@@ -6044,14 +6047,16 @@ globalThis.ycProjects = (() => {
     };
     return worker;
   }
-  const render = (file, paths, sounds, progress) => new Promise((resolve, reject) => {
+  const render = (file, paths, sounds, progress, whole) => new Promise((resolve, reject) => {
     const id = ++jobs;
     waiting.set(id, { resolve, reject, progress });
-    engine().postMessage({ id, file, paths, sounds });
+    engine().postMessage({ id, file, paths, sounds, whole });
   });
   // One at a time: a phone does not hold two.
   let last = Promise.resolve();
-  function audioOf(song, v, progress = () => {}) {
+  // `whole`: not one that would lack plugins that only its computer has; asked to play, it sounds without them, and that
+  // is never kept as the version's audio: the Mac makes it.
+  function audioOf(song, v, progress = () => {}, whole = false) {
     const key = `${song.id}/${v.id}`;
     if (!made.has(key)) {
       const work = (async () => {
@@ -6072,14 +6077,16 @@ globalThis.ycProjects = (() => {
         const sounds = await ycLib.each(version.sounds, 4, (s) => ycLib.getBlob(s.hash).then((b) => new Uint8Array(b), () => null));
         const there = version.sounds.map((s, i) => [s.path, sounds[i]]).filter(([, b]) => b);
         const keeps = song.access !== "read" && !v.id.startsWith("copy-");
-        const out = await render(file, there.map(([p]) => p), there.map(([, b]) => b), progress).catch(async (err) => {
+        const { out, lacks } = await render(file, there.map(([p]) => p), there.map(([, b]) => b), progress, whole).catch(async (err) => {
+          if (err.message === LACKS && !whole) throw new Error(`Usa ${err.lacks}, que solo está en la computadora. Abre YC Studio ahí y se graba sola.`);
           if (err.message !== SILENT) throw err;
           if (there.length < version.sounds.length) throw new Error("No se pudieron bajar los sonidos de esta versión");
           if (keeps) await T.api(`${base}/audio`, { method: "PUT", json: { hash: SILENT } }).catch(console.error);
           v.audio = SILENT;
           throw new Error(NOTHING);
         });
-        if (keeps) kept = keepAudio(base, v, out).catch(console.error);
+        v.lacks = lacks;
+        if (keeps && !lacks) kept = keepAudio(base, v, out).catch(console.error);
         return out;
       })();
       last = work;
@@ -6121,7 +6128,7 @@ globalThis.ycProjects = (() => {
         v.id ??= (await T.api(`songs/${enc(s.id)}/versions`, { method: "POST", json: { first: true } })).id;
         if (!v.id) continue;
         if (open?.id === s.id) await show(s.id, { fresh: true });
-        await audioOf({ id: s.id, access: "own" }, v);
+        await audioOf({ id: s.id, access: "own" }, v, undefined, true);
         await kept;
         if (!P.song) made.delete(`${s.id}/${v.id}`);
       } catch (err) {
@@ -6147,10 +6154,43 @@ globalThis.ycProjects = (() => {
     document.body.classList.toggle("pj-plays", Boolean(v));
     if (v) {
       small.replaceChildren(dress(el("span", "pj-cover"), P.song), text(P.song.name, P.busy ? making() : versionName(v)), playRound());
-      if ("mediaSession" in navigator) navigator.mediaSession.metadata = new MediaMetadata({ title: P.song.name, artist: versionName(v) });
+      announce();
     }
     whole?.draw();
     for (const fn of listeners) fn();
+  }
+  // What the phone's lock screen shows: the song, who makes it, and its cover.
+  let announced = "";
+  function announce() {
+    if (!("mediaSession" in navigator)) return;
+    const { song } = P;
+    const people = open?.song?.id === song.id && open.people?.length ? open.people : [{ username: song.owner, owner: 1 }];
+    const artist = [...people].sort((a, b) => (b.owner ?? 0) - (a.owner ?? 0)).map((p) => p.username).filter(Boolean).join(", ");
+    const now = JSON.stringify([song.id, song.name, song.cover, artist]);
+    if (now === announced) return;
+    announced = now;
+    const tell = (artwork) => { navigator.mediaSession.metadata = new MediaMetadata({ title: song.name, artist, artwork }); };
+    tell([]);
+    artworkOf(song).then((src) => now === announced && tell([{ src, sizes: "512x512", type: "image/jpeg" }]), console.warn);
+  }
+  // The song's cover as a file of its own, as the phone asks for it without the session; with none, its color and letter.
+  async function artworkOf(s) {
+    const c = Object.assign(document.createElement("canvas"), { width: 512, height: 512 });
+    const g = c.getContext("2d");
+    const colors = T.colors[(s.color ?? 0) % T.colors.length].match(/#[0-9a-f]{3,8}/gi) ?? ["#e0294a"];
+    const fill = g.createLinearGradient(0, 0, 512, 512);
+    colors.forEach((color, i) => fill.addColorStop(i / Math.max(1, colors.length - 1), color));
+    g.fillStyle = fill;
+    g.fillRect(0, 0, 512, 512);
+    const img = s.cover && Object.assign(new Image(), { src: `api/pictures/${enc(s.cover)}` });
+    if (img && (await img.decode().then(() => true, () => false))) {
+      const side = Math.min(img.naturalWidth, img.naturalHeight);
+      g.drawImage(img, (img.naturalWidth - side) / 2, (img.naturalHeight - side) / 2, side, side, 0, 0, 512, 512);
+    } else {
+      Object.assign(g, { fillStyle: "#fff", font: "800 260px Inter, system-ui, sans-serif", textAlign: "center", textBaseline: "middle" });
+      g.fillText(letter(s.name), 256, 268);
+    }
+    return c.toDataURL("image/jpeg", 0.9);
   }
   const making = () => (P.percent ? `Preparando el audio… ${Math.round(P.percent * 100)}%` : "Preparando el audio…");
   const playRound = () => round(P.busy ? "wait" : audio.paused ? "play" : "pause", audio.paused ? "Tocar" : "Pausar", (e) => { e.stopPropagation(); toggle(); });
@@ -6183,6 +6223,7 @@ globalThis.ycProjects = (() => {
       P.busy = false;
       await audio.play().catch(() => {}); // the button is there
       shown();
+      if (list[at].lacks) T.toast(`Suena sin ${list[at].lacks}, que solo está en la computadora. Abre YC Studio ahí y se graba completa.`, 7000);
     } catch (err) {
       if (asked !== P.asked) return;
       stop();
@@ -6287,7 +6328,7 @@ globalThis.ycProjects = (() => {
       const { id: first } = await T.api(`songs/${enc(id)}/versions`, { method: "POST", json: { first: true } }).catch(() => ({}));
       if (first && open === mine) return show(id, { fresh });
     }
-    if (now && !now.audio && now.ext === "flm") { audioOf(song, now).then(draw, draw); draw(); } // ready for the first tap
+    if (now && !now.audio && now.ext === "flm") { audioOf(song, now, undefined, true).then(draw, draw); draw(); } // ready for the first tap
     if (mine.people.length > 1 || mine.song.edited) inside(mine.song).then((here) => { if (open === mine && here.length) { mine.inside = here; draw(); } });
     if (!fresh) await askRecover(mine.song, mine.versions);
   }
@@ -6305,12 +6346,31 @@ globalThis.ycProjects = (() => {
   });
   // A song on its way to the Mac's editor: how far it is.
   const way = el("div", "pj-opening hidden");
-  function opening(words) {
+  let closing = null; // the song the Mac app is still closing: it was not left behind
+  function opening(words, id = null) {
+    closing = id;
     if (!way.isConnected) document.body.append(way);
     way.replaceChildren(el("i", "pj-wait"), words);
     way.classList.toggle("hidden", !words);
   }
-  const openStudio = (song) => { stop(); T.openSong(song.id); };
+  // A song with something to recover asks first, each time, until one of the two is picked.
+  const openStudio = async (song) => {
+    stop();
+    try {
+      if (song.edited && !T.state.away) {
+        const data = await T.api(`songs/${enc(song.id)}/versions`);
+        if (await askRecover(data.song, data.versions)) return;
+      }
+    } catch (err) {
+      console.warn("recover:", err.message); // what is there opens
+    }
+    T.openSong(song.id);
+  };
+  // The Mac app closed this one: what shows of it is from before.
+  function left(id) {
+    if (open?.id === id) show(id, { fresh: true });
+    else if (!open && ["mine", "folders"].includes(T.state.tab)) T.load();
+  }
 
   function draw() {
     if (!open?.song) return;
@@ -6465,34 +6525,62 @@ globalThis.ycProjects = (() => {
       return [];
     }
   }
-  const asked = (song) => sessionStorage.getItem(`ycAsked:${song.id}`) === String(song.edited);
+  // True once it asks. Closing the sheet picks nothing: the notice stays in the library (`waits`).
   async function askRecover(song, versions) {
-    if (!song.edited || !editable(song) || !song.size) return;
+    if (!song.edited || !editable(song) || !song.size || song.id === closing) return false;
     const here = await inside(song);
     if (open?.id === song.id) { open.inside = here; draw(); }
-    if (here.length || asked(song)) return;
+    if (here.length || song.id === closing) return false;
     const base = `songs/${enc(song.id)}/versions`;
     // With no version before, there is nothing to choose: it is kept.
-    if (!versions.length) { await T.api(base, { method: "POST", json: {} }); if (open?.id === song.id) await show(song.id, { fresh: true }); return; }
-    sessionStorage.setItem(`ycAsked:${song.id}`, String(song.edited));
+    if (!versions.length) { await T.api(base, { method: "POST", json: {} }); if (open?.id === song.id) await show(song.id, { fresh: true }); return false; }
+    if (document.querySelector(".pj-recover")) return true;
     T.sheet(null, (box, close) => {
       const cover = dress(el("div", "pj-cover pj-mid"), song);
+      box.classList.add("pj-recover");
       box.append(cover, el("h2", "pj-center", `¿Recuperar «${song.name}»?`), el("p", "pj-dim pj-center", `Se cerró sin salir del studio: ${when(song.edited).replace(/^H/, "h").replace(/^A/, "a")}. Tenemos guardado hasta tu último cambio.`));
       const act = el("div", "pj-acts");
-      const go = (fn) => run(async () => { close(); await T.api(base, { method: "POST", json: {} }); await fn(); });
+      const go = (fn) => run(async () => { close(); await fn(); });
       act.append(
-        el("button", "pj-go", "Recuperar y seguir", go(() => openStudio(song))),
+        el("button", "pj-go", "Recuperar y seguir", go(async () => {
+          // The version is for the history; the changes are in the song already.
+          await T.api(base, { method: "POST", json: {} }).catch((err) => console.warn("version:", err.message));
+          T.openSong(song.id);
+        })),
         el("button", "pj-pill", "Usar la última versión", go(async () => { await T.api(`${base}/${enc(versions[0].id)}/restore`, { method: "POST" }); globalThis.ycPane?.restored(song.id); T.toast("Volviste a la última versión ✓"); await show(song.id); })),
+        el("button", "pj-link", "Ahora no", () => { close(); T.load(); }),
       );
       box.append(act, el("p", "pj-dim pj-center", "Escojas lo que escojas, el respaldo queda en el historial de versiones."));
     });
+    return true;
   }
+  // The songs that were left like that by this user, the last one first.
+  const forgotten = (songs) => songs.filter((s) => s.edited && s.size && s.by === T.state.user.username && s.id !== closing && editable(s)).sort((a, b) => b.edited - a.edited);
+  // The notice over the library's list, for as long as nothing is picked.
+  function waits(songs) {
+    return forgotten(songs).map((s) => {
+      const line = el("div", "pj-waits");
+      const go = run(async () => {
+        const { song, versions } = await T.api(`songs/${enc(s.id)}/versions`);
+        if (await askRecover(song, versions)) return;
+        const here = await inside(song);
+        if (here.length) T.toast(`Está abierta en el studio: ${here.join(", ")}`, 4000);
+        else T.load();
+      });
+      const says = text(`«${s.name}» se cerró sin salir`, `Tus cambios están guardados, ${when(s.edited).replace(/^H/, "h").replace(/^A/, "a")}`);
+      line.append(dress(el("span", "pj-cover"), s), says, el("button", "pj-pill", "Ver", go));
+      return line;
+    });
+  }
+  const settled = new Set();
   // On coming back to the library: the last song that was left like that by this user.
   async function lookBack(songs) {
-    const s = songs.filter((s) => s.edited && s.by === T.state.user.username && !asked(s)).sort((a, b) => b.edited - a.edited)[0];
-    if (!s || open || Date.now() - s.edited > 7 * 86400_000) return;
+    const [s] = forgotten(songs);
+    if (!s || open) return;
     const { song, versions } = await T.api(`songs/${enc(s.id)}/versions`);
-    if (!open) await askRecover(song, versions);
+    if (open || (await askRecover(song, versions)) || versions.length || settled.has(s.id)) return;
+    settled.add(s.id); // it was kept without asking: the notice goes, and the next one has its turn
+    T.load();
   }
 
   // ---- The user's own page ----
@@ -6509,8 +6597,9 @@ globalThis.ycProjects = (() => {
         b.append(text(title, sub), el("i", "", null, null, "next"));
         return b;
       };
-      page.replaceChildren(head, who, el("p", "pj-dim", "Tu foto es la portada de tus canciones nuevas. En cada canción la puedes cambiar."),
+      page.replaceChildren(head, who, el("p", "pj-dim", "Tu foto es la portada de las canciones que no tienen una propia. En cada canción la puedes cambiar."),
         line("drive", "Google Drive", "Canciones, sonidos y plugins", T.googleSheet),
+        ...(globalThis.ycPane?.open ? [line("send", "Discord", "Que tus amigos oigan tu studio en vivo", () => ycPane.discord())] : []),
         line("bin", "Papelera", "Lo que borras se queda 30 días", T.openBin),
         el("button", "pj-pill pj-out", "Cerrar sesión", T.logout));
     };
@@ -6530,11 +6619,12 @@ globalThis.ycProjects = (() => {
   .pj-dim { color: var(--dim); font-size: 14px; margin: 8px 0; } .pj-link { background: none; padding: 0; font: inherit; font-weight: 700; color: var(--text); } .pj-center { text-align: center; margin-inline: 24px; } .pj-live { color: #4ecb8b; font-size: 14px; font-weight: 600; margin: 0 0 8px; }
   .pj-row { display: flex; align-items: center; gap: 13px; min-height: 72px; } .pj-row .pj-cover { width: 54px; height: 54px; } .pj-cover i { grid-area: 1 / 1; z-index: 1; display: grid; } .pj-row .pj-cover img { filter: brightness(.6); }
   .pj-mini { position: fixed; z-index: 15; left: 10px; right: 10px; bottom: calc(80px + env(safe-area-inset-bottom)); max-width: 680px; margin: auto; display: flex; align-items: center; gap: 12px; background: #232730; border-radius: 16px; padding: 9px; box-shadow: 0 8px 30px rgba(0,0,0,.45); cursor: pointer; } .pj-mini .pj-cover { width: 42px; height: 42px; border-radius: 9px; } .pj-mini b { font-size: 14.5px; }
-  .pj-whole { z-index: 17; display: flex; flex-direction: column; padding-bottom: calc(22px + env(safe-area-inset-bottom)); } .pj-whole .pj-head b { flex: 1; text-align: center; font-size: 15px; } .pj-whole > .pj-cover { width: min(100%, 46vh); aspect-ratio: 1; margin: 8px auto 18px; font-size: 120px; border-radius: 18px; } .pj-whole .pj-line b { font-size: 20px; } .pj-whole .pj-dim { text-align: center; } .pj-whole .pj-go { width: 100%; margin-top: auto; flex: none; }
+  .pj-whole { z-index: 17; display: flex; flex-direction: column; padding-bottom: calc(22px + env(safe-area-inset-bottom)); } .pj-whole .pj-head b { flex: 1; text-align: center; font-size: 15px; } .pj-whole > .pj-cover { --side: max(96px, min(calc(100vw - 36px), calc(100vh - 430px), 46vh, 420px)); width: var(--side); height: var(--side); margin: 8px auto 18px; font-size: 120px; border-radius: 18px; } .pj-whole .pj-line b { font-size: 20px; } .pj-whole .pj-dim { text-align: center; } .pj-whole .pj-go { width: 100%; margin-top: auto; flex: none; }
   .pj-whole input { width: 100%; height: 28px; margin: 6px 0 0; appearance: none; -webkit-appearance: none; background: none; } .pj-whole input::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: linear-gradient(90deg, #fff var(--at, 0%), #3a3f49 0); } .pj-whole input::-webkit-slider-thumb { -webkit-appearance: none; width: 16px; height: 16px; margin-top: -6px; border-radius: 50%; background: #fff; } .pj-times { display: flex; justify-content: space-between; color: var(--dim); font-size: 13px; font-variant-numeric: tabular-nums; }
   .pj-opening { position: fixed; z-index: 60; left: 50%; top: 42%; transform: translate(-50%, -50%); display: flex; align-items: center; gap: 14px; background: #232730; border-radius: 16px; padding: 18px 24px; box-shadow: 0 8px 30px rgba(0,0,0,.5); font-size: 17px; font-weight: 600; white-space: nowrap; pointer-events: none; } .pj-opening.hidden { display: none; }
   .pj-keys { display: flex; justify-content: center; align-items: center; gap: 36px; margin: 14px 0; } .pj-keys .pj-round { width: 56px; height: 56px; } .pj-keys .big { width: 76px; height: 76px; background: #f2f4f7; color: #0f1115; } .pj-keys .big svg { width: 30px; height: 30px; }
   .pj-wait { width: 20px; height: 20px; border-radius: 50%; border: 3px solid currentColor; border-right-color: transparent; animation: pj-turn .8s linear infinite; display: block; } @keyframes pj-turn { to { transform: rotate(1turn); } }
+  .pj-waits { display: flex; align-items: center; gap: 12px; background: #3a2028; border: 1px solid #e0294a; border-radius: 16px; padding: 10px 12px; margin: 8px 0 12px; } .pj-waits .pj-pill { border: 0; flex: none; } .pj-waits .pj-cover { width: 42px; height: 42px; } .pj-waits .pj-text b { white-space: normal; } .pj-acts .pj-link { min-height: 40px; }
   .pj-mid { width: 72px; height: 72px; margin: 12px auto; font-size: 30px; border-radius: 14px; } .pj-acts { display: grid; gap: 10px; padding: 8px 18px; } .pj-acts button { border: 0; }
   .pj-who, .pj-set { display: flex; align-items: center; gap: 14px; width: 100%; background: none; text-align: left; padding: 8px 0; color: inherit; } .pj-who b { font-size: 20px; } .pj-set { background: var(--card); border-radius: 16px; padding: 14px; margin-top: 10px; } .pj-set i { color: var(--dim); display: grid; } .pj-out { margin-top: 22px; color: #ff6f88; }
   .sheet button.item svg { flex: none; } body.pj-plays { padding-bottom: calc(170px + env(safe-area-inset-bottom)); }
@@ -6546,7 +6636,7 @@ globalThis.ycProjects = (() => {
       document.head.append(el("style", "", css));
       document.body.append(small);
     },
-    when, show, me, join, lookBack, hearAll, heard, opening, account, coverSheet, dress, face, stop, isOpen: () => Boolean(open), refresh: () => open && show(open.id),
+    when, show, left, openStudio, waits, me, join, lookBack, hearAll, heard, opening, account, coverSheet, dress, face, stop, isOpen: () => Boolean(open), refresh: () => open && show(open.id),
     close: () => { if (open) { open.el.remove(); open = null; history.replaceState(null, "", "./"); } document.querySelectorAll(".pj-page").forEach((page) => page.remove()); whole = null; },
     gone: (id) => { if (P.song?.id === id) stop(); if (open?.id === id) hide(); },
   };
@@ -7083,6 +7173,7 @@ globalThis.ycProjects = (() => {
       li.textContent = label;
       list.append(li);
     };
+    if (state.tab === "mine" && !state.away) list.append(...ycProjects.waits(data.songs));
     const hasSongs = data.folders.length || data.songs.length;
     const hasSounds = data.soundFolders.length || data.sounds.length;
     if (data.shared && hasSongs && hasSounds) section("Canciones");
@@ -8085,7 +8176,7 @@ globalThis.ycProjects = (() => {
     const mine = s.owner_id === state.user.id;
     const canEdit = mine || s.can_edit || state.data?.access === "edit" || state.data?.access === "own";
     sheet(s.name, (box, close) => {
-      item(box, "Abrir en el Studio", () => openSong(s.id));
+      item(box, "Abrir en el Studio", () => { close(); ycProjects.openStudio(s); });
       if (state.away) return item(box, "Cancelar", close);
       if (canEdit) item(box, "Renombrar", () => {
         close();
@@ -8349,6 +8440,7 @@ globalThis.ycProjects = (() => {
   });
   $("me").addEventListener("click", () => state.away || ycProjects.account());
   async function logout() {
+    if (globalThis.ycPane?.open) return ycPane.logout();
     await api("logout", { method: "POST" }).catch(() => {});
     location.href = "./";
   }
@@ -8542,10 +8634,10 @@ globalThis.ycProjects = (() => {
       tab: (tab) => say({ tab }),
       asked: (n) => say({ asked: n }),
       // A preset for a song of the app: its files, the main one first.
-      plugin: async ({ name, source, fresh, channel, files }) => {
+      plugin: async ({ name, source, fresh, into, channel, files }) => {
         const packed = [];
         for (const f of files) packed.push([f.path, await encode(new Blob([f.bytes]))]);
-        say({ plugin: { name, source, fresh, channel, files: packed } });
+        say({ plugin: { name, source, fresh, into, channel, files: packed } });
       },
       newSong: async (name, file) => say({ song: name, beat: await encode(file) }),
       // Whether this app puts a beat in a song it is told of.
@@ -8554,18 +8646,23 @@ globalThis.ycProjects = (() => {
       // Opens a song in the app's editor; null where the app does not know how.
       open: params.has("all") ? (id, voice) => say({ open: id, voice }) : null,
       // The song it opens is on its way: how far, or "" once it is there or did not come.
-      opening: (words) => ycProjects.opening(words),
+      // `closing`: the id of the one the app is closing.
+      opening: (words, closing) => ycProjects.opening(words, closing),
+      // That song closed, with all it had in the cloud.
+      left: (id) => ycProjects.left(id),
+      logout: () => say({ logout: true }),
+      discord: () => say({ discord: true }),
       create: (what) => say({ create: what }),
       restored: (id) => say({ restored: id }),
       save: async (blob, name) => say({ save: [name, await encode(blob)] }),
       away: () => say({ away: true }),
-      project: (id) => ycProjects.show(id, { fresh: true }),
+      project: (id) => { if (state.tab !== "mine") openTab("mine"); ycProjects.show(id, { fresh: true }); },
       // This Mac makes the audio of that song's version, or is done with it.
       heard: (id, version) => ycProjects.heard(id, version),
       // The account has more plugins than the page knows of.
       changed() { ycPanels.changed(); if (state.kind === "plugins") load(); },
       show: (tab) => (state.tab === tab ? ["requests", "plugins"].includes(tab) && load() : openTab(tab)),
-      quiet: () => { ycBeats.stop(); ycPlugins.stop(); },
+      quiet: () => { ycBeats.stop(); ycPlugins.stop(); ycProjects.stop(); },
       // What `src/app/beats.rs` (`export`) says the song plays; `files`: its samples, [path, base64].
       studio(song, files) {
         clearInterval(watch);
