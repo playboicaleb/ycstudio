@@ -402,6 +402,8 @@ Songs in the user's Drive too (2026-12-28): `cloud/functions/_songs.js`, `api/aw
     previewed and recorded. `plugins.in_song`: the label "Grabado en canción", which nothing takes away. An account's old
     map of a whole plugin no longer goes over a recording (`maps::link`). Only Purity tells its preset's name here.
     Tried with Surge XT on Linux, not with Purity on the Mac.
+6y17. DONE Covers no longer blink (`dress` keeps the one that shows, and loaded pictures), the whole player's times are apart
+    from its bar, and its line says which version plays (2027-01-01). Site only.
 
 ## Task details
 
