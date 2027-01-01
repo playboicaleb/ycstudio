@@ -719,7 +719,7 @@ fn at_beat_0_the_play_box_takes_the_taps_over_the_snap_button_in_the_playlist_an
 }
 
 /// In the playlist the disc is the playhead knob; where it covers the Snap button it takes the touches (a tap plays).
-/// Faded out while playing it takes none (`timeline::knob_shown`): the button has them.
+/// It does while playing too (a tap pauses).
 #[test]
 fn over_the_snap_button_the_playlists_playhead_knob_takes_the_tap_while_it_shows() {
     let mut rig = Rig::with_synth();
@@ -738,8 +738,8 @@ fn over_the_snap_button_the_playlists_playhead_knob_takes_the_tap_while_it_shows
         rig.frame(vec![egui::Event::PointerGone]);
     }
     rig.click(both.center());
-    assert!(rig.app.main_screen.playing);
-    assert_eq!(rig.app.main_screen.snap.on, !snap);
+    assert!(!rig.app.main_screen.playing);
+    assert_eq!(rig.app.main_screen.snap.on, snap);
 }
 
 // ---- TK: two-keyboard mode and the panel height ----

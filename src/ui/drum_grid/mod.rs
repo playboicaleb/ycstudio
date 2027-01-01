@@ -566,8 +566,9 @@ impl DrumGridView {
         let x = (self.knob).line_x(ui, cx.m, &at, end, axis.x(drawn.unwrap_or(0.0)));
         timeline::playhead_line(&line, l.grid(), x, cx);
         self.knob.armed = self.armed;
-        let shown = timeline::knob_shown(self.playing, self.row.showing());
-        match (self.knob).show(ui, id().with("knob"), ruler, x, shown, cx) {
+        self.knob.playing = self.playing;
+        self.knob.row = self.row.showing();
+        match (self.knob).show(ui, id().with("knob"), ruler, x, true, cx) {
             Some(KnobGesture::Tap) => action = Some(StepAction::Play),
             Some(KnobGesture::Drop(x)) => {
                 let tick = self.knob.drop_tick(ui, &at, end, x) as u32;

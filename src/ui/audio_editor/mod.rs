@@ -881,8 +881,9 @@ impl AudioEditor {
         // The playhead knob over them all, the Snap button too, which it overhangs at beat 0 (the playhead line's
         // z-order), and whose touches it takes there while it shows, as the playlist's.
         self.knob.armed = t.armed;
-        let shown = timeline::knob_shown(t.playing, self.row.showing());
-        match (self.knob).show(ui, id.with("knob"), f.time, x, shown, cx) {
+        self.knob.playing = t.playing;
+        self.knob.row = self.row.showing();
+        match (self.knob).show(ui, id.with("knob"), f.time, x, true, cx) {
             Some(KnobGesture::Tap) => out.push(Action::Play),
             Some(KnobGesture::Drop(x)) => {
                 let tick = self.knob.drop_tick(ui, &ruler, loop_ticks - 1.0, x) as u32;

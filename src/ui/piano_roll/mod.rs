@@ -911,8 +911,9 @@ impl PianoRoll {
         // The playhead knob over them all: above the Snap button, which it overhangs at beat 0, and takes the touches
         // there while it shows, as the playlist's.
         self.knob.armed = opts.armed;
-        let shown = timeline::knob_shown(opts.playing, self.row.showing());
-        match (self.knob).show(ui, id.with("knob"), bars, x, shown, cx) {
+        self.knob.playing = opts.playing;
+        self.knob.row = self.row.showing();
+        match (self.knob).show(ui, id.with("knob"), bars, x, true, cx) {
             Some(KnobGesture::Tap) => actions.push(PianoRollAction::Play),
             Some(KnobGesture::Drop(x)) => {
                 let tick = self.knob.drop_tick(ui, &at, loop_ticks - 1.0, x) as u32;

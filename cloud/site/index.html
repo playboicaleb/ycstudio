@@ -673,6 +673,7 @@
     if (state.tab === "mine" && !state.away && !state.looked) {
       state.looked = true;
       ycProjects.lookBack(state.data.songs).catch(() => {});
+      ycProjects.hearAll().catch(() => {});
     }
     render();
   }

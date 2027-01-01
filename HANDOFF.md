@@ -304,6 +304,12 @@ Songs in the user's Drive too (2026-12-28): `cloud/functions/_songs.js`, `api/aw
   new page, rename), rows instead of cards, favourites as a chip and in the beat's menu, one "+ Beat nuevo". "Crear" with
   icons and a single "Importar". "Solicitudes" is a page with a way back. The accent is `#e0294a` everywhere.
 
+6y2. DONE Quick changes after Bugs 2 (2026-12-31). Songs nobody heard yet are rendered one after another while the library is
+   open (`hearAll` in `cloud/site/projects.js`, `GET unheard`, `POST songs/:id/versions {first: true}` for those from before
+   there were versions); one where nothing sounds keeps `song_versions.audio = 'silent'` and says so. The play box on
+   the playhead stays while playing, with a pause sign (`timeline::PlayheadKnob`). The Mac looks for a new build every 15
+   minutes, and the library's page leaves room for its notice.
+
 ## Task details
 
 ### 5. "Canción desde un beat"

@@ -837,7 +837,7 @@ fn a_ruler_tap_seeks_to_the_snapped_tick() {
 fn continuous_scrolling_keeps_the_playhead_a_quarter_in_while_playing_a_loop_longer_than_the_view()
 {
     let (_, text, _, _) = colors();
-    // The playhead's line (its play box fades out while playing, `timeline::knob_shown`): `text`, narrower than U.
+    // The playhead's line (its play box stays): `text`, narrower than U.
     let handle = |rig: &Rig| {
         (rig.rects(text).into_iter())
             .find(|r| r.width() < 32.0 && r.top() < TOP && r.bottom() > TOP + V)
@@ -1134,13 +1134,10 @@ fn while_following_a_ruler_tap_still_moves_the_playhead_but_takes_no_range() {
     following(&mut rig, 1280);
     // The view's left is 10 − 7.8125/4 beats: tick 1030 sits on the grid's left edge.
     assert_eq!(rig.view().left, 10.0 - 7.8125 / 4.0);
-    // The play box fades out while playing (a fifth of the way a frame); at alpha 0 it takes no touch.
-    for _ in 0..40 {
-        rig.frame(vec![]);
-    }
-    rig.tap(pos2(GRID_X + 250.0 + 70.0, 24.0));
-    // Tick 1280 + 70 on the 32-tick grid; the app stops the playing transport instead.
-    assert_eq!(rig.seeks, [1344]);
+    // Right of the play box, which takes the touches on it.
+    rig.tap(pos2(GRID_X + 250.0 + 134.0, 24.0));
+    // Tick 1280 + 134 on the 32-tick grid; the app stops the playing transport instead.
+    assert_eq!(rig.seeks, [1408]);
     // A long press takes no range, and its release seeks nothing.
     rig.hold(pos2(GRID_X + 300.0, 24.0));
     rig.move_to(pos2(GRID_X + 400.0, 24.0));
@@ -1396,10 +1393,9 @@ fn a_press_held_over_a_focus_loss_adds_no_point_moves_none_and_shows_no_paste() 
     assert_eq!(rig.edits, 0);
 }
 
-/// The play box fades as the drum editor's (`timeline::knob_shown`, through `timeline::PlayheadKnob`): out while
-/// playing, so that only the line shows, and back in once stopped.
+/// The play box stays while the transport plays (`timeline::PlayheadKnob`).
 #[test]
-fn the_play_box_fades_out_while_playing_and_back_in_stopped() {
+fn the_play_box_stays_while_playing() {
     let (_, _, menu, _) = colors();
     let mut rig = Rig::new(&[p(0, 0)]);
     let disc = |rig: &Rig| {
@@ -1408,12 +1404,12 @@ fn the_play_box_fades_out_while_playing_and_back_in_stopped() {
             .map(|b| b.fill)
     };
     rig.opts.playhead = 128;
-    for (playing, fill) in [(false, Some(menu)), (true, None), (false, Some(menu))] {
+    for playing in [false, true, false] {
         rig.opts.playing = playing;
         for _ in 0..40 {
             rig.frame(vec![]);
         }
-        assert_eq!(disc(&rig), fill, "playing {playing}");
+        assert_eq!(disc(&rig), Some(menu), "playing {playing}");
     }
 }
 

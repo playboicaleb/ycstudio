@@ -237,10 +237,9 @@ fn the_playhead_line_shows_stopped_and_playing() {
     }
 }
 
-/// The play box fades as the drum editor's (`timeline::knob_shown`, through `timeline::PlayheadKnob`): out while
-/// playing, so that only the line shows, and back in once stopped.
+/// The play box stays while the transport plays (`timeline::PlayheadKnob`).
 #[test]
-fn the_play_box_fades_out_while_playing_and_back_in_stopped() {
+fn the_play_box_stays_while_playing() {
     let menu = crate::theme::theme_by_id(0).colors.menu_fill.to_color32();
     let mut rig = Rig::new(song(), None);
     let disc = |rig: &Rig| {
@@ -248,7 +247,7 @@ fn the_play_box_fades_out_while_playing_and_back_in_stopped() {
             .next()
             .map(|b| b.fill)
     };
-    for (playing, fill) in [(false, Some(menu)), (true, None), (false, Some(menu))] {
+    for playing in [false, true, false] {
         rig.t = Transport {
             tick: 128,
             playing,
@@ -257,7 +256,7 @@ fn the_play_box_fades_out_while_playing_and_back_in_stopped() {
         for _ in 0..40 {
             rig.run(vec![]);
         }
-        assert_eq!(disc(&rig), fill, "playing {playing}");
+        assert_eq!(disc(&rig), Some(menu), "playing {playing}");
     }
 }
 

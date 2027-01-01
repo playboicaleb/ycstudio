@@ -1112,6 +1112,18 @@ test("a song's versions, link, cover and photo", async () => {
   const first = await leave();
   assert.equal((await meta()).edited, null);
   assert.equal(await leave(), first);
+  // Nobody heard it yet; with nothing that sounds it says so once, and an audio takes its place.
+  const unheard = async () => (await ok(await ana("GET", "unheard"))).songs.filter((s) => s.id === id).map((s) => s.version);
+  assert.deepEqual(await unheard(), [first]);
+  await ok(await ana("PUT", `songs/${id}/versions/${first}/audio`, { hash: "silent" }));
+  assert.deepEqual(await unheard(), []);
+  // From before there were versions: its first one, once, as old as the song.
+  const old = await makeSong(ana, "Vieja", "antes", []);
+  env.DB.db.exec(`UPDATE song_info SET edited = NULL WHERE song_id = '${old}'; UPDATE songs SET updated = 1234 WHERE id = '${old}'`);
+  assert.deepEqual((await ok(await ana("GET", "unheard"))).songs.filter((s) => s.id === old).map((s) => s.version), [null]);
+  const made = await Promise.all([0, 1].map(async () => (await ok(await ana("POST", `songs/${old}/versions`, { first: true }))).id));
+  assert.equal(made[0], made[1]);
+  assert.deepEqual((await ok(await ana("GET", `songs/${old}/versions`))).versions.map((v) => v.created), [1234]);
   // Its link lets bob in, to change it; turned off, it does not work.
   assert.equal((await ok(await ana("GET", `songs/${id}/link`))).link, null);
   const { link } = await ok(await ana("PUT", `songs/${id}/link`, { on: true }));

@@ -265,6 +265,10 @@ impl HoneydewApp {
             }
             return;
         };
+        let at = at.with_max_y(
+            at.bottom()
+                .min(screen.bottom() - crate::app::mac_update::foot()),
+        );
         let zoom = ctx.zoom_factor();
         let bounds = [at.left(), at.top(), at.width(), at.height()].map(|v| v * zoom);
         let tab = cloud.tab;

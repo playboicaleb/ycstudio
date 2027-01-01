@@ -327,12 +327,11 @@ fn a_tap_on_the_playhead_knob_plays() {
     assert!(rig.playing());
     assert_eq!(rig.transport(), ["Play"]);
     assert_eq!(rig.app.main_screen.play_start, 2 * BEAT);
-    // Playing, the knob fades out and, faded, takes no tap, as the drum editor's (`timeline::knob_shown`): the tap is
-    // the ruler's, which stops and goes back to the play-start point.
+    // Playing, it stays, and a tap pauses where the song is.
     rig.fade();
     rig.click(knob(2 * BEAT));
-    assert!(!rig.playing());
-    assert_eq!(rig.transport(), ["Stop", "Seek 256"]);
+    assert!(!rig.playing(), "{:?}", rig.transport());
+    assert_eq!(rig.transport(), ["Stop"]);
 }
 
 #[test]
@@ -353,8 +352,7 @@ fn a_playhead_drag_seeks_to_the_beat_it_lets_go_on_within_the_song() {
     rig.at(5 * BEAT);
     drag(&mut rig, knob(5 * BEAT), ruler(25.0));
     assert_eq!(rig.transport(), ["Seek 2048"]);
-    // Playing, the knob fades out and, faded, takes no drag, as the drum editor's (`timeline::knob_shown`): no seek,
-    // and it plays on.
+    // While a take is recorded the knob takes no drag: no seek, and it plays on.
     rig.at(6 * BEAT);
     rig.click(REC);
     rig.click(PLAY);
@@ -465,7 +463,7 @@ fn a_seek_while_recording_notes_ends_the_take_and_a_held_note_keeps_length_0() {
     let mut rig = song_rig();
     rig.at(BEAT);
     rig.click(REC);
-    // The playhead knob held from before Play (playing, it fades out and takes no new press), Play by the
+    // The playhead knob held from before Play (while recording it takes no new drag), Play by the
     // keymap's Space.
     rig.press(knob(BEAT));
     rig.type_key(egui::Key::Space, true);

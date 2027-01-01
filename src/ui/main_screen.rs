@@ -839,14 +839,14 @@ impl MainScreen {
         self.snap_input(ui, ruler_area, &cx);
         app.settings.grid_size = self.snap.size;
         // The playhead knob rides the live playhead on the time ruler's middle line (`timeline::PlayheadKnob`), fading
-        // in while the playhead is on the grid and the drum editor's rule holds ([`timeline::knob_shown`]), out
-        // otherwise. A tap plays; a drag shows and seeks to the snapped beat above.
+        // in while the playhead is on the grid, out otherwise. A tap plays or pauses; a drag shows and seeks to the snapped beat above.
         let knob = Id::new("playhead_knob");
         self.knob.armed = self.armed;
-        let shown =
-            playhead.is_some() && timeline::knob_shown(self.playing, self.clips.row.showing());
+        self.knob.playing = self.playing;
+        self.knob.row = self.clips.row.showing();
+        let shown = playhead.is_some();
         match (self.knob).show(ui, knob, marks, x, shown, &cx) {
-            Some(KnobGesture::Tap) => self.playing = true,
+            Some(KnobGesture::Tap) => self.playing = !self.playing,
             Some(KnobGesture::Drop(x)) => {
                 actions.seek = Some(self.knob.drop_tick(ui, &ruler_at, end, x));
             }

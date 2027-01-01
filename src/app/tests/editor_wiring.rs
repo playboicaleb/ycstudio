@@ -1522,10 +1522,9 @@ fn the_rolls_playhead_is_the_transports_and_its_line_shows_stopped_and_playing()
     assert_eq!(rig.playhead(roll("grid")), (folded, true));
 }
 
-/// Every editor's play box fades as the drum editor's (`timeline::knob_shown`): out while playing, so that only the
-/// line shows, and back in once stopped.
+/// Every editor's play box stays while the transport plays.
 #[test]
-fn while_playing_the_playlists_and_the_rolls_play_boxes_fade_out_and_only_their_lines_show() {
+fn while_playing_the_playlists_and_the_rolls_play_boxes_stay_on_their_lines() {
     let mut rig = Rig::with_synth();
     rig.app.song.channels[1].lanes[0].add_clip(0, 8.0);
     rig.rec.0.borrow_mut().tick = 300;
@@ -1535,11 +1534,8 @@ fn while_playing_the_playlists_and_the_rolls_play_boxes_fade_out_and_only_their_
     let x = r3(1.5 * U + 2.0 + 300.0 / 128.0 * 1.2 * U);
     assert_eq!(playlist_playhead(&rig), (Some((x, 255)), true));
     rig.click(PLAY);
-    rig.frame(vec![]);
-    let (disc, line) = playlist_playhead(&rig);
-    assert!(disc.is_some_and(|(_, a)| a < 255) && line, "{disc:?}");
     settle(&mut rig);
-    assert_eq!(playlist_playhead(&rig), (None, true));
+    assert_eq!(playlist_playhead(&rig), (Some((x, 255)), true));
     rig.click(PLAY);
     settle(&mut rig);
     assert_eq!(playlist_playhead(&rig), (Some((x, 255)), true));
@@ -1550,14 +1546,8 @@ fn while_playing_the_playlists_and_the_rolls_play_boxes_fade_out_and_only_their_
     let x = rig.rect_of(grid).left() + 300.0 / 128.0 * 2.0 * U;
     assert_eq!(rig.editor_playhead(grid), (Some((x, 255)), Some(x)));
     rig.click(PLAY);
-    rig.frame(vec![]);
-    let (disc, line) = rig.editor_playhead(grid);
-    assert!(
-        disc.is_some_and(|(_, a)| a < 255) && line == Some(x),
-        "{disc:?}"
-    );
     settle(&mut rig);
-    assert_eq!(rig.editor_playhead(grid), (None, Some(x)));
+    assert_eq!(rig.editor_playhead(grid), (Some((x, 255)), Some(x)));
     rig.click(PLAY);
     settle(&mut rig);
     assert_eq!(rig.editor_playhead(grid), (Some((x, 255)), Some(x)));

@@ -36,11 +36,12 @@ export const changed = (env, id, by, live, t) =>
 
 // ---- Versions ----
 
+// `first`: only for a song that has none yet, from before there were versions; it is as old as the song's last change.
 // `blobs`: { store(bytes) → hash, read(hash) → bytes } of the song's owner.
-export async function keepVersion(env, song, bytes, blobs, { name = null, by = null, audio = null } = {}) {
+export async function keepVersion(env, song, bytes, blobs, { name = null, by = null, audio = null, first = false } = {}) {
   const info = await env.DB.prepare("SELECT edited, by FROM song_info WHERE song_id = ?").bind(song.id).first();
   const last = await env.DB.prepare("SELECT id, file FROM song_versions WHERE song_id = ? ORDER BY created DESC LIMIT 1").bind(song.id).first();
-  if (!bytes.length) return null;
+  if (!bytes.length || (first && last)) return last?.id ?? null;
   const file = await blobs.store(bytes);
   const done = env.DB.prepare("UPDATE song_info SET edited = NULL WHERE song_id = ? AND edited IS ?").bind(song.id, info?.edited ?? null);
   // Looked at and left as it was.
@@ -49,9 +50,9 @@ export async function keepVersion(env, song, bytes, blobs, { name = null, by = n
     return last.id;
   }
   const id = newId();
-  await env.DB.batch([
-    env.DB.prepare("INSERT INTO song_versions (id, song_id, created, by, name, ext, size, file, sounds, audio) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").bind(
-      id, song.id, now(), info?.by ?? by, name, song.ext, bytes.length, file, JSON.stringify(song.sounds.map(({ path, hash }) => ({ path, hash }))), audio,
+  const [put] = await env.DB.batch([
+    env.DB.prepare("INSERT INTO song_versions (id, song_id, created, by, name, ext, size, file, sounds, audio) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10 WHERE NOT EXISTS (SELECT 1 FROM song_versions WHERE song_id = ?2 AND (?11 OR (file = ?8 AND created = (SELECT max(created) FROM song_versions WHERE song_id = ?2))))").bind(
+      id, song.id, first ? song.updated : now(), info?.by ?? by, name, song.ext, bytes.length, file, JSON.stringify(song.sounds.map(({ path, hash }) => ({ path, hash }))), audio, first ? 1 : 0, // two that leave at once make one
     ),
     env.DB.prepare(
       `DELETE FROM song_versions WHERE song_id = ?1 AND name IS NULL AND id NOT IN
@@ -59,6 +60,7 @@ export async function keepVersion(env, song, bytes, blobs, { name = null, by = n
     ).bind(song.id),
     done,
   ]);
+  if (!put.meta.changes) return (await env.DB.prepare("SELECT id FROM song_versions WHERE song_id = ? ORDER BY created DESC LIMIT 1").bind(song.id).first()).id;
   return id;
 }
 
@@ -84,8 +86,21 @@ export async function oneVersion(env, song, id, blobs) {
   const v = await env.DB.prepare("SELECT * FROM song_versions WHERE song_id = ? AND id = ?").bind(song.id, id).first();
   return v && { ...v, sounds: JSON.parse(v.sounds), bytes: await blobs.read(v.file) };
 }
+// `SILENT`: heard by the engine, and nothing sounds in it.
+const SILENT = "silent";
 export const setAudio = (env, song, id, hash) =>
+  hash === SILENT ? env.DB.prepare("UPDATE song_versions SET audio = ? WHERE song_id = ? AND id = ? AND audio IS NULL").bind(SILENT, song, id).run() :
   env.DB.prepare("UPDATE song_versions SET audio = ?1 WHERE song_id = ?2 AND id = ?3 AND EXISTS (SELECT 1 FROM blobs WHERE hash = ?1 AND ready = 1)").bind(HASH.test(hash) ? hash : "", song, id).run();
+// The user's songs whose newest version has no audio yet (`version`), or that have no version (null).
+export async function unheard(env, user) {
+  const { results } = await env.DB.prepare(
+    `SELECT songs.id, songs.name, songs.updated, v.id AS version FROM songs ${JOIN_INFO}
+       LEFT JOIN song_versions v ON v.id = (SELECT id FROM song_versions WHERE song_id = songs.id ORDER BY created DESC LIMIT 1)
+     WHERE songs.owner_id = ? AND songs.size > 0 AND coalesce(v.ext, songs.ext) = 'flm' AND v.audio IS NULL AND (v.id IS NOT NULL OR edited IS NULL)
+     ORDER BY songs.updated DESC LIMIT 60`,
+  ).bind(user).all();
+  return results;
+}
 export const nameVersion = (env, song, id, name) => env.DB.prepare("UPDATE song_versions SET name = ? WHERE song_id = ? AND id = ?").bind(name, song, id).run();
 export async function dropVersion(env, song, id) {
   const [, t] = /^copy-(\d+)$/.exec(id) ?? [];

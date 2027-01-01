@@ -535,9 +535,10 @@ impl AppCtx<'_> {
         self.playhead = Some(tick);
     }
 
-    /// A tap on an editor's playhead knob: the transport plays. The app applies it after the view.
+    /// A tap on an editor's playhead knob: the transport plays, or pauses where it is. The app applies it after the
+    /// view.
     pub fn play(&mut self) {
-        self.playing = true;
+        self.playing = !self.playing;
     }
 }
 

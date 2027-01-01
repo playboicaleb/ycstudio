@@ -2,7 +2,7 @@
 //! the owner never downloads it by hand again.
 //!
 //! The Mac workflow publishes `YC-Studio-Mac.zip` and, beside it, `YC-Studio-Mac.txt`: the build's run number, the
-//! zip's SHA-256 and its size, one per line. At start, and every few hours while open, a worker reads that file; a run
+//! zip's SHA-256 and its size, one per line. At start, and every quarter of an hour while open, a worker reads that file; a run
 //! newer than this build's (`GITHUB_RUN_NUMBER` at compile time) downloads the zip, checks its size and hash, and
 //! unpacks it next to nothing the user owns (a temporary folder). The swap waits for the user: a small notice offers
 //! `Reiniciar para actualizar`, and quitting installs it too. A download the app makes itself carries no quarantine,
@@ -18,7 +18,10 @@ use std::time::Duration;
 
 const BASE: &str = "https://github.com/playboicaleb/ycstudio/releases/download/mac-latest";
 /// Between two checks while the app stays open.
-const EVERY: f64 = 4. * 3600.;
+const EVERY: f64 = 15. * 60.;
+/// The room the notice takes at the window's foot: the library's page, which covers all that the app draws, leaves it
+/// free ([`foot`]).
+const FOOT: f32 = 92.;
 /// A sane bound on the download.
 const LIMIT: u64 = 512 << 20;
 
@@ -180,6 +183,11 @@ pub(super) fn at_exit() {
     install(false);
 }
 
+/// What the library's page leaves free at the window's foot: the notice's room while there is one.
+pub(super) fn foot() -> f32 {
+    if is_ready() { FOOT } else { 0. }
+}
+
 fn is_ready() -> bool {
     matches!(
         *STATE.lock().unwrap_or_else(|e| e.into_inner()),
@@ -195,6 +203,8 @@ impl HoneydewApp {
             self.mac_update.next_check = now + EVERY;
             check(ctx);
         }
+        // An app left alone draws no frames, and the check is one's.
+        ctx.request_repaint_after(Duration::from_secs_f64(self.mac_update.next_check - now));
         if !is_ready() {
             return;
         }

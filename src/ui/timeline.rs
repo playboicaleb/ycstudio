@@ -372,13 +372,6 @@ fn line_shapes(x: f32, ys: Rangef, alpha: f32, cx: &UiCtx) -> Vec<Shape> {
     vec![band(left - 1.0, w + 2.0, shadow), band(left, w, text)]
 }
 
-/// The play box's fade target in every editor: shown only while the transport is stopped and no floating row (`menu`)
-/// shows, so while playing only the grid line shows. The ruler's keyboard focus is no condition here: no ruler takes
-/// the focus (`ui::focus`).
-pub fn knob_shown(playing: bool, menu: bool) -> bool {
-    !playing && !menu
-}
-
 /// The rulers' time range and its region menu, the same in the playlist, the piano roll and the drum editor:
 /// - a tap (released within 0.3 s, or pressed and released in one frame: a touchpad's tap-to-click) sets the playhead
 ///   to the grid line nearest it (the host stops a playing transport instead, and deselects);
@@ -714,7 +707,8 @@ pub enum KnobGesture {
 ///   the playhead line on itself ([`playhead_line`]'s bands), from its top to 0.175 h below the ruler. Hovered, the
 ///   fill is ×1.25. Clipped to the ruler's width at its right end.
 /// - It keeps its size pressed, hovered, dragged and fading: no hover scale, press growth or wobble.
-/// - It fades toward the host's target ([`knob_shown`]): a ← a + (target − a)(1 − e^(−13.33·Δt)), snapping within
+/// - It stays while the transport plays, with a pause sign: a tap there pauses. Only off the grid does it go, fading
+///   toward the host's target: a ← a + (target − a)(1 − e^(−13.33·Δt)), snapping within
 ///   0.001, tracking the live playhead as it fades (jumping with SETTINGS `Animation` reduced). At a = 0 it takes no
 ///   touch.
 /// - Touch area: 0.56 U left to 2.29 U right of the playhead x, 0.45 U above to 0.45 U below the ruler. A tap
@@ -729,6 +723,10 @@ pub enum KnobGesture {
 pub struct PlayheadKnob {
     /// Record is armed: the box shows icon 5 (REC) in place of 3 (play). The host sets it each frame.
     pub armed: bool,
+    /// The transport plays: the box shows a pause sign, and a tap is a pause. The host sets it each frame.
+    pub playing: bool,
+    /// A floating row shows, over the grid: the box's touch area stays on the ruler. The host sets it each frame.
+    pub row: bool,
     alpha: f32,
     press: Option<KnobPress>,
     /// The last drop, a tick on the host's axis, and when: the playhead shows there until the output reports it
@@ -744,6 +742,8 @@ struct KnobPress {
     since: f64,
     moved: bool,
     drag: bool,
+    /// Pressed while a take was being recorded: it only pauses.
+    take: bool,
 }
 
 impl Default for PlayheadKnob {
@@ -751,6 +751,8 @@ impl Default for PlayheadKnob {
     fn default() -> Self {
         Self {
             armed: false,
+            playing: false,
+            row: false,
             alpha: 1.0,
             press: None,
             dropped: None,
@@ -763,7 +765,8 @@ impl PlayheadKnob {
     /// beat ([`knob_seek`]) and passes that beat's x to [`Self::show`], so that the line and the box both follow the
     /// finger on the snap grid.
     pub fn dragging(&self, ui: &egui::Ui, m: &Metrics) -> Option<f32> {
-        let press = self.press?;
+        // A take being recorded is not moved by a pause that slid.
+        let press = self.press.filter(|p| !p.take)?;
         // `interact_pos`, not `latest_pos`: a touch's lift clears the latter in its release frame (`PointerGone`).
         let x = ui.input(|i| i.pointer.interact_pos())?.x;
         // From the frame the finger first goes more than 0.5 U sideways, as [`Self::show`] decides it.
@@ -834,7 +837,8 @@ impl PlayheadKnob {
         let live = on && (self.alpha > 0.0 || self.press.is_some());
         let hit = Rect::from_x_y_ranges(
             x - m.u(BOX_TOUCH_LEFT)..=x + m.u(BOX_TOUCH_RIGHT),
-            ruler.top() - m.u(BOX_TOUCH_Y)..=ruler.bottom() + m.u(BOX_TOUCH_Y),
+            ruler.top() - m.u(BOX_TOUCH_Y)
+                ..=ruler.bottom() + if self.row { 0.0 } else { m.u(BOX_TOUCH_Y) },
         );
         let response = live.then(|| ui.interact(hit, id, Sense::click_and_drag()));
         let mut out = None;
@@ -850,6 +854,7 @@ impl PlayheadKnob {
                 since: now,
                 moved: false,
                 drag: false,
+                take: self.armed && self.playing,
             });
         } else if pressed && response.as_ref().is_some_and(|r| r.clicked()) {
             // Pressed and let go in one frame (a touchpad's tap-to-click): egui reports only its click, a tap.
@@ -862,7 +867,9 @@ impl PlayheadKnob {
             }
             if !down {
                 if released {
-                    out = if press.drag {
+                    out = if press.drag && press.take {
+                        None
+                    } else if press.drag {
                         pos.map(|p| KnobGesture::Drop(p.x - press.grab))
                     } else if !press.moved && !gesture::is_long(now - press.since) {
                         Some(KnobGesture::Tap)
@@ -904,7 +911,7 @@ impl PlayheadKnob {
             ruler.top() + inset..=ruler.bottom() - inset,
         );
         let menu_fill = c.menu_fill.to_color32();
-        let (fill, icon, ink) = if self.armed {
+        let (fill, icon, ink) = if self.armed && !self.playing {
             let fill = crate::ui::clips::mix(c.menu_fill, RECORD_COLOR, BOX_ARMED_MIX);
             let ink = RECORD_COLOR.to_color32().gamma_multiply(a);
             (fill.to_color32(), IconId::Record, ink)
@@ -930,7 +937,15 @@ impl PlayheadKnob {
         let painter = ui.painter().with_clip_rect(ui.clip_rect().intersect(clip));
         painter.rect_filled(rect, radius, fill.gamma_multiply(a));
         painter.extend(line_shapes(x, Rangef::new(rect.top(), below), a, cx));
-        draw_icon(&painter, rect, icon, ink, BOX_ICON, m);
+        if self.playing {
+            let (w, h) = (m.u(BOX_W) * 0.14, rect.height() * 0.4);
+            for side in [-1.0, 1.0] {
+                let at = rect.center() + vec2(side * w, 0.0);
+                painter.rect_filled(Rect::from_center_size(at, vec2(w, h)), 0.0, ink);
+            }
+        } else {
+            draw_icon(&painter, rect, icon, ink, BOX_ICON, m);
+        }
     }
 }
 

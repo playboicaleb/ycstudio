@@ -2527,6 +2527,7 @@ impl HoneydewApp {
                 // Keep the Settings MCP status in sync with the bridge that is actually running. The bridge is
                 // restarted after settings changes in `keep_settings`, so the next frame reflects bind failures too.
                 self.slots.settings_tab.set_mcp_status(mcp_status);
+                let plays = self.main_screen.playing;
                 let mut app = AppCtx {
                     cx,
                     regions,
@@ -2534,7 +2535,7 @@ impl HoneydewApp {
                     audio: &mut self.audio,
                     selected: &mut self.selected_channel,
                     snapshot: snapshot.as_ref(),
-                    playing: self.main_screen.playing,
+                    playing: plays,
                     armed: self.main_screen.armed,
                     previewing,
                     middle_c_is_c4: shown.middle_c_is_c4,
@@ -2682,7 +2683,10 @@ impl HoneydewApp {
                 };
                 // A tap on an editor's playhead knob plays (`AppCtx::play`): before the transport's buttons, which may
                 // stop it this frame.
-                self.main_screen.playing |= app.playing;
+                // A view that played or paused; the playlist does so on the screen itself.
+                if app.playing != plays {
+                    self.main_screen.playing = app.playing;
+                }
                 self.main_screen
                     .chrome(ui, &cx, input, &regions, &mut actions);
                 views::drum_editor::after_chrome(&mut self.slots.drum_editor, ui, &mut app);
@@ -2806,9 +2810,9 @@ impl HoneydewApp {
         if (moved.is_some() || pressed) && start_armed {
             self.main_screen.playing = true;
         }
-        // A tap on the step grid's playhead knob plays.
+        // A tap on the step grid's playhead knob plays or pauses.
         if std::mem::take(&mut self.slots.drum_editor.step.play) {
-            self.main_screen.playing = true;
+            self.main_screen.playing = !self.main_screen.playing;
         }
         // The transport: a ruler tap seeks, or stops a playing transport; REV stops and goes back to the play-start
         // point, or from there to the song start.

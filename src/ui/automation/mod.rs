@@ -675,8 +675,9 @@ impl AutomationEditor {
         // there while it shows, as the playlist's.
         timeline::playhead_line(&line, f.grid, x, cx);
         self.knob.armed = opts.armed;
-        let shown = timeline::knob_shown(opts.playing, self.row.showing());
-        match (self.knob).show(ui, id().with("knob"), f.time, x, shown, cx) {
+        self.knob.playing = opts.playing;
+        self.knob.row = self.row.showing();
+        match (self.knob).show(ui, id().with("knob"), f.time, x, true, cx) {
             Some(KnobGesture::Tap) => out.play = true,
             Some(KnobGesture::Drop(x)) => {
                 let tick = self.knob.drop_tick(ui, &ruler_at, loop_ticks - 1.0, x) as u32;

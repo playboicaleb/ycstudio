@@ -113,6 +113,10 @@ globalThis.ycProjects = (() => {
   }
 
   // ---- The audio of a version ----
+  const SILENT = "silent"; // said by the engine, and kept as a version's audio
+  const NOTHING = "No tiene nada que se escuche todavía";
+  const onWay = new Set(); // those of `made` still on their way
+  let kept = null; // the last one on its way to the cloud
   const made = new Map(); // "song/version" → its audio's bytes, or the promise of them
   let worker = null;
   let jobs = 0;
@@ -147,7 +151,7 @@ globalThis.ycProjects = (() => {
       waiting.delete(data.id);
       // Its memory never shrinks: with nothing left to make it goes.
       if (!waiting.size) { worker.terminate(); worker = null; }
-      data.out ? job.resolve(data.out) : job.reject(new Error(data.error === "silent" ? "Esta versión no tiene sonido todavía" : `No se pudo tocar esta versión (${data.error})`));
+      data.out ? job.resolve(data.out) : job.reject(new Error(data.error === SILENT ? SILENT : `No se pudo tocar esta versión (${data.error})`));
     };
     worker.onerror = () => {
       for (const job of waiting.values()) job.reject(new Error("No se pudo tocar esta versión en este navegador"));
@@ -168,7 +172,7 @@ globalThis.ycProjects = (() => {
     const key = `${song.id}/${v.id}`;
     if (!made.has(key)) {
       const work = (async () => {
-        if (v.audio) return ycLib.getBlob(v.audio);
+        if (v.audio && v.audio !== SILENT) return ycLib.getBlob(v.audio);
         await last.catch(() => {});
         const base = `songs/${enc(song.id)}/versions/${enc(v.id)}`;
         const { version } = await T.api(base);
@@ -178,13 +182,21 @@ globalThis.ycProjects = (() => {
         const file = new Uint8Array(await res.arrayBuffer());
         const sounds = await ycLib.each(version.sounds, 4, (s) => ycLib.getBlob(s.hash).then((b) => new Uint8Array(b), () => null));
         const there = version.sounds.map((s, i) => [s.path, sounds[i]]).filter(([, b]) => b);
-        const out = await render(file, there.map(([p]) => p), there.map(([, b]) => b), progress);
-        if (song.access !== "read" && !v.id.startsWith("copy-")) keepAudio(base, v, out).catch(console.error);
+        const keeps = song.access !== "read" && !v.id.startsWith("copy-");
+        const out = await render(file, there.map(([p]) => p), there.map(([, b]) => b), progress).catch(async (err) => {
+          if (err.message !== SILENT) throw err;
+          if (there.length < version.sounds.length) throw new Error("No se pudieron bajar los sonidos de esta versión");
+          if (keeps) await T.api(`${base}/audio`, { method: "PUT", json: { hash: SILENT } }).catch(console.error);
+          v.audio = SILENT;
+          throw new Error(NOTHING);
+        });
+        if (keeps) kept = keepAudio(base, v, out).catch(console.error);
         return out;
       })();
       last = work;
       made.set(key, work);
-      work.catch(() => made.delete(key));
+      onWay.add(key);
+      work.catch(() => made.delete(key)).finally(() => onWay.delete(key));
       // The last few are enough.
       if (made.size > 4) made.delete(made.keys().next().value);
     }
@@ -195,6 +207,30 @@ globalThis.ycProjects = (() => {
     await ycLib.uploadBlobs([{ path: "version.mp3", bytes, hash }]);
     await T.api(`${base}/audio`, { method: "PUT", json: { hash } });
     v.audio = hash;
+  }
+
+  // The songs nobody heard yet: made before there were versions, or closed before their audio was. One after another,
+  // while the library is open. One that fails is not tried again here until it changes.
+  async function hearAll() {
+    const { songs } = await T.api("unheard");
+    const KEY = "ycUnheard";
+    const not = JSON.parse(localStorage.getItem(KEY) ?? "{}");
+    for (const s of songs) {
+      if (not[s.id] === s.updated) continue;
+      const v = { id: s.version, audio: null };
+      try {
+        v.id ??= (await T.api(`songs/${enc(s.id)}/versions`, { method: "POST", json: { first: true } })).id;
+        if (!v.id) continue;
+        if (open?.id === s.id) await show(s.id, { fresh: true });
+        await audioOf({ id: s.id, access: "own" }, v);
+        await kept;
+        if (!P.song) made.delete(`${s.id}/${v.id}`);
+      } catch (err) {
+        if (!navigator.onLine || err.away) return;
+        if (err.message !== NOTHING) localStorage.setItem(KEY, JSON.stringify(Object.assign(not, { [s.id]: s.updated })));
+      }
+      if (open?.id === s.id) await show(s.id, { fresh: true });
+    }
   }
 
   // ---- The player: one for the page, small over the bar, whole when it is touched ----
@@ -346,7 +382,13 @@ globalThis.ycProjects = (() => {
       if (open === mine) hide();
       return failed(err);
     }
-    if (fresh && mine.versions[0] && !mine.versions[0].audio && mine.song.ext === "flm") audioOf(mine.song, mine.versions[0]).then(draw, () => {}); // ready for the first tap
+    const { song, versions: [now] } = mine;
+    if (!now && song.size && song.ext === "flm" && !song.edited && editable(song)) {
+      // From before there were versions.
+      const { id: first } = await T.api(`songs/${enc(id)}/versions`, { method: "POST", json: { first: true } }).catch(() => ({}));
+      if (first && open === mine) return show(id, { fresh });
+    }
+    if (now && !now.audio && now.ext === "flm") { audioOf(song, now).then(draw, draw); draw(); } // ready for the first tap
     if (mine.people.length > 1 || mine.song.edited) inside(mine.song).then((here) => { if (open === mine && here.length) { mine.inside = here; draw(); } });
     if (!fresh) await askRecover(mine.song, mine.versions);
   }
@@ -436,7 +478,8 @@ globalThis.ycProjects = (() => {
     cover.addEventListener("click", go);
     const says = text(v.name ?? when(v.created), [v.name ? when(v.created) : null, v.id.startsWith("copy-") ? "Copia automática" : `@${v.by ?? song.owner}`].filter(Boolean).join(" · "));
     says.addEventListener("click", go);
-    if (on && P.busy) says.lastChild.textContent = making();
+    const note = on && P.busy ? making() : onWay.has(`${song.id}/${v.id}`) && !v.audio ? "Preparando el audio…" : v.audio === SILENT ? NOTHING : v.ext !== "flm" ? "Ábrela una vez en el Studio para oírla" : null;
+    if (note) says.lastChild.textContent = note;
     line.append(cover, says, round("more", "Opciones de la versión", () => versionMenu(song, v)));
     return line;
   }
@@ -596,7 +639,7 @@ globalThis.ycProjects = (() => {
       document.head.append(el("style", "", css));
       document.body.append(small);
     },
-    when, show, me, join, lookBack, account, coverSheet, dress, face, stop, isOpen: () => Boolean(open), refresh: () => open && show(open.id),
+    when, show, me, join, lookBack, hearAll, account, coverSheet, dress, face, stop, isOpen: () => Boolean(open), refresh: () => open && show(open.id),
     close: () => { if (open) { open.el.remove(); open = null; history.replaceState(null, "", "./"); } document.querySelectorAll(".pj-page").forEach((page) => page.remove()); whole = null; },
     gone: (id) => { if (P.song?.id === id) stop(); if (open?.id === id) hide(); },
   };
