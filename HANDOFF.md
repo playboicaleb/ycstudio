@@ -332,6 +332,9 @@ Songs in the user's Drive too (2026-12-28): `cloud/functions/_songs.js`, `api/aw
    plays as well (`same_copy`, within 8 points) is dropped for that copy: Hybrid's state differs each time, so the same
    "13 Soft Sine Pad" was kept four times. The copies made before stay until the owner says.
 
+6y8. DONE In the Mac app's column over a song, the pages the library had open (a project, the bin, a plugin) hide (`.aside`),
+   and the notices of a recording stay on one line (`imitating_ui`).
+
 ## Task details
 
 ### 5. "Canción desde un beat"

@@ -1476,6 +1476,9 @@ impl HoneydewApp {
             .anchor(egui::Align2::CENTER_TOP, [0., 8.])
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
+                // The area is as wide as what it last showed, which may be nothing: a line stays one.
+                let one_line =
+                    |ui: &mut egui::Ui| ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                 if let Some(at) = &mut self.cloud.imitating {
                     egui::Frame::popup(ui.style()).show(ui, |ui| {
                         if let Some(asked) = &at.request {
@@ -1504,10 +1507,12 @@ impl HoneydewApp {
                     });
                 } else if let Some((name, done)) = recording {
                     egui::Frame::popup(ui.style()).show(ui, |ui| {
+                        one_line(ui);
                         ui.label(format!("● Grabando «{name}» {:.0}%", 100. * done));
                     });
                 } else if self.cloud.uploading.is_some() {
                     egui::Frame::popup(ui.style()).show(ui, |ui| {
+                        one_line(ui);
                         ui.label("Subiendo a tu cuenta el plugin grabado…");
                     });
                 }
