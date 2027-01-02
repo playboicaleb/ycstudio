@@ -26,6 +26,9 @@ const MOVING: Duration = Duration::from_millis(50);
 /// While it sounds, pictures are fewer: they go on the same line, and the sound cannot wait.
 const AHEAD_OF_SOUND: u32 = 1;
 const MOVING_WITH_SOUND: Duration = Duration::from_millis(120);
+/// Without the relay they have a line of their own.
+const AHEAD_NEAR: u32 = 5;
+const MOVING_NEAR: Duration = Duration::from_millis(33);
 /// With nothing new for [`STILL`], it is looked at less often.
 const RESTING: Duration = Duration::from_millis(400);
 const STILL: Duration = Duration::from_secs(2);
@@ -71,6 +74,7 @@ struct Show {
     /// What the phone has light.
     soft: Option<Area>,
     dragged: Instant,
+    near: bool,
     sent: u32,
     seen: u32,
     looked: Instant,
@@ -87,6 +91,7 @@ impl Show {
                     let _ = self.notes.send((key, hard));
                 }
                 Ok(Order::Keep) => self.keep.set(true),
+                Ok(Order::Near(near)) => self.near = near,
                 Ok(Order::Seen(number)) => self.seen = self.seen.max(number.min(self.sent)),
                 Ok(order) => {
                     self.moved = Instant::now();
@@ -101,7 +106,7 @@ impl Show {
                             stage.mouse(&Mouse::Wheel(down, right), x, y)
                         }
                         Order::Text(text) => stage.write(&text),
-                        Order::Note(..) | Order::Seen(_) | Order::Keep => {}
+                        Order::Note(..) | Order::Seen(_) | Order::Near(_) | Order::Keep => {}
                     }
                 }
                 Err(TryRecvError::Empty) => break,
@@ -110,6 +115,7 @@ impl Show {
         }
         let sounds = self.sounds.load(Ordering::Relaxed);
         let (ahead, moving, quality) = match sounds {
+            _ if self.near => (AHEAD_NEAR, MOVING_NEAR, 72),
             true => (AHEAD_OF_SOUND, MOVING_WITH_SOUND, 60),
             false => (AHEAD, MOVING, 72),
         };
@@ -306,6 +312,7 @@ fn serve(port: u16) -> std::io::Result<()> {
         dragged: now.checked_sub(SETTLED).unwrap_or(now),
         sent: 0,
         seen: 0,
+        near: false,
         looked: now,
         moved: now,
         told: now,

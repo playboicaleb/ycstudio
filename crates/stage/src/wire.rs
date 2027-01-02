@@ -41,6 +41,8 @@ pub enum Order {
     Note(u8, f32),
     /// The newest picture the phone has: the next waits for it, so none pile up on a slow network.
     Seen(u32),
+    /// Whether the phone is reached without the relay: then pictures do not take the sound's place.
+    Near(bool),
     /// What the plugin is at now is asked for ([`Said::Kept`]).
     Keep,
 }
@@ -124,6 +126,7 @@ mod tests {
         );
         assert_eq!(read(r#"{"note":[60,0.8]}"#), Order::Note(60, 0.8));
         assert_eq!(read(r#"{"seen":7}"#), Order::Seen(7));
+        assert_eq!(read(r#"{"near":true}"#), Order::Near(true));
         assert_eq!(read(r#""keep""#), Order::Keep);
         assert_eq!(read(r#"{"text":"a"}"#), Order::Text("a".into()));
     }
