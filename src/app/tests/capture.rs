@@ -971,3 +971,61 @@ fn a_recording_is_of_the_preset_with_its_effects() {
     with.rack.modules[1].params[0] = 0.0;
     assert_eq!(key(&with), key(&plain));
 }
+
+/// What a phone leaves Purity at, in its window on the Mac, sounds in the song without the Mac once it is recorded.
+#[cfg(desktop)]
+#[test]
+fn what_the_phone_picked_is_recorded_and_plays_without_the_plugin() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use serde_json::json;
+    let mem = MemFiles::default();
+    let mut rig = Rig::with_synth();
+    rig.app.files = ProjectFiles::with_provider(Box::new(mem.clone()));
+    let mut channel = in_preset("Breath Bell 2", None);
+    channel.id = rig.app.song.channels[1].id;
+    rig.app.song.channels[1] = channel;
+    let picked = in_preset("Vintage EP 2", None);
+    let state = &picked.rack.modules[0].file.plugin.as_ref().unwrap().state;
+    let mut window = json!({ "do": "window", "channel": rig.app.song.channels[1].id, "module": 1,
+        "state": STANDARD.encode(state), "params": [] });
+    let told = rig.app.asked_by_page(window.clone()).unwrap();
+    let sound = &told["sound"];
+    assert_eq!(sound["name"], "Vintage EP 2");
+    assert_eq!(sound["effects"], false);
+    let key = crate::song::capture::key(&picked).unwrap();
+    assert_eq!(sound["state"], key.as_str());
+    // As cloud/site/studio-cloud.js lists what it kept (`recorded`).
+    let at = "\u{1}plugins/Purity/Vintage EP 2/Vintage EP 2";
+    for (path, bytes) in [
+        (
+            format!("{at}.sfz"),
+            &b"<region> sample=Vintage EP 2/notas.ogg"[..],
+        ),
+        (format!("{at}/notas.ogg"), b"ogg"),
+    ] {
+        mem.0.borrow_mut().cloud.insert(path, bytes.to_vec());
+    }
+    let list = json!([
+        format!("{at}.sfz"),
+        format!("{at}/notas.ogg"),
+        format!("\u{1}source/Purity{at}.sfz"),
+        format!("\u{1}sounds/{key}{at}.sfz"),
+    ]);
+    (rig.app
+        .asked_by_page(json!({ "do": "recorded", "modules": list })))
+    .unwrap();
+    for _ in 0..200 {
+        rig.frame(vec![]);
+        mem.deliver();
+    }
+    let module = &rig.app.song.channels[1].rack.modules[0];
+    let plays = crate::flm::sf2d::Sf2d::read(module.file.custom_data.as_deref().unwrap()).unwrap();
+    let path = rig.app.files.library_path(&plays.path).unwrap();
+    assert!(
+        path.ends_with("Purity/Vintage EP 2/Vintage EP 2.sfz"),
+        "{path:?}"
+    );
+    // The account has it now.
+    window["state"] = STANDARD.encode(&state[..]).into();
+    assert_eq!(rig.app.asked_by_page(window).unwrap(), json!({}));
+}

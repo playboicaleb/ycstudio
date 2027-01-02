@@ -340,6 +340,12 @@ impl HoneydewApp {
         ));
     }
 
+    #[cfg(test)]
+    pub(super) fn asked_by_page(&mut self, ask: Value) -> Result<Value, String> {
+        let ask = serde_json::from_value(ask).unwrap();
+        self.panel_ask(&egui::Context::default(), ask, 0)
+    }
+
     fn panel_ask(&mut self, ctx: &egui::Context, ask: Ask, tick: u64) -> Result<Value, String> {
         match ask.what.as_str() {
             "state" => {
