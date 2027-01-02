@@ -368,7 +368,11 @@ globalThis.ycProjects = (() => {
     whole?.close();
     shown();
   }
-  const step = (by) => { const at = P.at + by; if (P.list[at]) play(P.song, P.list, at); };
+  function seek(to) {
+    if (P.busy || !Number.isFinite(to)) return;
+    audio.currentTime = to;
+    whole?.tick();
+  }
   for (const type of ["play", "pause", "ended"]) audio.addEventListener(type, () => P.busy || shown());
   audio.addEventListener("timeupdate", () => whole?.tick());
   small.addEventListener("click", openWhole);
@@ -399,12 +403,12 @@ globalThis.ycProjects = (() => {
         title.textContent = versionName(current());
         dress(cover, P.song);
         name.replaceChildren(el("b", "", P.song.name), el("small", "", P.busy ? making() : `@${current().by ?? P.song.owner}`));
-        const [older, newer] = [round("prevT", "Versión anterior", () => step(1)), round("nextT", "Versión más nueva", () => step(-1))];
-        older.disabled = !P.list[P.at + 1];
-        newer.disabled = !P.list[P.at - 1];
+        // Of the song: another version is picked from the song's list.
+        const [first, last] = [round("prevT", "Ir al inicio", () => seek(0)), round("nextT", "Ir al final", () => seek(audio.duration))];
+        first.disabled = last.disabled = P.busy;
         const go = playRound();
         go.classList.add("big");
-        keys.replaceChildren(older, go, newer);
+        keys.replaceChildren(first, go, last);
         const all = P.list.length;
         which.textContent = all < 2 ? "Única versión" : P.at ? `Versión ${all - P.at} de ${all} · La última es de ${when(P.list[0].created).replace(/^[HA]/, (c) => c.toLowerCase())}` : `Última versión, de ${all} en total`;
         whole.tick();

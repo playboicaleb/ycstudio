@@ -1651,6 +1651,7 @@ impl PianoRoll {
         let min_len = snap.map_or(1.0, |unit| unit / 8.0);
         match key {
             EditKey::Close => self.selected.fill(false),
+            EditKey::Slice => {}
             EditKey::Open => {
                 let snap = self
                     .snap

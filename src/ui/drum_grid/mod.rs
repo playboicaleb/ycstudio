@@ -634,7 +634,7 @@ impl DrumGridView {
                 self.sel.fill(false);
                 return None;
             }
-            EditKey::Copy | EditKey::SelectAll => return None,
+            EditKey::Copy | EditKey::SelectAll | EditKey::Slice => return None,
             EditKey::Cut | EditKey::Delete => {
                 if !remove_selected(&mut events, &mut sel) {
                     return None;

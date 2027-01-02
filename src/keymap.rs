@@ -540,7 +540,7 @@ pub(crate) mod tests {
 
     /// The keymap's action IDs, expanded (`note_{-4..-1,1..4}{,#,b}`, `chord_1..8`, ...).
     fn action_ids() -> Vec<String> {
-        let mut ids: Vec<String> = "play rewind armRecord saveProject undo redo copy cut paste delete selectAll \
+        let mut ids: Vec<String> = "play rewind armRecord saveProject undo redo copy cut paste delete slice selectAll \
             startSearch fineTweak editorSelect showMainBrowser showMainSettings showRack showMainMixer showMiniMixer \
             showTempo showTransport showHints showGraphEditor showContextMenu showRackModuleInternalParams \
             newChannel newRackModule replaceRackModule enableRackModule disableRackModule maximizeRackModule \
@@ -605,7 +605,7 @@ pub(crate) mod tests {
     #[test]
     fn the_wired_actions_are_in_both_maps() {
         let wired = "saveProject undo redo play rewind armRecord showMainBrowser showMainSettings showRack \
-            showMainMixer showTempo showTransport copy cut paste delete selectAll leaveFolder zoomInHorizontal \
+            showMainMixer showTempo showTransport copy cut paste delete slice selectAll leaveFolder zoomInHorizontal \
             zoomInVertical zoomOutHorizontal zoomOutVertical close open fineTweak editorSelect startSearch";
         for map in [windows(), mac()] {
             for action in wired.split_whitespace() {
@@ -786,7 +786,7 @@ pub(crate) mod tests {
         );
         // Typed notes ask by position too (`app/typed.rs`): Space is bound alone, wherever it is.
         assert!(windows().binds_plain(key_at(Key::A, Some(Key::Space))));
-        assert!(!windows().binds_plain(key_at(Key::Space, Some(Key::A))));
+        assert!(!windows().binds_plain(key_at(Key::Space, Some(Key::Q))));
     }
 
     #[test]

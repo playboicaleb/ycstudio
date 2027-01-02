@@ -1229,7 +1229,7 @@ impl StepSeqView {
                 self.selection.clear();
                 None
             }
-            EditKey::Copy | EditKey::SelectAll => None,
+            EditKey::Copy | EditKey::SelectAll | EditKey::Slice => None,
             EditKey::Cut | EditKey::Delete => {
                 (!cells.is_empty()).then_some(StepAction::DeleteSteps { cells })
             }

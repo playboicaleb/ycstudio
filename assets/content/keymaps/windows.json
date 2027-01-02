@@ -35,6 +35,8 @@
     { "key": "ctrl+a", "action": "selectAll" },
     { "key": "ctrl+f", "action": "startSearch" },
     { "key": "delete", "action": "delete" },
+    { "key": "backspace", "action": "delete" },
+    { "key": "a", "action": "slice" },
     { "key": "backspace", "action": "backspace" },
     { "key": "ctrl+up", "action": "leaveFolder" },
     { "key": "ctrl+=", "action": "increment" },

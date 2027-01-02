@@ -742,7 +742,7 @@ impl AutomationEditor {
                 let n = keep.len();
                 return Some((keep, vec![false; n]));
             }
-            EditKey::Cut | EditKey::Delete => return None,
+            EditKey::Cut | EditKey::Delete | EditKey::Slice => return None,
             EditKey::Paste => {
                 let clipboard = clipboard(ctx);
                 if clipboard.is_empty() {

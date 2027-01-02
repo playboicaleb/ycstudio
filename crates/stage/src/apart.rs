@@ -47,6 +47,10 @@ extern "C" fn fine(_: u32) -> i32 {
 }
 extern "C" fn post(_: u32, _: *const c_void) {}
 extern "C" fn quiet() {}
+/// kLSNotAnApplicationErr: nothing opens.
+extern "C" fn no(_: *const c_void, _: *const c_void) -> i32 {
+    -10811
+}
 
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
@@ -64,7 +68,7 @@ const ANY: *mut c_void = -2isize as *mut c_void;
 
 thread_local! {
     /// The system's function and the one in its place.
-    static TAKE: Cell<[(usize, usize); 8]> = const { Cell::new([(0, 0); 8]) };
+    static TAKE: Cell<[(usize, usize); 10]> = const { Cell::new([(0, 0); 10]) };
 }
 
 /// Once, before a plugin is loaded, on the thread that loads it.
@@ -87,6 +91,8 @@ pub fn keep_apart() {
         (real(c"CGDisplayShowCursor"), fine as *const () as usize),
         (real(c"CGEventPost"), post as *const () as usize),
         (real(c"CGEventPostToPid"), post as *const () as usize),
+        (real(c"LSOpenCFURLRef"), no as *const () as usize),
+        (real(c"LSOpenFromURLSpec"), no as *const () as usize),
         (real(c"NSBeep"), quiet as *const () as usize),
     ]);
     unsafe { _dyld_register_func_for_add_image(loaded) };

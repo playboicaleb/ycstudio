@@ -152,6 +152,20 @@ unsafe extern "C-unwind" fn screen(_: &AnyObject, _: Sel) -> *mut AnyObject {
 }
 unsafe extern "C-unwind" fn nothing(_: &AnyObject, _: Sel) {}
 unsafe extern "C-unwind" fn nothing_with(_: &AnyObject, _: Sel, _: usize) {}
+unsafe extern "C-unwind" fn nothing_with_three(
+    _: &AnyObject,
+    _: Sel,
+    _: usize,
+    _: usize,
+    _: usize,
+) {
+}
+unsafe extern "C-unwind" fn no_with(_: &AnyObject, _: Sel, _: usize) -> Bool {
+    Bool::NO
+}
+unsafe extern "C-unwind" fn no_with_two(_: &AnyObject, _: Sel, _: usize, _: usize) -> Bool {
+    Bool::NO
+}
 /// NSModalResponseCancel: a file dialog is another program's window, which would come up on the Mac's screen.
 unsafe extern "C-unwind" fn cancel(_: &AnyObject, _: Sel) -> isize {
     0
@@ -242,6 +256,20 @@ fn keep_under() {
     let cursor = objc2::class!(NSCursor).metaclass();
     replace(cursor, sel!(hide), imp!(nothing, Plain));
     replace(cursor, sel!(unhide), imp!(nothing, Plain));
+    // Folders and web pages would open on the Mac's screen.
+    type Opens = unsafe extern "C-unwind" fn(&AnyObject, Sel, usize) -> Bool;
+    type Shows = unsafe extern "C-unwind" fn(&AnyObject, Sel, usize, usize) -> Bool;
+    type Starts = unsafe extern "C-unwind" fn(&AnyObject, Sel, usize, usize, usize);
+    let finder = objc2::class!(NSWorkspace);
+    for one in [sel!(openURL:), sel!(openFile:), sel!(launchApplication:)] {
+        replace(finder, one, imp!(no_with, Opens));
+    }
+    let select = sel!(selectFile:inFileViewerRootedAtPath:);
+    replace(finder, select, imp!(no_with_two, Shows));
+    let select = sel!(activateFileViewerSelectingURLs:);
+    replace(finder, select, imp!(nothing_with, Take));
+    let open = sel!(openURL:configuration:completionHandler:);
+    replace(finder, open, imp!(nothing_with_three, Starts));
     for name in [c"NSSavePanel", c"NSOpenPanel"] {
         if let Some(panel) = AnyClass::get(name) {
             replace(panel, sel!(runModal), imp!(cancel, Number));

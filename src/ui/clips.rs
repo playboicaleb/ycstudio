@@ -1163,6 +1163,7 @@ impl Clips {
                 }
             }
             EditKey::Cut | EditKey::Delete => {}
+            EditKey::Slice => self.slice_at_playhead(app),
             EditKey::Paste => {
                 let show = app.settings.show_hidden_tracks;
                 let clips = self.to_paste(app.song, (channel, lane), show);
@@ -1197,6 +1198,57 @@ impl Clips {
                     app.song_edited(true);
                 }
             }
+        }
+    }
+
+    pub(crate) fn selection(&self) -> bool {
+        self.selected.is_some() || !self.group.is_empty()
+    }
+
+    /// The selected clips under the playhead, or with none selected the current track's.
+    pub(crate) fn under_playhead(&self, app: &AppCtx) -> Vec<ClipRef> {
+        let at = app.snapshot.map_or(0, |s| s.transport_tick);
+        let mut all = self.targets();
+        if all.is_empty() {
+            let (channel, lane) = self.current_track(app);
+            let clips = (app.song.channels.get(channel)).and_then(|c| c.lanes.get(lane));
+            all.extend(clips.iter().flat_map(|l| &l.clips).map(|c| ClipRef {
+                channel,
+                lane,
+                id: c.id,
+            }));
+        }
+        all.retain(|&r| find(app.song, r).is_some_and(|c| contains(c, at)));
+        all
+    }
+
+    /// Cuts [`Self::under_playhead`] there. What follows the cut stays selected, if anything was.
+    pub(crate) fn slice_at_playhead(&mut self, app: &mut AppCtx) {
+        let at = app.snapshot.map_or(0, |s| s.transport_tick);
+        let mut after = Vec::new();
+        for r in self.under_playhead(app) {
+            let lane = lane_mut(app.song, r.channel, r.lane);
+            after.extend(
+                lane.and_then(|l| slice(l, r.id, at))
+                    .map(|id| ClipRef { id, ..r }),
+            );
+        }
+        if after.is_empty() {
+            return;
+        }
+        self.row.hide();
+        if self.selection() {
+            self.set_selection(after);
+        }
+        app.song_edited(true);
+    }
+
+    /// Takes out what is selected.
+    pub(crate) fn delete_selection(&mut self, app: &mut AppCtx) {
+        self.row.hide();
+        let targets = self.targets();
+        if !targets.is_empty() {
+            self.delete(app, &targets);
         }
     }
 

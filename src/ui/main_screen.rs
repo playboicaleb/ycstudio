@@ -619,17 +619,16 @@ impl MainScreen {
         let lead = app.audio.playhead_lead();
         let follow = (audio.filter(|_| playing))
             .map(|s| s.transport_tick.saturating_add_signed(lead) as f64 / f64::from(PPQ));
-        // Reserve the two ruler cells for zoom taps; the grid below keeps its full width.
+        // Reserve the ruler's cells for the delete, slice and zoom taps; the grid below keeps its full width.
         let right = ruler_area.right().min(match page_bar() {
             true => f32::INFINITY,
             false => app.regions.screen.right() - m.u(2.1),
         });
-        let button_w = ruler_area
-            .height()
-            .min((right - grid.left()).max(0.0) / 3.0);
+        // Narrower than tall: four of them leave a phone most of its ruler, and a thumb still finds each.
+        let button_w = (ruler_area.height() * 0.66).min((right - grid.left()).max(0.0) / 7.0);
         let marks = ruler_area
             .with_min_x(grid.left())
-            .with_max_x(right - 2.0 * button_w);
+            .with_max_x(right - 4.0 * button_w);
         let scroll = self.scroll(ui, marks, track_area, content, (follow, !app.covered), m);
         let row_h = self.row_h(m);
         let axis = self.axis(grid.left(), m);
@@ -853,9 +852,20 @@ impl MainScreen {
             }
             None => {}
         }
-        for (index, zoom_in) in [false, true].into_iter().enumerate() {
+        let cell = |index: usize| {
             let left = marks.right() + index as f32 * button_w;
-            let rect = ruler_area.with_min_x(left).with_max_x(left + button_w);
+            ruler_area.with_min_x(left).with_max_x(left + button_w)
+        };
+        let some = self.clips.selection();
+        if timeline::edit_button(ui, cell(0), timeline::Edit::Delete, some, &cx) && !app.covered {
+            self.clips.delete_selection(app);
+        }
+        let some = !self.clips.under_playhead(app).is_empty();
+        if timeline::edit_button(ui, cell(1), timeline::Edit::Slice, some, &cx) && !app.covered {
+            self.clips.slice_at_playhead(app);
+        }
+        for (index, zoom_in) in [false, true].into_iter().enumerate() {
+            let rect = cell(2 + index);
             if timeline::zoom_button(ui, rect, zoom_in, &cx) && !app.covered {
                 let mut axes = self.axes(track_area, content, m);
                 let was = axes;
@@ -2844,7 +2854,7 @@ mod tests {
                         song: &mut *song,
                         audio: &mut audio,
                         selected: &mut *selected,
-                        snapshot: None,
+                        snapshot: output_snapshot.as_ref(),
                         playing: false,
                         armed: false,
                         previewing: false,
@@ -6431,6 +6441,41 @@ mod tests {
     }
 
     #[test]
+    fn a_and_the_scissors_cut_at_the_playhead_and_the_bin_and_backspace_delete() {
+        use crate::ui::timeline::Edit;
+        use egui::{Key, Modifiers};
+        let button = |edit: Edit| Id::new(("playlist edit", edit));
+        let mut rig = Rig::new(song_with_a_clip());
+        rig.click(CLIP);
+        // The playhead is at the start, before the clip: there is nothing to cut.
+        assert_eq!(rig.key(Key::A, Modifiers::NONE), None);
+        assert_eq!(rig.click_id(button(Edit::Slice)).0, None);
+        let end = |rig: &Rig| rig.clips(2)[0].visible_ticks() as u32;
+        let (start, long) = (512, end(&rig));
+        FOLLOW.set(Some(u64::from(start + long / 4)));
+        assert_eq!(rig.key(Key::A, Modifiers::NONE), Some(SongEdit::Final));
+        assert_eq!(rig.starts(2), [(1, start), (2, start + long / 4)]);
+        // The button, on what is selected: what follows the cut.
+        FOLLOW.set(Some(u64::from(start + long / 2)));
+        let edit = rig.click_id(button(Edit::Slice)).0;
+        assert_eq!(edit, Some(SongEdit::Final));
+        assert_eq!(rig.clips(2).len(), 3);
+        assert_eq!(
+            rig.key(Key::Backspace, Modifiers::NONE),
+            Some(SongEdit::Final)
+        );
+        assert_eq!(rig.clips(2).len(), 2);
+        // Nothing is selected now.
+        assert_eq!(rig.click_id(button(Edit::Delete)).0, None);
+        FOLLOW.set(None);
+        rig.click(CLIP);
+        assert!(rig.screen.clips.selection());
+        let edit = rig.click_id(button(Edit::Delete)).0;
+        assert_eq!(edit, Some(SongEdit::Final));
+        assert_eq!(rig.clips(2).len(), 1);
+    }
+
+    #[test]
     fn escape_deselects_and_enter_selects_the_clip_at_the_cursor_or_adds_one() {
         use egui::{Key, Modifiers};
         let mut rig = Rig::new(song_with_a_clip());
@@ -6618,8 +6663,8 @@ mod tests {
             Rect::from_min_max(pos2(0.0, 0.0), pos2(1170.0, TOP)),
             c.background.to_color32()
         )));
-        // It ends where the two zoom buttons start, kept 2.1 U clear of the screen's right edge.
-        let marks_right = 1170.0 - 2.1 * 32.0 - 2.0 * TOP;
+        // It ends where the four buttons start, kept 2.1 U clear of the screen's right edge.
+        let marks_right = 1170.0 - 2.1 * 32.0 - 4.0 * 0.66 * TOP;
         assert!(rects.contains(&(
             Rect::from_min_max(pos2(50.0, 0.0), pos2(marks_right, TOP)),
             c.background.to_color32()
