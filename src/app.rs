@@ -2226,6 +2226,8 @@ impl eframe::App for HoneydewApp {
         self.pane_ui(ctx, _frame);
         #[cfg(target_os = "macos")]
         self.mac_update_ui(ctx);
+        #[cfg(target_os = "macos")]
+        self.background_end(ctx);
         #[cfg(target_os = "ios")]
         self.selftest(ctx);
     }

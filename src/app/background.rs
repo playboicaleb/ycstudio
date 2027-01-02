@@ -8,6 +8,7 @@
 use std::cell::OnceCell;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::time::Instant;
 
 use eframe::egui;
 use objc2::rc::Retained;
@@ -243,6 +244,8 @@ pub(super) struct Background {
     icon: Option<Icon>,
     shown: Option<Shown>,
     paused: bool,
+    /// Only with `YC_FRAMES`, which the checks on GitHub set: the frames since then.
+    frames: Option<(Instant, u32)>,
 }
 
 /// What macOS runs when the user signs in.
@@ -311,6 +314,7 @@ impl Background {
         Self {
             starts: started().then_some(3),
             paused: load_secret(PAUSED).is_some(),
+            frames: std::env::var_os("YC_FRAMES").map(|_| (Instant::now(), 0)),
             ..Self::default()
         }
     }
@@ -331,6 +335,21 @@ impl HoneydewApp {
     pub(super) fn leave_window(&mut self) {
         self.fall_silent();
         hide();
+    }
+
+    /// The frame's last: nobody sees what a hidden window draws, so it draws nothing.
+    pub(super) fn background_end(&mut self, ctx: &egui::Context) {
+        if let Some((from, frames)) = &mut self.background.frames {
+            *frames += 1;
+            if from.elapsed().as_secs() >= 10 {
+                let causes = ctx.repaint_causes();
+                eprintln!("{frames} frames in 10 s, the last for {causes:?}");
+                (*from, *frames) = (Instant::now(), 0);
+            }
+        }
+        if HIDDEN.load(Ordering::Relaxed) {
+            ctx.graphics_mut(|g| *g = egui::layers::GraphicLayers::default());
+        }
     }
 
     /// Each frame.

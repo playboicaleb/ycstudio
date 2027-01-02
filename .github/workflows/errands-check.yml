@@ -1,0 +1,68 @@
+# The user's phone at work on their Mac (tools/errands-check.mjs, src/app/discord/errands.rs): the Mac's Chrome with an
+# extension of the store, a download, its installer's window, an installation with a password and a torrent. It
+# publishes nothing but its pictures, on the branch errands-shots.
+name: Errands check
+on:
+  push:
+    branches: [mac-desde-el-celular]
+    paths: ["src/app/discord/errands.rs", "crates/browser/**", "crates/downloads/**", "crates/stage/src/outside.rs", ".github/workflows/errands-check.yml", "tools/errands-check.mjs"]
+permissions:
+  contents: write
+concurrency:
+  group: errands-check
+  cancel-in-progress: true
+jobs:
+  check:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: { cache-on-failure: true }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: cargo build --release --locked --bin honeydew-native
+      - name: The app
+        run: |
+          app="/Applications/YC Studio.app"
+          mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+          cp assets/macos/Info.plist "$app/Contents/"
+          cp assets/macos/AppIcon.icns "$app/Contents/Resources/"
+          cp target/release/honeydew-native "$app/Contents/MacOS/"
+          codesign --force --deep --sign - "$app"
+      - name: Errands
+        shell: bash
+        timeout-minutes: 12
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          set -x +e
+          mkdir shots
+          key=$(openssl rand -hex 16); echo "::add-mask::$key"
+          kept="$HOME/Library/Application Support/Honeydew"; mkdir -p "$kept"; printf %s "$key" > "$kept/discord-room"
+          gh api repos/asb2m10/dexed/releases/latest --jq '.assets[].browser_download_url' | tee links
+          link=$(grep -i 'mac\|osx\|dmg\|pkg' links | head -1)
+          at=https://releases.ubuntu.com/24.04/
+          curl -sL "$at$(curl -sL $at | grep -o 'ubuntu[^"<>]*server[^"<>]*\.torrent' | head -1)" -o some.torrent
+          magnet=$(python3 tools/magnet.py some.torrent); echo "$magnet"
+          # A Mac whose sudo asks for a password, as anybody's does.
+          password=$(openssl rand -hex 8); echo "::add-mask::$password"
+          sudo sysadminctl -resetPasswordFor "$USER" -newPassword "$password"
+          sudo sh -c "sed -i '' 's/NOPASSWD://' /etc/sudoers; for f in /etc/sudoers.d/*; do sed -i '' 's/NOPASSWD://' \$f; done"
+          sudo -k; sudo -n true && echo "sudo still asks for nothing"
+          # From here and not with `open`: this shell may see the screen and touch it.
+          YC_FRAMES=1 "/Applications/YC Studio.app/Contents/MacOS/honeydew-native" --background > said.txt 2>&1 &
+          (for i in 1 2 3 4 5 6 7 8 9; do sleep 15; screencapture -x shots/screen-$i.png; done) &
+          node tools/errands-check.mjs "$key" "$link" "$magnet" "$password"; bad=$?
+          cat said.txt | tail -60
+          ls -la ~/Downloads/"YC Studio" ~/Library/Audio/Plug-Ins/* /Library/Audio/Plug-Ins/*
+          ps -axo pid,pcpu,cputime,rss,command | grep '[h]oneydew-native\|[G]oogle Chrome' | cut -c1-120 | head
+          exit $bad
+      - if: always()
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          cd shots
+          for f in *.png; do [ -f "$f" ] && sips -Z 1400 -s format jpeg "$f" --out "${f%.png}.jpg" >/dev/null; rm "$f"; done
+          git init -q -b errands-shots && git add -A
+          git -c user.name=ci -c user.email=ci@localhost commit -qm "${{ github.sha }}"
+          git push -qf "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY" errands-shots

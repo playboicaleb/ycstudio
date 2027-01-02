@@ -783,13 +783,28 @@ fn migrate_user_dir(
 /// The app's own files in the app data folder, which stay there when the user folder moves out of it: the installed
 /// sound library ([`SOUND_LIBRARY_FOLDER`]), Android's settings file ([`SETTINGS_FILE`]) with the temp file a cut
 /// short write of it leaves ([`crate::project_files::replace_file`]), and the kept update check
-/// ([`crate::update::CACHE`]).
+/// ([`crate::update::CACHE`]), and what the cloud, the phone and Discord keep beside the control token
+/// ([`crate::settings::mcp_token_path`]), which is the same folder on a Mac.
 #[cfg(not(target_arch = "wasm32"))]
 fn app_file(name: &std::ffi::OsStr) -> bool {
     use crate::settings::SETTINGS_FILE;
     let tmp = |n: &str| n == format!(".{SETTINGS_FILE}.tmp");
     let own = [SOUND_LIBRARY_FOLDER, SETTINGS_FILE, crate::update::CACHE];
-    own.iter().any(|n| name == *n) || name.to_str().is_some_and(tmp)
+    let beside_the_token = [
+        "control-token",
+        "cloud-session",
+        "cloud-hearing",
+        "plugin-uploads",
+        "plugin-presets",
+        "song-sounds",
+        "discord-bot",
+        "discord-room",
+        "mac-friends",
+        "phone",
+        "phone-paused",
+        "phone-by-hand",
+    ];
+    (own.iter().chain(&beside_the_token)).any(|n| name == *n) || name.to_str().is_some_and(tmp)
 }
 
 /// Moves the files below the folder `from` into the same places below `to`, each by `rename`, else (another file
