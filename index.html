@@ -148,6 +148,10 @@
   .bin-chips { display: flex; gap: 8px; overflow-x: auto; padding: 8px 18px; scrollbar-width: none; } .bin-chips button { flex: none; height: 44px; padding: 0 16px; border: 0; border-radius: 22px; background: #232730; font-weight: 600; font-size: 14px; } .bin-chips button.on { background: #f2f4f7; color: #0f1115; }
   .bin-list { padding: 6px 18px; } .bin-row { display: flex; align-items: center; gap: 13px; min-height: 60px; padding: 5px 0; } .bin-row .cover { width: 48px; height: 48px; border-radius: 12px; font-size: 21px; } .bin-row .answer { min-height: 44px; padding: 0 15px; }
   .bin-empty { display: block; margin: 18px auto 0; min-height: 48px; padding: 0 20px; border: 0; background: none; color: #ff6f88; font-weight: 700; font-size: 15px; }
+  /* The user's Mac and phone, one for the other */
+  .quick { display: flex; gap: 10px; max-width: 1160px; margin: 4px auto 14px; padding: 0 16px; }
+  .quick button { flex: 1; min-width: 0; min-height: 54px; display: flex; align-items: center; justify-content: center; gap: 7px; border: 0; border-radius: 14px; padding: 0 6px; background: #232733; font-weight: 700; font-size: 14px; white-space: nowrap; touch-action: manipulation; } .quick svg { flex: none; }
+  .pane:not(.whole) .quick, .aside .quick, .asks .quick { display: none; }
   /* Plugins (plugins.js) */
   #plugins { max-width: 1160px; margin: auto; padding: 0 16px 20px; }
   #plugins h2, .yp h2 { font-size: 18px; margin: 26px 0 10px; }
@@ -5725,12 +5729,15 @@ globalThis.ycMacPlugins = (() => {
   let tools = null; // toast, has(name) → the categories the account has of a plugin, reload()
   let side = null; // the Mac app's own way; the relay without it
 
+  // The Mac's downloads and its browser; the Mac is paired first where it is not.
+  const files = () => (ycMac.paired ? ycMacFiles.open() : open(null, false, true));
+
   // `at`: the plugin to begin with, by its name or its uid; its categories open by themselves, or with `one` its own
   // window, where one preset is picked.
-  function open(at = null, one = false) {
+  function open(at = null, one = false, toFiles = false) {
     if (!document.getElementById("mc-css")) document.head.append(Object.assign(document.createElement("style"), { id: "mc-css", textContent: CSS }));
     // Theirs first; the one a friend shares has only windows to open.
-    let mac = side ?? (ycMac.paired || !ycFriendMac.paired ? ycMac : ycFriendMac);
+    let mac = side ?? (toFiles || ycMac.paired || !ycFriendMac.paired ? ycMac : ycFriendMac);
     const shared = () => mac === ycFriendMac;
     let list = null, recording = null, begun = false, says = "", query = "", asked = null, lone = null, cats = null, late = 0, again = 0;
     const picked = new Set(), opened = new Set();
@@ -5890,7 +5897,7 @@ globalThis.ycMacPlugins = (() => {
       else rows();
     }
     function pairing() {
-      s.body.innerHTML = `${note("Solo la primera vez: en la Mac abre YC Studio, toca Conectar a Discord y luego Usar desde el navegador. Si un amigo te comparte la suya, pídele su código. Escríbelo aquí.")}<form><input class="pn-in" placeholder="Código" maxlength="9" autocomplete="off" aria-label="Código"><p class="pn-dim err"></p><button class="pn-main">Unir con mi Mac</button></form>`;
+      s.body.innerHTML = `${note("Solo la primera vez: en la Mac abre YC Studio, toca Conectar mi cel y luego Mostrar un código. Si un amigo te comparte la suya, pídele su código. Escríbelo aquí.")}<form><input class="pn-in" placeholder="Código" maxlength="9" autocomplete="off" aria-label="Código"><p class="pn-dim err"></p><button class="pn-main">Unir con mi Mac</button></form>`;
       s.body.querySelector("form").addEventListener("submit", async (e) => {
         e.preventDefault();
         const go = s.body.querySelector("form button");
@@ -5900,6 +5907,10 @@ globalThis.ycMacPlugins = (() => {
           await mac.pair(s.body.querySelector("input").value);
           // The code says whose Mac it is of.
           if (!side) mac = ycMac.paired && !own ? ycMac : ycFriendMac.paired ? ycFriendMac : ycMac;
+          if (toFiles && ycMac.paired) {
+            s.close();
+            return ycMacFiles.open();
+          }
           connect();
         } catch (why) {
           s.body.querySelector(".err").textContent = why.message;
@@ -5959,6 +5970,7 @@ globalThis.ycMacPlugins = (() => {
   return {
     start(given) { tools = given; },
     open,
+    files,
     // In the Mac app: `send` gives it a message, and what it says comes back in `said`.
     inMac(send) {
       side = { paired: true, get here() { return !!hooks; }, send, open(to) { hooks = to; queueMicrotask(() => hooks?.here(true)); }, close() { hooks = null; } };
@@ -5986,10 +5998,12 @@ globalThis.ycMacWindow = (() => {
     @media (orientation: landscape) and (max-height: 500px) { #mw { flex-direction: row; } #mw header { flex-direction: column; padding: 10px; } #mw header div { display: none; } #mw .keys { display: none; } }`;
   let root = null, close = () => {};
 
-  // The Mac's sound: each block goes after the last, a little ahead so that the network's hiccups are not heard.
+  // The Mac's sound: each block goes after the last, as far ahead as this network's hiccups ask for, so that they are not
+  // heard. At the Mac's own rate: blocks turned into another one by one click where they meet.
+  const AHEAD = 0.12, MORE = 0.07, MOST_AHEAD = 0.45;
   function player() {
-    const ctx = new (globalThis.AudioContext ?? globalThis.webkitAudioContext)({ latencyHint: "interactive" });
-    let next = 0;
+    const ctx = new (globalThis.AudioContext ?? globalThis.webkitAudioContext)({ latencyHint: "interactive", sampleRate: 48000 });
+    let next = 0, ahead = AHEAD, skips = false;
     return {
       wake: () => ctx.state !== "running" && ctx.resume().catch(() => {}),
       play(bytes) {
@@ -6000,9 +6014,17 @@ globalThis.ycMacWindow = (() => {
           const to = block.getChannelData(side);
           for (let i = 0; i < frames; i++) to[i] = view.getInt16(4 + i * 4 + side * 2, true) / 32768;
         }
-        // Late: start again a little ahead. Far ahead: a stall let go all at once, which would stay as a delay.
-        if (next < ctx.currentTime + 0.005) next = ctx.currentTime + 0.08;
-        else if (next > ctx.currentTime + 0.4) return;
+        const now = ctx.currentTime;
+        if (next < now + 0.005) {
+          // Late in the middle of a sound, and not the first after a silence: from now on further ahead.
+          if (next && now - next < 0.4) ahead = Math.min(MOST_AHEAD, ahead + MORE);
+          next = Math.ceil((now + ahead) * ctx.sampleRate) / ctx.sampleRate;
+          skips = false;
+        }
+        // Far ahead: a stall let go all at once, which would stay as a delay. One cut, and not one a block.
+        if (next > now + ahead + 0.5) skips = true;
+        else if (next <= now + ahead) skips = false;
+        if (skips) return;
         const from = ctx.createBufferSource();
         from.buffer = block;
         from.connect(ctx.destination);
@@ -6122,7 +6144,7 @@ globalThis.ycMacWindow = (() => {
       if (partly?.number !== number) partly = { number, parts: [] };
       partly.parts[part] = bytes.subarray(18);
       if (partly.parts.filter(Boolean).length < of) return;
-      const [x, y, , , w, h] = [0, 1, 2, 3, 4, 5].map((i) => v.getUint16(6 + i * 2, true));
+      const [x, y, wide, tall, w, h] = [0, 1, 2, 3, 4, 5].map((i) => v.getUint16(6 + i * 2, true));
       const jpeg = new Blob(partly.parts, { type: "image/jpeg" });
       partly = null;
       drawing = drawing.then(async () => {
@@ -6133,7 +6155,7 @@ globalThis.ycMacWindow = (() => {
             [canvas.width, canvas.height] = [w, h];
             place();
           }
-          pen.drawImage(image, x, y);
+          pen.drawImage(image, x, y, wide, tall); // a light one is half as large
           image.close();
           if (!shown) { $(".view p")?.remove(); view.append(canvas); place(); tell("Desde tu Mac, en vivo", true); }
           shown = number;
@@ -6362,7 +6384,7 @@ globalThis.ycMacWindow = (() => {
     if (mac ? mac.paired : ycMac.paired || ycFriendMac.paired) return begin();
     // The first time in this browser.
     const form = document.createElement("form");
-    form.innerHTML = `<p>Para abrir su ventana hace falta tu Mac. Solo la primera vez: en la Mac, abre YC Studio, toca Conectar a Discord y luego Usar desde el navegador. Si un amigo te comparte la suya, pídele su código. Escríbelo aquí.</p><input placeholder="Código" maxlength="9" autocapitalize="characters" autocomplete="off" aria-label="Código de la Mac"><button>Unir con mi Mac</button>`;
+    form.innerHTML = `<p>Para abrir su ventana hace falta tu Mac. Solo la primera vez: en la Mac, abre YC Studio, toca Conectar mi cel y luego Mostrar un código. Si un amigo te comparte la suya, pídele su código. Escríbelo aquí.</p><input placeholder="Código" maxlength="9" autocapitalize="characters" autocomplete="off" aria-label="Código de la Mac"><button>Unir con mi Mac</button>`;
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
       try {
@@ -6458,8 +6480,9 @@ globalThis.ycMacFiles = (() => {
       }).join("");
       const files = on.files.map((f) => `<button class="row" data-do="file" data-name="${esc(f.name)}">${svg(I.box)}<span><b>${esc(f.name)}</b><small>${size(f.size)}</small></span>${svg(I.next, 18)}</button>`).join("");
       return `${head("Descargas en tu Mac", "close")}<div class="scroll">
-        <button class="big" data-do="web" ${mac.here ? "" : "disabled"}>${svg(I.globe)}Abrir el navegador de tu Mac</button>
-        <div class="pair"><button class="big soft" data-do="link" ${mac.here ? "" : "disabled"}>${svg(I.link)}Pegar un link</button><button class="big soft" data-do="send" ${mac.here && !upload ? "" : "disabled"}>${svg(I.up)}${upload ? `${upload.done}%` : "Subir un archivo"}</button></div>
+        <button class="big" data-do="link" ${mac.here ? "" : "disabled"}>${svg(I.link)}Pegar un link</button>
+        <p class="dim">Búscalo en el navegador de tu cel, copia el link de la descarga y pégalo aquí.</p>
+        <div class="pair"><button class="big soft" data-do="web" ${mac.here ? "" : "disabled"}>${svg(I.globe)}Navegador</button><button class="big soft" data-do="send" ${mac.here && !upload ? "" : "disabled"}>${svg(I.up)}${upload ? `${upload.done}%` : "Subir un archivo"}</button></div>
         ${way ? `<h3>Bajando</h3>${way}` : ""}${files ? `<h3>En tu Mac</h3>${files}` : mac.here && !way ? '<p class="dim">Lo que bajes sale aquí y queda en tu Mac, en Descargas, YC Studio. Después lo abres, ves qué trae y lo instalas.</p>' : ""}</div>`;
     }
     function drawLook() {
@@ -6527,7 +6550,7 @@ globalThis.ycMacFiles = (() => {
       const $ = (s) => here.querySelector(s);
       const area = $(".view"), canvas = document.createElement("canvas"), pen = canvas.getContext("2d");
       const address = $("header input"), typer = $(".typer");
-      let shown = false, partly = null, drawing = Promise.resolve(), many = 0, sized = "", timer = 0, hide = 0;
+      let shown = false, partly = null, newest = 0, drawing = Promise.resolve(), many = 0, stuck = 0, sized = "", timer = 0, hide = 0;
       const fit = (force = false) => {
         const now = [Math.round(area.clientWidth), Math.round(area.clientHeight), Math.min(2, devicePixelRatio)];
         if (!force && sized === String(now)) return;
@@ -6595,6 +6618,10 @@ globalThis.ycMacFiles = (() => {
           Object.assign(on, { tabs: now.tabs, at: now.at, downloads: now.downloads });
           if (document.activeElement !== address) address.value = !tab || tab.url === "about:blank" ? "" : tab.url.replace(/^https?:\/\/(www\.)?/, "");
           $(".loading").hidden = !now.loading;
+          // A page that asks whether a person is there asks for ever here: this Chrome is driven by a program, and says so.
+          const asks = /^(just a moment|un momento|performing security|attention required)/i.test(tab?.title ?? "");
+          if (!asks) clearTimeout(stuck), (stuck = 0);
+          else stuck ||= setTimeout(() => over('<h2>Esta página no deja pasar a este navegador</h2><p>Pide comprobar que eres una persona y aquí se queda dando vueltas. Ábrela en el navegador normal de tu cel, copia el link de la descarga y pégalo aquí, o sube el archivo.</p><button class="big" data-do="list">Ir a pegar el link</button>'), 12_000);
           $('[data-do="wback"]').disabled = !now.back;
           $('[data-do="wnext"]').disabled = !now.forward;
           $(".tabs b").textContent = now.tabs.length;
@@ -6617,7 +6644,10 @@ globalThis.ycMacFiles = (() => {
           const jpeg = new Blob(partly.parts, { type: "image/jpeg" });
           const [w, h] = [v.getUint16(6, true), v.getUint16(8, true)];
           partly = null;
+          newest = it;
+          browse({ seen: it });
           drawing = drawing.then(async () => {
+            if (it !== newest) return;
             try {
               const image = await createImageBitmap(jpeg);
               if (canvas.width !== w || canvas.height !== h) [canvas.width, canvas.height] = [w, h];
@@ -6625,11 +6655,11 @@ globalThis.ycMacFiles = (() => {
               image.close();
               if (!shown) { shown = true; $(".view p")?.remove(); area.prepend(canvas); }
             } catch {}
-            browse({ seen: it });
           });
         },
         end() {
           clearTimeout(timer);
+          clearTimeout(stuck);
           clearTimeout(hide);
           clearTimeout(moved);
           resized.disconnect();
@@ -7562,7 +7592,7 @@ globalThis.ycProjects = (() => {
       };
       page.replaceChildren(head, who, el("p", "pj-dim", "Tu foto es la portada de las canciones que no tienen una propia. En cada canción la puedes cambiar."),
         line("drive", "Google Drive", "Canciones, sonidos y plugins", T.googleSheet),
-        ...(globalThis.ycPane?.open ? [line("send", "Discord", "Que tus amigos oigan tu studio en vivo", () => ycPane.discord()), line("studio", "Compartir mi Mac", "Que un amigo abra tus plugins desde su YC Studio", () => ycPane.share())] : []),
+        ...(globalThis.ycPane?.open ? [line("studio", "Conectar mi cel", "Abre y descarga plugins de esta Mac desde el cel", () => ycPane.phone()), line("send", "En vivo con amigos", "Que oigan tu studio mientras trabajas", () => ycPane.discord()), line("studio", "Compartir mi Mac", "Que un amigo abra tus plugins desde su YC Studio", () => ycPane.share())] : []),
         line("bin", "Papelera", "Lo que borras se queda 30 días", T.openBin),
         el("button", "pj-pill pj-out", "Cerrar sesión", T.logout));
     };
@@ -7650,6 +7680,7 @@ globalThis.ycProjects = (() => {
     </select>
     <button class="make" id="new">+ Nuevo</button>
   </div>
+  <div id="quick" class="quick hidden"></div>
   <div id="away" class="away hidden"></div>
   <div id="imports"></div>
   <div id="beats" class="hidden"></div>
@@ -8028,6 +8059,7 @@ globalThis.ycProjects = (() => {
   }
 
   async function load() {
+    quick();
     const beats = state.kind === "beats";
     const voice = state.kind === "voice";
     $("voice").classList.toggle("hidden", !voice);
@@ -8104,6 +8136,7 @@ globalThis.ycProjects = (() => {
 
   function render() {
     const { data } = state;
+    quick();
     const crumbs = $("crumbs");
     crumbs.replaceChildren();
     const crumb = (label, folder) => {
@@ -9386,6 +9419,24 @@ globalThis.ycProjects = (() => {
     markTab();
     load();
   }
+  // In Plugins, in sight and not inside a menu: in the browser, the user's Mac; in the Mac app, their phone and their friends.
+  function quick() {
+    const box = $("quick");
+    const show = !state.folder && !state.away && state.tab === "plugins";
+    box.classList.toggle("hidden", !show);
+    if (!show) return;
+    const MAC = '<rect x="4" y="5" width="16" height="11" rx="1.500"/><path d="M2 19h20"/>', GET = '<path d="M12 4v11M7 11l5 5 5-5M5 20h14"/>';
+    const PHONE = '<rect x="7" y="3" width="10" height="18" rx="2.500"/><path d="M11 18h2"/>', AIR = '<path d="M4 14a8 8 0 0 1 16 0M4 14v4a2 2 0 0 0 3 0v-3a2 2 0 0 0-3-1M20 14v4a2 2 0 0 1-3 0v-3a2 2 0 0 1 3-1"/>';
+    const all = pluginTools.pane
+      ? [[PHONE, "Conectar mi cel", () => ycPane.phone()], [AIR, "En vivo con amigos", () => ycPane.discord()]]
+      : [[GET, "Descargar plugins", () => ycMacPlugins.files()], [MAC, ycMac.paired ? "Mi Mac" : "Conectar mi Mac", () => ycMacPlugins.open()]];
+    box.replaceChildren(...all.map(([icon, text, act]) => {
+      const b = document.createElement("button");
+      b.innerHTML = `<svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${icon}</svg><span>${text}</span>`;
+      b.addEventListener("click", act);
+      return b;
+    }));
+  }
   function markTab() {
     globalThis.ycPane?.tab(state.tab);
     document.querySelectorAll(".tab").forEach((x) => x.classList.toggle("on", x.dataset.tab === state.tab));
@@ -9615,6 +9666,8 @@ globalThis.ycProjects = (() => {
       left: (id) => ycProjects.left(id),
       logout: () => say({ logout: true }),
       discord: () => say({ discord: true }),
+      // An app from before it had a sheet of its own has the code in the other.
+      phone: () => say(params.has("phone") ? { phone: true } : { discord: true }),
       share: () => say({ share: true }),
       create: (what) => say({ create: what }),
       restored: (id) => say({ restored: id }),
