@@ -21,7 +21,7 @@ ws.onmessage = (e) => {
         p.count = (p.count ?? 0) + 1;
         const jpeg = Buffer.concat(p.parts);
         if (jpeg.length > (p.biggest?.length ?? 0) || b[0] === 4) p.last = jpeg;
-        if (b[0] === 1 && v.getUint16(6, true) + v.getUint16(8, true) === 0) p.whole = jpeg;
+        p.size = b[0] === 1 && [5, 7, 9, 11, 13, 15].map((k) => v.getUint16(k + 1, true));
         send(b[0] === 4 ? { browse: { seen: number } } : { window: [{ seen: number }] });
       }
     }
@@ -91,11 +91,18 @@ if (found) {
   shot("installer-2", 1);
   const before = pictures[1]?.count ?? 0;
   if (before < 3) { bad++; console.log("FAILED to press the installer's button"); }
-  // On the next step, Return is Install's, which asks for the password.
-  send({ window: [{ text: "\n" }] });
-  await later(4000);
-  shot("installer-3", 1);
-  if ((pictures[1]?.count ?? 0) <= before) { bad++; console.log("FAILED to type in the installer"); }
+  // The parts' step, and then Return is Install's, which asks for the password in a window of macOS's.
+  send({ window: [{ down: [0.89, 0.94] }] });
+  await later(120);
+  send({ window: [{ up: [0.89, 0.94] }] });
+  await later(3000);
+  for (const [text, name] of [["\n", "installer-3"], ["abc", "installer-4"]]) {
+    const had = pictures[1]?.count ?? 0;
+    send({ window: [{ text }] });
+    await later(4000);
+    shot(name, 1);
+    if ((pictures[1]?.count ?? 0) <= had) { bad++; console.log("FAILED to type in", name); }
+  }
   send({ do: "window-close" });
   await later(2500);
 
