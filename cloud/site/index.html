@@ -1654,7 +1654,14 @@
   async function importZip({ zipName, keepFolders, strip, projects, audio, groups, pickedGroups, status }) {
     // The sounds the import needs: all of them for a project (it may play any), else the groups picked.
     const wanted = projects.length ? audio : [...pickedGroups].flatMap((g) => groups.get(g));
+    // The bar goes by bytes, as one big sound can take longer than all the others; by files where a size is not known
+    // (Drive does not tell it). Reading is next to nothing in a .zip, and a download from Drive.
+    const sized = wanted.every((e) => e.size);
+    const weigh = (e) => (sized ? e.size : 1);
+    const all = wanted.reduce((sum, e) => sum + weigh(e), 0) || 1;
+    const READING = sized ? 0.05 : 0.5;
     let n = 0;
+    const sending = (label = "Subiendo") => status(label, (0.85 * n) / all);
     // A few at a time, so a phone never holds a whole kit in memory. One too big, or that Drive does not give, is left out.
     const read = [];
     const skipped = [];
@@ -1667,13 +1674,21 @@
         } catch (err) {
           if (err.status !== 403) throw err;
         }
-        status("Subiendo", (0.85 * (n += 0.5)) / wanted.length);
+        n += READING * weigh(e);
+        sending();
         if (!bytes?.length || bytes.length > MAX_SOUND) return void skipped.push(e.path);
         return { path: e.path, bytes, hash: await ycLib.sha256(bytes) };
       });
       const got = files.filter(Boolean);
-      await ycLib.uploadBlobs(got);
-      status("Subiendo", (0.85 * (n = Math.min(i + BATCH, wanted.length))) / wanted.length);
+      const before = n;
+      const weight = wanted.slice(i, i + BATCH).reduce((sum, e) => sum + weigh(e), 0);
+      const after = before + (1 - READING) * weight;
+      await ycLib.uploadBlobs(got, (done, total) => {
+        n = before + (after - before) * (done / total);
+        sending(total > 2e6 ? `Subiendo ${Math.floor(done / 1e6)} de ${Math.ceil(total / 1e6)} MB` : undefined);
+      });
+      n = after;
+      sending();
       read.push(...got.map(({ path, hash }) => ({ path, hash })));
     }
     if (wanted.length && !read.length && !projects.length) throw new Error("No se pudo bajar ningún sonido");
