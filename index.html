@@ -726,7 +726,7 @@ const ycMac = ycMacAt(MY_MAC);
 const ycFriendMac = ycMacAt(FRIENDS_MAC);
 </script>
 <script type="importmap">{"imports":{"./snippets/honeydew-472e52edcdb6a1f5/src/content/web.js":"./snippets/honeydew-472e52edcdb6a1f5/src/content/web.js?v=88f9dc9cc889","./snippets/honeydew-472e52edcdb6a1f5/src/recording/web_input.js":"./snippets/honeydew-472e52edcdb6a1f5/src/recording/web_input.js?v=fa04eb9c77e7"}}</script>
-<script>globalThis.ycEngineFile="./honeydew-62d40367a6412cdd";
+<script>globalThis.ycEngineFile="./honeydew-2c59a063aff4ebff";
 // "Beats": pages of ready-made drums and melodies, by genre and tempo. The library shows them in its Beats tab
 // (`ycBeats.mount`) and the editor in a sheet over the song (`ycBeats.studio`), so both pages load this file inline
 // (tools/cloud-site.sh). Who may see or change a page is decided by the API (functions/api, "Beats"); this only offers
@@ -2585,7 +2585,8 @@ globalThis.ycBeats = (() => {
   }
   let library = null;
   // `sort` is the kind it opens on; `many` keeps it open, to add several.
-  function soundSheet(onpick, { sort = "all", many = false } = {}) {
+  // `more`: what else there is to add, [label, action].
+  function soundSheet(onpick, { sort = "all", many = false, more = null } = {}) {
     sheet(many ? "Agregar sonidos" : "Escoge un sonido", (box, close) => {
       const find = el("input", "bt-field");
       find.placeholder = "Buscar en todos tus sonidos";
@@ -2646,6 +2647,7 @@ globalThis.ycBeats = (() => {
         close();
         onpick(sound, null);
       }));
+      if (more) item(box, more[0], () => { close(); more[1](); });
       if (many) item(box, "Cerrar", close, "strong");
       draw();
       api("sounds/all").then(({ sounds }) => { library = indexed(sounds); if (box.isConnected) draw(); }, failed);
@@ -3233,6 +3235,15 @@ globalThis.ycBeats = (() => {
       answers.delete(reply);
       asking--;
     }
+  }
+  // The user's sounds for the drums of the song that is open, each a row of its channel rack.
+  function sounds({ drop, more }) {
+    let turn = Promise.resolve(); // one after the other, in the order they were tapped
+    soundSheet((sound, builtin) => {
+      const name = sound ? ycLib.stem(sound.name).slice(0, 40) : NAMES[builtin] ?? builtin;
+      const row = { name, builtin: builtin ?? guess(name), sound, level: LEVEL, tone: 0, steps: [] };
+      turn = turn.then(() => deliver(drop, { name: "Drums", bars: 1, swing: 0, rows: [row] }, { mode: "add" })).catch(failed);
+    }, { many: true, more });
   }
   function studio({ state, files, drop }) {
     const song = JSON.parse(state);
@@ -3871,7 +3882,7 @@ globalThis.ycBeats = (() => {
   const busy = () => asking > 0 || Boolean(document.querySelector(".bt-bg, .bt-keep"));
   // What the Plugins section plays with (plugins.js): the same context, woken by a tap, and the studio's engine.
   const audio = { wake, engine: studioEngine, get ctx() { return ctx; }, get output() { return output; } };
-  return { mount, render, look, menu: pageMenu, leave, handed, studio, stop, busy, pack, toSteps, fromSong, BASE, audio };
+  return { mount, render, look, menu: pageMenu, leave, handed, studio, sounds, stop, busy, pack, toSteps, fromSong, BASE, audio };
 })();
 </script>
 <script>
@@ -5558,6 +5569,7 @@ globalThis.ycPanels = (() => {
     }
     state.into = Boolean(said?.plugin);
     if (what === "track") track();
+    else if (what === "sounds") sounds();
     else if (what === "plugins") plugins(said?.plugin);
     else voice(pick);
   }
@@ -5596,11 +5608,13 @@ globalThis.ycPanels = (() => {
     last = recent().map((id) => all.find((p) => p.id === id)).filter((p) => p && !p.group.fx).slice(0, 3);
     if (last.length) s.body.querySelector(".last").innerHTML = `<h3>Usados hace poco</h3>${last.map((p) => `<button class="pn-row" data-do="again" data-id="${esc(p.id)}">${tile(p.group)}${say(p.group.name, p.name)}${ICON.plus}</button>`).join("")}`;
   }
+  const sounds = () => ycBeats.sounds({ drop: tools.drop, more: ["🎹  Instrumento, audio, voz o beat", track] });
   function drums() {
     const s = sheet("Drums");
-    s.body.innerHTML = row("beats", ICON.drums, "Beats listos", "Los tuyos y los que vienen, probados sobre tu canción") + row("drums", ICON.plus, "Vacío", "Armas tu propio kit y su ritmo");
+    s.body.innerHTML = row("sounds", ICON.audio, "Tus sonidos", "Kicks, snares, 808… uno por uno") + row("beats", ICON.drums, "Beats listos", "Los tuyos y los que vienen, probados sobre tu canción") + row("drums", ICON.plus, "Vacío", "Armas tu propio kit y su ritmo");
     s.on = (what) => {
       s.close();
+      if (what === "sounds") return sounds();
       doIt(what === "beats" ? { do: "beats" } : { do: "track", kind: "drums" });
     };
   }
@@ -5828,7 +5842,7 @@ globalThis.ycPanels = (() => {
   return {
     start(given) { tools = given; ycVoice.tools = given; },
     open, told, act: doIt, closeAll, changed,
-    get busy() { return ycUI.open.length > 0; },
+    get busy() { return ycUI.open.length > 0 || ycBeats.busy(); },
     // Everything changed is handed over to be saved.
     // The first is taken in one frame, saved in the next, and the second answered after that.
     settle: () => act({ do: "save" }).then(() => act({ do: "save" })).catch(() => {}),
@@ -6158,6 +6172,35 @@ globalThis.ycMacWindow = (() => {
     };
   }
 
+  // The short way to the Mac, without the relay (crates/direct): { open, send(text), end() }. `bytes` gets what comes by it.
+  // A Mac app from before it says nothing of it, and all goes on through the relay.
+  function direct(mac, bytes) {
+    const line = { open: false, answered() {}, send() {}, end() {} };
+    if (!globalThis.RTCPeerConnection) return line;
+    const pc = new RTCPeerConnection({ iceServers: [{ urls: "stun:stun.cloudflare.com:3478" }] });
+    const sound = pc.createDataChannel("sound", { maxPacketLifeTime: 250 }), rest = pc.createDataChannel("rest");
+    const told = () => { line.open = sound.readyState === "open" && rest.readyState === "open" && pc.connectionState === "connected"; };
+    pc.addEventListener("connectionstatechange", told);
+    for (const channel of [sound, rest]) {
+      channel.binaryType = "arraybuffer";
+      channel.addEventListener("message", (e) => bytes(new Uint8Array(e.data)));
+      for (const type of ["open", "close"]) channel.addEventListener(type, told);
+    }
+    line.send = (what) => rest.send(JSON.stringify(what));
+    line.answered = (sdp) => pc.setRemoteDescription({ type: "answer", sdp }).catch(() => {});
+    line.end = () => { line.open = false; pc.close(); };
+    (async () => {
+      await pc.setLocalDescription();
+      // All its addresses at once; one that takes long is left out.
+      await Promise.race([
+        new Promise((ok) => { const look = () => pc.iceGatheringState === "complete" && ok(); pc.addEventListener("icegatheringstatechange", look); look(); }),
+        new Promise((ok) => setTimeout(ok, 1500)),
+      ]);
+      if (pc.signalingState !== "closed") mac.send({ direct: pc.localDescription.sdp });
+    })().catch(() => {});
+    return line;
+  }
+
   const PART = 40 * 1024; // the relay takes no message over 64 KB
   // How long it must be left alone before what was done in it goes to the song, and how long the Mac has to say it.
   const QUIET = 2500, KEEPING = 6000;
@@ -6232,13 +6275,18 @@ globalThis.ycMacWindow = (() => {
     const view = $(".view"), canvas = document.createElement("canvas"), pen = canvas.getContext("2d");
     $("b").textContent = plugin.name;
     const sound = player();
-    let waiting = 0, asked = false, ended = false, shown = 0, partly = null, away = 0;
+    let waiting = 0, asked = false, ended = false, shown = 0, away = 0;
     let state = plugin.state ?? "", long = "", touched = false, quiet = 0, closing = 0, kept = null, leave = () => {};
     let zoom = 1, left = 0, top = 0; // of the picture, over the size at which it fits
     const tell = (text, on = false) => { $("small").textContent = text; $("small").className = on ? "on" : ""; };
     const words = (text) => { const p = $(".view p"); if (p) p.textContent = text; tell(text); };
+    let line = null, short = false;
     const order = (...orders) => {
-      mac.send({ window: orders });
+      // Not in the middle of a touch or a note: its end could come before its beginning.
+      if (!line?.open) short = false;
+      else if (!pressed?.down && !sounding.size) short = true;
+      if (short) line.send({ window: orders });
+      else mac.send({ window: orders });
       if (!plugin.keep || !orders.some((o) => o.up || o.text || o.wheel)) return;
       touched = true;
       clearTimeout(quiet);
@@ -6261,15 +6309,18 @@ globalThis.ycMacWindow = (() => {
 
     // One picture at a time, in their order: each is a part of the window over the last.
     let drawing = Promise.resolve();
+    const partly = new Map();
     function picture(bytes) {
       const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
       const [number, part, of] = [v.getUint32(0, true), v.getUint8(4), v.getUint8(5)];
-      if (partly?.number !== number) partly = { number, parts: [] };
-      partly.parts[part] = bytes.subarray(18);
-      if (partly.parts.filter(Boolean).length < of) return;
+      // More than one may be on its way: by the relay, and by the short way once it is there.
+      if (!partly.has(number)) partly.set(number, []);
+      const parts = partly.get(number);
+      parts[part] = bytes.subarray(18);
+      if (parts.filter(Boolean).length < of) return;
+      for (const n of [...partly.keys()]) if (n === number || n < number - 8) partly.delete(n);
       const [x, y, wide, tall, w, h] = [0, 1, 2, 3, 4, 5].map((i) => v.getUint16(6 + i * 2, true));
-      const jpeg = new Blob(partly.parts, { type: "image/jpeg" });
-      partly = null;
+      const jpeg = new Blob(parts, { type: "image/jpeg" });
       drawing = drawing.then(async () => {
         try {
           const image = await createImageBitmap(jpeg);
@@ -6416,6 +6467,7 @@ globalThis.ycMacWindow = (() => {
       clearTimeout(quiet);
       clearTimeout(closing);
       resized.disconnect();
+      line?.end();
       mac?.send({ do: "window-close" });
       // What is asked for then goes on in the same connection.
       if (kept) kept.then(() => plugin.left?.(state, mac)).finally(leave);
@@ -6462,6 +6514,8 @@ globalThis.ycMacWindow = (() => {
           long = "";
           return shown ? tell("Se perdió la conexión. Volviendo…") : undefined;
         }
+        line?.end();
+        if (mac !== ycFriendMac) line = direct(mac, hooks.bytes);
         const gone = away ? Date.now() - away : 0;
         away = 0;
         // Back from another network: the window is still there.
@@ -6473,6 +6527,7 @@ globalThis.ycMacWindow = (() => {
         else ask(mac, "window", plugin, state);
       },
       said(message) {
+        if (message.direct) return void line?.answered(message.direct);
         if (ended || !message.stage) return;
         clearTimeout(waiting);
         said(message.stage);
@@ -7676,7 +7731,9 @@ globalThis.ycProjects = (() => {
   }
   // The songs that were left like that by this user, the last one first.
   const forgotten = (songs) => songs.filter((s) => s.edited && s.size && s.by === T.state.user.username && s.id !== closing && editable(s)).sort((a, b) => b.edited - a.edited);
-  // The notice over the library's list, for as long as nothing is picked.
+  // The songs someone has in the studio, as last asked: id → true. One open in another tab was not left.
+  const working = new Map();
+  // The notice over the library's list, for as long as nothing is picked. It waits to know that nobody is in the song.
   function waits(songs) {
     return forgotten(songs).map((s) => {
       const line = el("div", "pj-waits");
@@ -7684,9 +7741,11 @@ globalThis.ycProjects = (() => {
         const { song, versions } = await T.api(`songs/${enc(s.id)}/versions`);
         if (await askRecover(song, versions)) return;
         const here = await inside(song);
-        if (here.length) T.toast(`Está abierta en el studio: ${here.join(", ")}`, 4000);
+        if (here.length) { working.set(s.id, true); line.hidden = true; T.toast(`Está abierta en el studio: ${here.join(", ")}`, 4000); }
         else T.load();
       });
+      line.hidden = working.get(s.id) !== false;
+      inside(s).then((here) => { working.set(s.id, here.length > 0); line.hidden = here.length > 0; });
       const says = text(`«${s.name}» se cerró sin salir`, `Tus cambios están guardados, ${when(s.edited).replace(/^H/, "h").replace(/^A/, "a")}`);
       line.append(dress(el("span", "pj-cover"), s), says, el("button", "pj-pill", "Ver", go));
       return line;
@@ -7744,7 +7803,7 @@ globalThis.ycProjects = (() => {
   .pj-opening { position: fixed; z-index: 60; left: 50%; top: 42%; transform: translate(-50%, -50%); display: flex; align-items: center; gap: 14px; background: #232730; border-radius: 16px; padding: 18px 24px; box-shadow: 0 8px 30px rgba(0,0,0,.5); font-size: 17px; font-weight: 600; white-space: nowrap; pointer-events: none; } .pj-opening.hidden { display: none; }
   .pj-keys { display: flex; justify-content: center; align-items: center; gap: 36px; margin: 14px 0; } .pj-keys .pj-round { width: 56px; height: 56px; } .pj-keys .big { width: 76px; height: 76px; background: #f2f4f7; color: #0f1115; } .pj-keys .big svg { width: 30px; height: 30px; }
   .pj-wait { width: 20px; height: 20px; border-radius: 50%; border: 3px solid currentColor; border-right-color: transparent; animation: pj-turn .8s linear infinite; display: block; } @keyframes pj-turn { to { transform: rotate(1turn); } }
-  .pj-waits { display: flex; align-items: center; gap: 12px; background: #3a2028; border: 1px solid #e0294a; border-radius: 16px; padding: 10px 12px; margin: 8px 0 12px; } .pj-waits .pj-pill { border: 0; flex: none; } .pj-waits .pj-cover { width: 42px; height: 42px; } .pj-waits .pj-text b { white-space: normal; } .pj-acts .pj-link { min-height: 40px; }
+  .pj-waits:not([hidden]) { display: flex; align-items: center; gap: 12px; background: #3a2028; border: 1px solid #e0294a; border-radius: 16px; padding: 10px 12px; margin: 8px 0 12px; } .pj-waits .pj-pill { border: 0; flex: none; } .pj-waits .pj-cover { width: 42px; height: 42px; } .pj-waits .pj-text b { white-space: normal; } .pj-acts .pj-link { min-height: 40px; }
   .pj-mid { width: 72px; height: 72px; margin: 12px auto; font-size: 30px; border-radius: 14px; } .pj-acts { display: grid; gap: 10px; padding: 8px 18px; } .pj-acts button { border: 0; }
   .pj-who, .pj-set { display: flex; align-items: center; gap: 14px; width: 100%; background: none; text-align: left; padding: 8px 0; color: inherit; } .pj-who b { font-size: 20px; } .pj-set { background: var(--card); border-radius: 16px; padding: 14px; margin-top: 10px; } .pj-set i { color: var(--dim); display: grid; } .pj-out { margin-top: 22px; color: #ff6f88; }
   .sheet button.item svg { flex: none; } body.pj-plays { padding-bottom: calc(170px + env(safe-area-inset-bottom)); }
@@ -9783,7 +9842,7 @@ globalThis.ycProjects = (() => {
     pluginTools.pane = (preset) => ycPane.plugin(preset);
     ycMacPlugins.inMac((ask) => say({ mac: ask }));
     ycPanels.start({
-      ...pluginTools, act: (ask) => say({ act: ask }),
+      ...pluginTools, act: (ask) => say({ act: ask }), drop: beat,
       add: async (p, channel) => ycPane.plugin({ name: p.name, source: p.source, channel, files: await ycPlugins.filesOf(p) }),
     });
     globalThis.ycPane = {
