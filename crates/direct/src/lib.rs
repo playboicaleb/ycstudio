@@ -291,4 +291,37 @@ mod tests {
         assert_eq!(mapped(&said), Some("203.0.113.9:8080".parse().unwrap()));
         assert_eq!(mapped(&said[..30]), None);
     }
+
+    /// Against a browser: its offer in the file YC_OFFER, the answer beside it. Five seconds of sound, and pictures as fast
+    /// as they go.
+    #[tokio::test]
+    #[ignore = "needs a browser that wrote its offer"]
+    async fn a_page_gets_it() {
+        let path = std::env::var("YC_OFFER").unwrap();
+        let offer = std::fs::read_to_string(&path).unwrap();
+        let (told, mut heard) = unbounded_channel();
+        let (answer, direct) = answer(&offer, move |text| drop(told.send(text)))
+            .await
+            .unwrap();
+        std::fs::write(format!("{path}.answer"), answer).unwrap();
+        let start = Instant::now();
+        while !direct.open() {
+            assert!(start.elapsed() < Duration::from_secs(10), "not open");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        for i in 0..250u32 {
+            direct.send(false, [vec![1], vec![7; 12_000]].concat());
+            direct.send(
+                true,
+                [vec![2], i.to_le_bytes().into(), vec![9; 3800]].concat(),
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(
+            heard.recv().await.as_deref(),
+            Some("{\"window\":[\"hola\"]}")
+        );
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(direct.open());
+    }
 }
