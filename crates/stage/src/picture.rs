@@ -42,6 +42,22 @@ impl Picture {
         Some([left, top, right + 1 - left, bottom + 1 - top])
     }
 
+    /// Puts `other` over it, its corner at `left` and `top`, as far as it fits.
+    pub fn put(&mut self, other: &Picture, left: usize, top: usize) {
+        let width = other.width.min(self.width.saturating_sub(left));
+        for y in 0..other.height.min(self.height.saturating_sub(top)) {
+            let to = &mut self.bytes[(top + y) * self.row + left * 4..][..width * 4];
+            let from = &other.line(y)[..width * 4];
+            for (to, from) in (to.as_chunks_mut::<4>().0.iter_mut()).zip(from.as_chunks::<4>().0) {
+                // Its colours come already dimmed by how much of it is there.
+                let rest = 255 - u32::from(from[3]);
+                for (to, from) in to.iter_mut().zip(from) {
+                    *to = (u32::from(*from) + u32::from(*to) * rest / 255).min(255) as u8;
+                }
+            }
+        }
+    }
+
     /// `area` of it as a JPEG.
     pub fn jpeg(&self, [left, top, width, height]: Area, quality: u8) -> Option<Vec<u8>> {
         let mut pixels = Vec::with_capacity(width * height * 4);
@@ -64,6 +80,21 @@ impl Picture {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_menu_goes_over_its_window() {
+        let of = |size, pixel: [u8; 4]| Picture {
+            width: size,
+            height: size,
+            row: size * 4,
+            bytes: pixel.repeat(size * size),
+        };
+        let mut window = of(3, [100, 100, 100, 255]);
+        // Half there, and out of the window on two sides.
+        window.put(&of(2, [50, 0, 0, 128]), 2, 2);
+        assert_eq!(window.bytes[..4], [100, 100, 100, 255]);
+        assert_eq!(window.bytes[32..], [99, 49, 49, 254]);
+    }
 
     #[test]
     fn only_what_changed_is_sent() {

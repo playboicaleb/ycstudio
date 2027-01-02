@@ -24,9 +24,10 @@ use crate::picture::Picture;
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
     fn CGWindowLevelForKey(key: i32) -> i32;
-    fn CGWindowListCreateImageFromArray(
+    fn CGWindowListCreateImage(
         bounds: NSRect,
-        windows: *const c_void,
+        which: u32,
+        window: u32,
         options: u32,
     ) -> *mut c_void;
     fn CGImageGetWidth(image: *mut c_void) -> usize;
@@ -40,12 +41,6 @@ unsafe extern "C" {
 }
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
-    fn CFArrayCreate(
-        alloc: *const c_void,
-        values: *const *const c_void,
-        count: isize,
-        calls: *const c_void,
-    ) -> *const c_void;
     fn CFDataGetBytePtr(data: *const c_void) -> *const u8;
     fn CFDataGetLength(data: *const c_void) -> isize;
     fn CFRelease(what: *const c_void);
@@ -63,6 +58,8 @@ unsafe extern "C" {
     fn setpriority(which: i32, who: u32, priority: i32) -> i32;
 }
 
+/// Left of every screen. What it opens comes back to one, under the desktop picture.
+const AWAY: NSPoint = NSPoint::new(-20_000., 200.);
 const DESKTOP_LEVEL_KEY: i32 = 2;
 
 fn under() -> isize {
@@ -289,7 +286,7 @@ impl Stage {
             let new: *mut AnyObject = msg_send![window_class(), alloc];
             let new: *mut NSWindow = msg_send![
                 new,
-                initWithContentRect: NSRect::new(NSPoint::new(40., 40.), NSSize::new(400., 300.)),
+                initWithContentRect: NSRect::new(AWAY, NSSize::new(400., 300.)),
                 styleMask: NSWindowStyleMask::Borderless,
                 backing: NSBackingStoreType::Buffered,
                 defer: false
@@ -302,7 +299,6 @@ impl Stage {
                 | NSWindowCollectionBehavior::Stationary
                 | NSWindowCollectionBehavior::IgnoresCycle,
         );
-        window.setIgnoresMouseEvents(true);
         window.setAcceptsMouseMovedEvents(true);
         let view = window.contentView().ok_or("no hay ventana")?;
         let stage = Self {
@@ -361,6 +357,10 @@ impl Stage {
                     msg_send![&app, nextEventMatchingMask: u64::MAX, untilDate: &*date, inMode: &*mode, dequeue: true]
                 };
                 if let Some(event) = &event {
+                    if std::env::var_os("OS_DEBUG").is_some() {
+                        let number: isize = unsafe { msg_send![event, windowNumber] };
+                        eprintln!("event {:?} of {number}", event.r#type());
+                    }
                     app.sendEvent(event);
                 }
                 if now() >= until {
@@ -434,55 +434,29 @@ impl Stage {
             );
         }
         self.shown.set(area);
-        // CoreGraphics counts from the top of the first screen.
-        let screens: Retained<AnyObject> = unsafe { msg_send![objc2::class!(NSScreen), screens] };
-        let first: Option<Retained<AnyObject>> = unsafe { msg_send![&screens, firstObject] };
-        let screen: NSRect = unsafe { msg_send![&first?, frame] };
-        let bounds = NSRect::new(
-            NSPoint::new(
-                area.origin.x,
-                screen.size.height - area.origin.y - area.size.height,
-            ),
-            area.size,
-        );
-        let ids: Vec<*const c_void> = windows
-            .iter()
-            .map(|w| w.windowNumber() as usize as *const c_void)
-            .collect();
-        unsafe {
-            let list = CFArrayCreate(
-                std::ptr::null(),
-                ids.as_ptr(),
-                ids.len() as isize,
-                std::ptr::null(),
-            );
-            // Without their shadows, in the screen's own pixels.
-            let image = CGWindowListCreateImageFromArray(bounds, list, 1 | 1 << 3);
-            CFRelease(list);
-            if image.is_null() {
-                return None;
-            }
-            let data = CGDataProviderCopyData(CGImageGetDataProvider(image));
-            let mut picture = Picture {
-                width: CGImageGetWidth(image),
-                height: CGImageGetHeight(image),
-                row: CGImageGetBytesPerRow(image),
-                bytes: Vec::new(),
+        let scale = self.scale();
+        let pixels = |points: f64| (points * scale).round().max(0.) as usize;
+        let (width, height) = (pixels(area.size.width), pixels(area.size.height));
+        let mut whole = Picture {
+            width,
+            height,
+            row: width * 4,
+            bytes: vec![0; width * height * 4],
+        };
+        // Each by itself, which is all of it wherever it is, and put together here: a picture of a place of the screen has
+        // only what the screen has.
+        let mut any = false;
+        for w in windows.iter().rev() {
+            let Some(one) = alone(w) else {
+                continue;
             };
-            let good = CGImageGetBitsPerPixel(image) == 32 && !data.is_null();
-            if good {
-                let bytes = std::slice::from_raw_parts(
-                    CFDataGetBytePtr(data),
-                    CFDataGetLength(data) as usize,
-                );
-                picture.bytes = bytes.to_vec();
-            }
-            if !data.is_null() {
-                CFRelease(data);
-            }
-            CGImageRelease(image);
-            (good && picture.bytes.len() >= picture.row * picture.height).then_some(picture)
+            any = true;
+            let f = w.frame();
+            let left = pixels(f.origin.x - area.origin.x);
+            let top = pixels(area.origin.y + area.size.height - f.origin.y - f.size.height);
+            whole.put(&one, left, top);
         }
+        any.then_some(whole)
     }
 
     /// Types `text` into the window in front.
@@ -585,10 +559,50 @@ impl Stage {
                 pressure: 1f32
             ]
         };
+        if std::env::var_os("OS_DEBUG").is_some() {
+            let under = window.contentView().and_then(|v| v.hitTest(place));
+            let under = under.map(|v| v.class().name().to_string_lossy().into_owned());
+            eprintln!(
+                "mouse {kind:?} at {place:?} of {}: {under:?}, event {}",
+                window.windowNumber(),
+                event.is_some()
+            );
+        }
         if let Some(event) = event {
             // Queued, not sent: a knob that follows the finger reads the queue itself.
             NSApplication::sharedApplication(self.main).postEvent_atStart(&event, false);
         }
+    }
+}
+
+/// All of a window and nothing else, without its shadow, in the screen's own pixels.
+fn alone(window: &NSWindow) -> Option<Picture> {
+    // CGRectNull: as big as it is.
+    let bounds = NSRect::new(NSPoint::new(f64::INFINITY, f64::INFINITY), NSSize::ZERO);
+    unsafe {
+        let image =
+            CGWindowListCreateImage(bounds, 1 << 3, window.windowNumber() as u32, 1 | 1 << 3);
+        if image.is_null() {
+            return None;
+        }
+        let data = CGDataProviderCopyData(CGImageGetDataProvider(image));
+        let mut picture = Picture {
+            width: CGImageGetWidth(image),
+            height: CGImageGetHeight(image),
+            row: CGImageGetBytesPerRow(image),
+            bytes: Vec::new(),
+        };
+        let good = CGImageGetBitsPerPixel(image) == 32 && !data.is_null();
+        if good {
+            let bytes =
+                std::slice::from_raw_parts(CFDataGetBytePtr(data), CFDataGetLength(data) as usize);
+            picture.bytes = bytes.to_vec();
+        }
+        if !data.is_null() {
+            CFRelease(data);
+        }
+        CGImageRelease(image);
+        (good && picture.bytes.len() >= picture.row * picture.height).then_some(picture)
     }
 }
 
@@ -662,4 +676,30 @@ fn wheel(window: &NSWindow, at: NSPoint, down: f64, right: f64) {
         }
         CFRelease(made);
     }
+}
+
+/// For the tries: a desktop picture, plain blue, where the Mac has none (GitHub's).
+pub fn wall() -> ! {
+    let main = MainThreadMarker::new().expect("the main thread");
+    let app = NSApplication::sharedApplication(main);
+    app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+    unsafe {
+        let screens: Retained<AnyObject> = msg_send![objc2::class!(NSScreen), screens];
+        let first: Retained<AnyObject> = msg_send![&screens, firstObject];
+        let frame: NSRect = msg_send![&first, frame];
+        let new: *mut AnyObject = msg_send![NSWindow::class(), alloc];
+        let window: *mut AnyObject = msg_send![
+            new,
+            initWithContentRect: frame,
+            styleMask: NSWindowStyleMask::Borderless,
+            backing: NSBackingStoreType::Buffered,
+            defer: false
+        ];
+        let blue: Retained<AnyObject> = msg_send![objc2::class!(NSColor), blueColor];
+        let _: () = msg_send![window, setBackgroundColor: &*blue];
+        let _: () = msg_send![window, setLevel: under() + 1];
+        let _: () = msg_send![window, orderFrontRegardless];
+    }
+    app.run();
+    std::process::exit(0)
 }

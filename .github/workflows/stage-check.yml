@@ -37,11 +37,17 @@ jobs:
         run: |
           mkdir -p shots
           screencapture -x shots/0-before.png
-          find plugins \( -name 'Dexed.vst3' -o -name 'Surge XT.vst3' \) -prune -print | sort -u | while read -r p; do
-            n=$(basename "$p" .vst3 | tr ' ' '-'); mkdir -p "shots/$n"
+          target/release/ycstage --wall & wall=$!
+          sleep 2; screencapture -x shots/0-wall.png
+          # Of each, where a finger presses and lets go.
+          try() {
+            n=$1; p=$(find plugins -name "$2" -prune -print | sort | head -1); shift 2; mkdir -p "shots/$n"
             xattr -cr "$p" 2>/dev/null || true
-            (/usr/bin/time -l target/release/ycstage "$p" "shots/$n" 0.5 0.03 0.5 0.03 0.3 0.5 0.3 0.4 0.1 0.97 0.1 0.97 2>&1 & pid=$!; (sleep 90; kill $pid 2>/dev/null) & wait $pid) < /dev/null | tee "shots/$n/log.txt" | head -90 || true
-          done
+            OS_DEBUG=1 /usr/bin/time -l perl -e 'alarm 60; exec @ARGV' target/release/ycstage "$p" "shots/$n" "$@" > "shots/$n/log.txt" 2>&1 || true
+          }
+          try surge 'Surge XT.vst3' 0.03 0.085 0.03 0.085 0.97 0.072 0.9 0.072 0.4 0.05 0.4 0.05 0.5 0.9 0.5 0.9
+          try dexed 'Dexed.vst3' 0.03 0.06 0.03 0.01 0.2 0.9 0.2 0.8
+          kill $wall
       - if: always()
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |

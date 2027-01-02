@@ -15,6 +15,9 @@ fn main() {
     if args[0] == honeydew_stage::host::ARG {
         honeydew_stage::child_main(&args[1..]);
     }
+    if args[0] == "--wall" {
+        honeydew_stage::mac::wall();
+    }
     // A plugin may go to another folder.
     for path in &mut args[..2] {
         *path = std::path::absolute(&*path)
