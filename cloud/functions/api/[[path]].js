@@ -2548,7 +2548,21 @@ async function foundSounds(request, env, user) {
     `SELECT path, song_sounds.hash, MAX(songs.updated) FROM songs JOIN song_sounds ON song_sounds.song_id = songs.id JOIN blobs ON blobs.hash = song_sounds.hash AND blobs.ready = 1
      WHERE songs.owner_id = ? AND path IN (SELECT value FROM json_each(?)) GROUP BY path`,
   ).bind(user.id, JSON.stringify(paths)).all();
-  return json({ sounds: results.map(({ path, hash }) => ({ path, hash })) });
+  const sounds = results.map(({ path, hash }) => ({ path, hash }));
+  // The song may be gone: then the sound of that file name in their Sounds, when only one has it.
+  const left = paths.filter((p) => !sounds.some((s) => s.path === p));
+  if (left.length) {
+    const named = await env.DB.prepare(
+      `SELECT name, MIN(sounds.hash) AS hash FROM sounds JOIN blobs ON blobs.hash = sounds.hash AND blobs.ready = 1
+       WHERE owner_id = ? AND name IN (SELECT value FROM json_each(?)) GROUP BY name HAVING COUNT(DISTINCT sounds.hash) = 1`,
+    ).bind(user.id, JSON.stringify(left.map((p) => p.split(/[\\/]/).pop()))).all();
+    const byName = new Map(named.results.map((r) => [r.name, r.hash]));
+    for (const path of left) {
+      const hash = byName.get(path.split(/[\\/]/).pop());
+      if (hash) sounds.push({ path, hash });
+    }
+  }
+  return json({ sounds });
 }
 
 async function beatLibrary(env, user) {
