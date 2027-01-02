@@ -16,7 +16,7 @@ globalThis.ycMacFiles = (() => {
     #mb [hidden] { display: none !important; }
     #mb button { font: inherit; color: inherit; border: 0; background: none; padding: 0; } #mb button:disabled { opacity: .35; }
     #mb header { display: flex; align-items: center; gap: 10px; padding: 10px 12px; } #mb header > div { flex: 1; min-width: 0; } #mb header b { display: block; font-size: 18px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    #mb small, #mb .dim { color: #9aa3b2; font-size: 13.5px; } #mb small.on { color: #4fd88a; } #mb small.bad { color: #ffb35c; }
+    #mb small, #mb .dim { color: #9aa3b2; font-size: 13.5px; } #mb .dim.tight { color: #ffb35c; } #mb small.on { color: #4fd88a; } #mb small.bad { color: #ffb35c; }
     #mb .round { width: 44px; height: 44px; border-radius: 22px; background: #232730; display: grid; place-items: center; flex: none; }
     #mb .scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 16px 24px; -webkit-overflow-scrolling: touch; }
     #mb .big { display: flex; align-items: center; justify-content: center; gap: 10px; width: 100%; min-height: 52px; border-radius: 14px; background: #e0294a; font-weight: 600; margin: 10px 0; } #mb .big.soft { background: #232730; }
@@ -46,7 +46,7 @@ globalThis.ycMacFiles = (() => {
     root.setAttribute("aria-label", "Descargas en tu Mac");
     document.body.append(root);
     const here = root;
-    const on = { files: [], coming: [], downloads: [], tabs: [], extensions: null };
+    const on = { files: [], coming: [], downloads: [], tabs: [], extensions: null, room: null, keep: 0 };
     // Where the user is: the list, the browser, or what a download holds.
     let view = "list", web = null, told = "", bad = "", note = "", looked = null, path = [], picked = new Set(), busy = null, ready = null, upload = null, leave = () => {}, looking = 0;
     const send = (what) => mac.send(what);
@@ -79,10 +79,14 @@ globalThis.ycMacFiles = (() => {
         return `<div class="row"><span><b>${esc(d.name)}</b><div class="bar"><div style="width:${part}%"></div></div><small>${esc(says)}</small></span><button class="round" data-do="cancel" data-id="${esc(d.id)}" aria-label="Cancelar">${svg(I.close, 18)}</button></div>`;
       }).join("");
       const files = on.files.map((f) => `<button class="row" data-do="file" data-name="${esc(f.name)}">${svg(I.box)}<span><b>${esc(f.name)}</b><small>${size(f.size)}</small></span>${svg(I.next, 18)}</button>`).join("");
+      // An app from before it told says nothing.
+      const tight = on.room !== null && on.room < on.keep * 2;
+      const room = on.room === null ? "" : `<p class="dim${tight ? " tight" : ""}">${on.room <= on.keep ? `Tu Mac casi no tiene espacio: quedan ${size(on.room)}. Así no baja nada más. Borra algo ahí y vacía la Papelera.` : `Tu Mac tiene ${size(on.room)} libres.${tight ? " Ya queda poco: se dejan siempre 5 GB sin tocar." : ""}`}</p>`;
       return `${head("Descargas en tu Mac", "close")}<div class="scroll">
         <button class="big" data-do="link" ${mac.here ? "" : "disabled"}>${svg(I.link)}Pegar un link</button>
         <p class="dim">Búscalo en el navegador de tu cel, copia el link de la descarga y pégalo aquí.</p>
         <div class="pair"><button class="big soft" data-do="web" ${mac.here ? "" : "disabled"}>${svg(I.globe)}Navegador</button><button class="big soft" data-do="send" ${mac.here && !upload ? "" : "disabled"}>${svg(I.up)}${upload ? `${upload.done}%` : "Subir un archivo"}</button></div>
+        ${mac.here ? room : ""}
         ${way ? `<h3>Bajando</h3>${way}` : ""}${files ? `<h3>En tu Mac</h3>${files}` : mac.here && !way ? '<p class="dim">Lo que bajes sale aquí y queda en tu Mac, en Descargas, YC Studio. Después lo abres, ves qué trae y lo instalas.</p>' : ""}</div>`;
     }
     function drawLook() {
@@ -104,7 +108,7 @@ globalThis.ycMacFiles = (() => {
         html = looked.items.map(row).join("") || '<p>No encontré instaladores ni plugins ahí.</p>';
         if (plugins.length) html += `<button class="big" data-do="plugins" ${picked.size ? "" : "disabled"}>Instalar ${picked.size === 1 ? "1 plugin" : `${picked.size} plugins`}</button>`;
       }
-      const bin = path.length === 1 && !busy ? `<button class="big soft" data-do="bin">${svg(I.bin)}Mandar a la Papelera de la Mac</button>` : "";
+      const bin = path.length === 1 && !busy ? `<button class="big soft" data-do="bin">${svg(I.bin)}Mandar a la Papelera de la Mac</button><p class="dim">Sigue ocupando espacio hasta que vacíes la Papelera.</p>` : "";
       return `${head(title, "back")}<div class="scroll">${html}${bin}</div>`;
     }
     function done() {
@@ -297,7 +301,7 @@ globalThis.ycMacFiles = (() => {
           const end = Math.min(bytes.length, i + PART - (PART % 3));
           let text = "";
           for (let n = i; n < end; n += 8192) text += String.fromCharCode(...bytes.subarray(n, Math.min(end, n + 8192)));
-          shelf({ part: btoa(text), first, last: from + end >= file.size, ...(first ? { name: file.name } : {}) });
+          shelf({ part: btoa(text), first, last: from + end >= file.size, ...(first ? { name: file.name, size: file.size } : {}) });
           first = false;
         }
         // What the Mac has, not what left: a slow network would hold it all in the phone.
@@ -409,9 +413,9 @@ globalThis.ycMacFiles = (() => {
           }
         }
         if (!s) return;
-        if (s.files) { Object.assign(on, { files: s.files, coming: s.coming }); if (view === "list") draw(); }
+        if (s.files) { Object.assign(on, { files: s.files, coming: s.coming, room: s.room ?? null, keep: s.keep ?? 0 }); if (view === "list") draw(); }
         if (s.whole) flash(`Ya está en tu Mac: ${s.whole}`);
-        if (s.failed) { bad = s.failed; if (web) web.say(s.failed); else draw(); }
+        if (s.failed) { if (s.upload) upload = null; bad = s.failed; if (web) web.say(s.failed); else draw(); }
         if (s.got && upload) upload.got = s.got;
         if (s.read) { const pre = here.querySelector(".over pre"); if (pre) pre.textContent = s.read.text; }
         if (s.choices) choices?.(s.choices);

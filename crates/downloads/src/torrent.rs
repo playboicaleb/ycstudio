@@ -109,7 +109,10 @@ impl Torrents {
                     done(name);
                 }
                 Err(why) => {
-                    if let Some(one) = all.iter_mut().find(|o| o.id == id) {
+                    // One that was stopped for room says so already.
+                    if let Some(one) = (all.iter_mut())
+                        .find(|o| o.id == id && !matches!(o.state, State::Failed(_)))
+                    {
                         one.state = State::Failed(why);
                     }
                 }
@@ -129,8 +132,26 @@ impl Torrents {
         let State::Coming(torrent) = one.state else {
             return;
         };
-        let (kept, hash) = (self.session.clone(), torrent.info_hash());
-        let folder = coming(&self.shelf, id);
+        self.clear(id, torrent.info_hash());
+    }
+
+    /// Whether any is still on its way.
+    pub fn busy(&self) -> bool {
+        (lock(&self.all).iter()).any(|o| !matches!(o.state, State::Failed(_)))
+    }
+
+    /// Ends those on their way, which then say `why`; what came of them goes, and the disk has its room again.
+    pub fn give_up(&mut self, why: &str) {
+        for one in lock(&self.all).iter_mut() {
+            if let State::Coming(torrent) = &one.state {
+                self.clear(one.id, torrent.info_hash());
+                one.state = State::Failed(why.to_owned());
+            }
+        }
+    }
+
+    fn clear(&self, id: u32, hash: Id20) {
+        let (kept, folder) = (self.session.clone(), coming(&self.shelf, id));
         self.runtime.spawn(async move {
             forget(&kept, hash).await;
             let _ = std::fs::remove_dir_all(folder);
@@ -223,6 +244,17 @@ async fn bring(
         AddTorrentResponse::AlreadyManaged(..) => return Err("Ya lo estás bajando".into()),
         AddTorrentResponse::ListOnly(_) => return Err("No se pudo abrir ese torrent".into()),
     };
+    // What it weighs is known now, and nothing of it has come.
+    let ready = torrent.wait_until_initialized().await;
+    let room = match ready {
+        Ok(()) => crate::fits(&shelf.folder, torrent.stats().total_bytes),
+        Err(e) => Err(format!("{e:#}")),
+    };
+    if let Err(why) = room {
+        forget(kept, torrent.info_hash()).await;
+        let _ = std::fs::remove_dir_all(&folder);
+        return Err(why);
+    }
     let name = torrent.name().unwrap_or_else(|| "Torrent".into());
     let wanted = match lock(all).iter_mut().find(|o| o.id == id) {
         Some(one) => {

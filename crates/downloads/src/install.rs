@@ -14,6 +14,14 @@ use crate::{run, to_trash};
 /// What the phone is told of a password that is not the one.
 pub const WRONG: &str = "Esa no es la contraseña de la Mac";
 
+/// At least what it takes once it is in its place.
+fn weighs(path: &Path) -> u64 {
+    match path.is_dir() {
+        true => crate::size_of(path),
+        false => path.metadata().map_or(0, |m| m.len()),
+    }
+}
+
 /// Copies the plugin at `path` to the user's folder of its kind. One of the same name goes to the Trash first.
 pub fn plugin(path: &Path) -> Result<PathBuf, String> {
     let end = path
@@ -30,6 +38,7 @@ pub fn plugin(path: &Path) -> Result<PathBuf, String> {
         .unwrap_or_default();
     let folder = home.join("Library/Audio/Plug-Ins").join(folder);
     std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+    crate::fits(&folder, weighs(path))?;
     let to = folder.join(path.file_name().unwrap_or_default());
     // Beside it first: a copy that stops halfway takes nothing's place.
     let half = folder.join(format!(
@@ -121,6 +130,7 @@ pub fn package(
     work: &Path,
     told: &mut dyn FnMut(f64),
 ) -> Result<(), String> {
+    crate::fits(Path::new("/"), weighs(package))?;
     let mut args: Vec<std::ffi::OsString> = vec![
         "/usr/sbin/installer".into(),
         "-verboseR".into(),

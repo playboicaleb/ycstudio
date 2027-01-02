@@ -7,7 +7,7 @@ use std::process::Command;
 
 use serde_json::{Value, json};
 
-use crate::{Shelf, run};
+use crate::{Shelf, run, run_in_room};
 
 /// The most that is told of a download.
 const MOST: usize = 400;
@@ -267,35 +267,43 @@ fn attach(image: &Path, at: &Path) -> Result<(), String> {
 pub const LOCKED: &str = "Ese archivo tiene contraseña";
 
 fn unpack(archive: &Path, at: &Path, password: &str) -> Result<(), String> {
+    // At least what it weighs; what it grows to is watched.
+    crate::fits(at, archive.metadata().map_or(0, |m| m.len()))?;
     let mac = cfg!(target_os = "macos");
     let zip = end(archive) == "zip";
     // ditto keeps what a Mac's programs need; it takes no password.
     if zip && mac && password.is_empty() {
-        let (fine, _) = run(Command::new("/usr/bin/ditto")
-            .args(["-x", "-k"])
-            .arg(archive)
-            .arg(at));
+        let (fine, _) = run_in_room(
+            Command::new("/usr/bin/ditto")
+                .args(["-x", "-k"])
+                .arg(archive)
+                .arg(at),
+            at,
+        )?;
         if fine {
             return Ok(());
         }
     }
     let (fine, said) = match zip {
-        true => run(Command::new("unzip")
-            .args([
-                "-qo",
-                "-P",
-                if password.is_empty() { "no" } else { password },
-            ])
-            .arg(archive)
-            .arg("-d")
-            .arg(at)),
+        true => run_in_room(
+            Command::new("unzip")
+                .args([
+                    "-qo",
+                    "-P",
+                    if password.is_empty() { "no" } else { password },
+                ])
+                .arg(archive)
+                .arg("-d")
+                .arg(at),
+            at,
+        )?,
         // macOS's reads .rar and .7z too.
         false => {
             let mut tar = Command::new("tar");
             if mac && !password.is_empty() {
                 tar.args(["--passphrase", password]);
             }
-            run(tar.arg("-xf").arg(archive).arg("-C").arg(at))
+            run_in_room(tar.arg("-xf").arg(archive).arg("-C").arg(at), at)?
         }
     };
     if fine {

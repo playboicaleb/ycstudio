@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use honeydew_browser::{Browser, CHROME, Out, Places};
 use honeydew_downloads::torrent::{From, Torrents};
-use honeydew_downloads::{Shelf, install, look};
+use honeydew_downloads::{KEEP, Shelf, fits, install, look, room};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio_tungstenite::tungstenite::Message;
@@ -116,6 +116,9 @@ struct Work {
     browser: Option<Browser>,
     /// The browser is bringing something.
     brings: Arc<AtomicBool>,
+    /// What it brings: its number, name, and how much is missing where that is known.
+    coming: Arc<Mutex<Vec<(String, String, u64)>>>,
+    weighed: Instant,
     torrents: Option<Torrents>,
     /// Only one installs at a time.
     installs: Arc<AtomicBool>,
@@ -151,6 +154,8 @@ impl Work {
             shelf,
             browser: None,
             brings: Arc::default(),
+            coming: Arc::default(),
+            weighed: Instant::now(),
             torrents: None,
             installs: Arc::default(),
             looks: true,
@@ -191,8 +196,34 @@ impl Work {
             if !self.brings.load(Ordering::Relaxed) && self.heard.elapsed() > IDLE {
                 self.browser = None;
             }
+            if self.weighed.elapsed() > Duration::from_secs(1) {
+                self.weigh();
+            }
             if self.looks && self.listed.elapsed() > Duration::from_secs(1) {
                 self.list();
+            }
+        }
+    }
+
+    /// What comes down leaves the Mac its room: what would not fit is stopped, and all of it when little is left.
+    fn weigh(&mut self) {
+        self.weighed = Instant::now();
+        let torrents = self.torrents.as_ref().is_some_and(Torrents::busy);
+        if !torrents && !self.brings.load(Ordering::Relaxed) {
+            return;
+        }
+        if let Err(why) = fits(&self.shelf.folder, 0)
+            && let Some(torrents) = &mut self.torrents
+        {
+            torrents.give_up(&why);
+        }
+        let coming = std::mem::take(&mut *lock(&self.coming));
+        for (id, name, missing) in coming {
+            if let Err(why) = fits(&self.shelf.folder, missing)
+                && let Some(browser) = &self.browser
+            {
+                browser.order(json!({ "cancel": id }));
+                self.say(&json!({ "failed": format!("{name}: {why}") }));
             }
         }
     }
@@ -222,6 +253,7 @@ impl Work {
                 downloads: self.home.join("coming"),
             };
             let (out, me, brings) = (self.out.clone(), self.me.clone(), self.brings.clone());
+            let coming = self.coming.clone();
             brings.store(false, Ordering::Relaxed);
             let opened = Browser::open(places, move |what| match what {
                 Out::Picture(number, [width, height], jpeg) => {
@@ -237,8 +269,16 @@ impl Work {
                 }
                 Out::Said(said) => {
                     if let Some(all) = said["browse"]["downloads"].as_array() {
-                        let on = all.iter().any(|d| d["state"] == "inProgress");
-                        brings.store(on, Ordering::Relaxed);
+                        let on = all.iter().filter(|d| d["state"] == "inProgress");
+                        let on: Vec<_> = on
+                            .map(|d| {
+                                let text = |key: &str| d[key].as_str().unwrap_or_default().into();
+                                let much = |key: &str| d[key].as_f64().unwrap_or_default();
+                                (text("id"), text("name"), (much("of") - much("got")) as u64)
+                            })
+                            .collect();
+                        brings.store(!on.is_empty(), Ordering::Relaxed);
+                        *lock(&coming) = on;
                     }
                     out.send(said.to_string().into()).is_ok()
                 }
@@ -265,7 +305,10 @@ impl Work {
             .as_ref()
             .map(Torrents::list)
             .unwrap_or_default();
-        let now = json!({ "files": self.shelf.list(), "coming": coming });
+        // By tenths of a GB: it is told when it changes.
+        let free = room(&self.shelf.folder).map(|r| r / 100_000_000 * 100_000_000);
+        let now =
+            json!({ "files": self.shelf.list(), "coming": coming, "room": free, "keep": KEEP });
         if self.looks && now != self.told {
             self.say(&now);
             self.told = now;
@@ -449,6 +492,7 @@ impl Work {
         let wrong = |e: std::io::Error| format!("No se pudo guardar: {e}");
         let done = (|| {
             if order["first"] == true {
+                fits(&self.shelf.work, order["size"].as_u64().unwrap_or_default())?;
                 let name = order["name"]
                     .as_str()
                     .unwrap_or_default()
@@ -474,6 +518,7 @@ impl Work {
             if *size > MOST {
                 return Err("Ese archivo es demasiado grande".to_owned());
             }
+            fits(&self.shelf.work, 0)?;
             file.write_all(&part).map_err(wrong)?;
             let got = *size;
             self.say(&json!({ "got": got }));
@@ -487,7 +532,8 @@ impl Work {
         })();
         if let Err(why) = done {
             self.upload = None;
-            self.say(&json!({ "failed": why }));
+            let _ = std::fs::remove_file(&path);
+            self.say(&json!({ "failed": why, "upload": true }));
         }
     }
 }

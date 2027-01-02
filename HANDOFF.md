@@ -437,13 +437,17 @@ The Mac from the phone, first part (published 2027-01-02 with the owner's yes):
    - To see a phone in Chromium at two pixels a point: `--force-device-scale-factor=2 --window-size=390,844` and no
      viewport of Playwright's, whose `deviceScaleFactor: 2` draws the canvas wrong and misplaces every tap.
 The Mac from the phone, second part (published with it): downloads and installs, for the user's own phone only.
+Room (2027-01-02): what the phone brings leaves the Mac 5 GB (`downloads::KEEP`, `fits`): asked before a torrent, an upload,
+   an unpacking or an installation, and watched each second while something comes (`errands.rs`, `weigh`); the phone's page
+   shows what is free. Updates: macOS may refuse the app replacing itself ("App Management"), since it has no developer's
+   signature: `mac_update.rs` then leaves the old one, opens it, and the notice says what to do. An Apple Developer ID would
+   end that, the repeated permissions and the "open anyway" of the first time; the owner knows.
 Smoother (2027-01-02): everything for the phone goes on one line, so the sound goes first (`bridge.rs`, `line_up`, a small
    send buffer, no Nagle) and pictures in small parts; while a finger moves something they are light (`Picture::light`,
    `Browser::weigh`) and sharp once still; the page plays as far ahead as the network asks (`player` in mac-window.js).
    Names: "Conectar mi cel" (the code) and "En vivo con amigos" (the Discord bot) are apart, both in sight in Plugins only (`quick`,
    index.html). A page's "not a robot" check knows the hidden Chrome: it is not disguised; the page says so after 12 s and
    "Pegar un link" is the main way. Possible next: real video straight to the phone, for plugins.
-- No free-space check yet: a full disk fails the download with the raw error. The owner left it for the NEXT update; begun and untested on branch `espacio-en-la-mac`.
    - `crates/browser`: the user's Chrome, hidden (`--headless=new`), with a profile of its own, over DevTools' pipe.
      Extensions of the store are fetched, unpacked and loaded (Chrome's own "add" does nothing there).
    - `crates/downloads`: torrents (librqbit; they do NOT go through the browser's VPN extension, and the page says so), what a

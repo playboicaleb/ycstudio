@@ -8,6 +8,7 @@ description = "What a phone downloads to its computer: torrents, what a download
 
 [target.'cfg(unix)'.dependencies]
 bytes = "1"
+libc = "0.2"
 # librqbit brings a second cryptography with it, and rustls then asks which one (`start`).
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
 librqbit = { version = "9.1", default-features = false, features = ["rust-tls"] }

@@ -18,6 +18,42 @@ pub fn start() {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 }
 
+/// What a download never takes of the computer's disk: a Mac with less goes slow and stops saving what its user does.
+pub const KEEP: u64 = 5_000_000_000;
+
+/// How much is free where `at` is. `None` where the system does not say.
+pub fn room(at: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let at = std::ffi::CString::new(at.as_os_str().as_bytes()).ok()?;
+    let mut about: libc::statvfs = unsafe { std::mem::zeroed() };
+    let asked = unsafe { libc::statvfs(at.as_ptr(), &mut about) };
+    #[allow(clippy::unnecessary_cast)]
+    (asked == 0).then(|| about.f_bavail as u64 * about.f_frsize as u64)
+}
+
+/// Whether `bytes` more fit in what is free where `at` is, with [`KEEP`] left. If not, why, for the phone.
+pub fn fits(at: &Path, bytes: u64) -> Result<(), String> {
+    room(at).map_or(Ok(()), |free| fits_in(free, bytes))
+}
+
+fn fits_in(free: u64, bytes: u64) -> Result<(), String> {
+    if free >= bytes.saturating_add(KEEP) {
+        return Ok(());
+    }
+    let gb = |n: u64| format!("{:.1} GB", n as f64 / 1e9).replace('.', ",");
+    Err(match bytes > 50_000_000 {
+        true => format!(
+            "No cabe en tu Mac: necesita {} y quedan {} libres. Siempre se dejan 5 GB sin tocar.",
+            gb(bytes),
+            gb(free)
+        ),
+        false => format!(
+            "Tu Mac casi no tiene espacio: quedan {} libres, y siempre se dejan 5 GB sin tocar.",
+            gb(free)
+        ),
+    })
+}
+
 /// The folder of the downloads, and where what is in one is taken out to be seen.
 #[derive(Clone)]
 pub struct Shelf {
@@ -74,7 +110,7 @@ impl Shelf {
         let name = self.free(name);
         let to = self.folder.join(&name);
         let moved = std::fs::rename(from, &to).or_else(|_| {
-            std::fs::copy(from, &to)?;
+            std::fs::copy(from, &to).inspect_err(|_| drop(std::fs::remove_file(&to)))?;
             std::fs::remove_file(from)
         });
         moved.map_err(|e| format!("No se pudo guardar «{name}»: {e}"))?;
@@ -122,7 +158,7 @@ pub(crate) fn to_trash(path: &Path) -> Result<(), String> {
     std::fs::rename(path, to).map_err(|e| format!("No se pudo mover a la Papelera: {e}"))
 }
 
-fn size_of(folder: &Path) -> u64 {
+pub(crate) fn size_of(folder: &Path) -> u64 {
     let all = std::fs::read_dir(folder).into_iter().flatten().flatten();
     all.take(20_000)
         .filter_map(|e| Some((e.path(), e.metadata().ok()?)))
@@ -143,6 +179,35 @@ pub(crate) fn run(command: &mut Command) -> (bool, String) {
         }
         Err(e) => (false, e.to_string()),
     }
+}
+
+/// As [`run`], stopped when what it writes where `at` is leaves too little room there; what it said is then why.
+pub(crate) fn run_in_room(command: &mut Command, at: &Path) -> Result<(bool, String), String> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    fits(at, 0)?;
+    let command = (command.stdin(Stdio::null()).stdout(Stdio::piped())).stderr(Stdio::piped());
+    let child = command.spawn().map_err(|e| e.to_string())?;
+    let (id, ended) = (child.id() as i32, AtomicBool::new(false));
+    std::thread::scope(|threads| {
+        let watch = threads.spawn(|| {
+            while !ended.load(Ordering::Acquire) {
+                if let Err(why) = fits(at, 0) {
+                    // Not waited for yet: the number is still its own.
+                    unsafe { libc::kill(id, libc::SIGKILL) };
+                    return Err(why);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            Ok(())
+        });
+        let out = child.wait_with_output();
+        ended.store(true, Ordering::Release);
+        watch.join().unwrap_or(Ok(()))?;
+        let out = out.map_err(|e| e.to_string())?;
+        let mut said = String::from_utf8_lossy(&out.stdout).into_owned();
+        said += &String::from_utf8_lossy(&out.stderr);
+        Ok((out.status.success(), said))
+    })
 }
 
 #[cfg(test)]

@@ -11,6 +11,17 @@ fn done(command: &mut Command) {
     assert!(fine, "{said}");
 }
 
+#[test]
+fn the_disk_keeps_room_for_its_user() {
+    let gb = 1_000_000_000;
+    assert!(fits_in(20 * gb, 15 * gb).is_ok());
+    let why = fits_in(20 * gb, 16 * gb).unwrap_err();
+    assert!(why.contains("16,0 GB") && why.contains("20,0 GB"), "{why}");
+    assert!(fits_in(4 * gb, 0).unwrap_err().contains("4,0 GB"));
+    assert!(fits_in(gb, u64::MAX).is_err());
+    assert!(room(&std::env::temp_dir()).is_some_and(|r| r > 0));
+}
+
 /// A zip with a plugin, a text, a program for Windows and another zip, and one with a password.
 #[test]
 fn a_zip_tells_what_it_holds() {

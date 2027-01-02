@@ -22,6 +22,10 @@ const EVERY: f64 = 15. * 60.;
 /// The room the notice takes at the window's foot: the library's page, which covers all that the app draws, leaves it
 /// free ([`foot`]).
 const FOOT: f32 = 92.;
+/// The same once macOS refused an update, which takes more words.
+const FOOT_REFUSED: f32 = 190.;
+/// Where the user lets an app change others: an update that is not signed by a known developer is one of those.
+const SETTINGS: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy_AppBundles";
 /// A sane bound on the download.
 const LIMIT: u64 = 512 << 20;
 
@@ -40,8 +44,15 @@ enum State {
 
 static STATE: Mutex<State> = Mutex::new(State::Idle);
 
+/// There while macOS did not let the last update in.
+fn refused() -> Option<PathBuf> {
+    Some(crate::settings::mcp_token_path()?.with_file_name("update-refused"))
+}
+
 #[derive(Default)]
 pub(super) struct MacUpdate {
+    /// Whether the last update was refused, once looked at.
+    refused: Option<bool>,
     next_check: f64,
 }
 
@@ -144,7 +155,8 @@ fn check(ctx: &egui::Context) {
 
 /// Swaps the running bundle for the unpacked one once this process has quit, and opens it again if `relaunch`. A
 /// detached shell does it: it waits for this process to end, moves the old bundle aside, moves the new one in, and
-/// puts the old one back if that fails.
+/// puts the old one back if that fails. macOS may refuse it (`App Management`): the app that is there opens all the same,
+/// and the next notice says what to do.
 fn install(relaunch: bool) -> bool {
     let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
     let State::Ready(dir) = &*state else {
@@ -155,9 +167,14 @@ fn install(relaunch: bool) -> bool {
     };
     let script = r#"
         while kill -0 "$1" 2>/dev/null; do sleep 0.2; done
-        old="$2.old-$$"
-        mv "$2" "$old" || exit 1
-        if mv "$3" "$2"; then rm -rf "$old" "$4"; else mv "$old" "$2"; fi
+        old="$4/before.app"
+        rm -f "$6"
+        if mv "$2" "$old" && mv "$3" "$2"; then
+            rm -rf "$4"
+        else
+            [ -e "$2" ] || mv "$old" "$2"
+            : > "$6"
+        fi
         [ "$5" = 1 ] && open "$2"
     "#;
     let started = std::process::Command::new("/bin/sh")
@@ -167,6 +184,7 @@ fn install(relaunch: bool) -> bool {
         .arg(&new)
         .arg(dir)
         .arg(if relaunch { "1" } else { "0" })
+        .arg(refused().unwrap_or_default())
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -185,7 +203,11 @@ pub(super) fn at_exit() {
 
 /// What the library's page leaves free at the window's foot: the notice's room while there is one.
 pub(super) fn foot() -> f32 {
-    if is_ready() { FOOT } else { 0. }
+    match is_ready() {
+        true if refused().is_some_and(|f| f.exists()) => FOOT_REFUSED,
+        true => FOOT,
+        false => 0.,
+    }
 }
 
 fn is_ready() -> bool {
@@ -208,12 +230,31 @@ impl HoneydewApp {
         if !is_ready() {
             return;
         }
+        let refused =
+            *(self.mac_update.refused).get_or_insert_with(|| refused().is_some_and(|f| f.exists()));
         egui::Area::new("mac update notice".into())
             .anchor(egui::Align2::RIGHT_BOTTOM, [-12., -12.])
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
                     ui.label("Hay una versión nueva de YC Studio.");
+                    if refused {
+                        ui.set_max_width(340.);
+                        ui.label("La última vez macOS no la dejó entrar. Activa YC Studio en Ajustes, Privacidad y seguridad, Gestión de apps (App Management) y reinicia, o arrastra tú la nueva a Aplicaciones.");
+                        ui.horizontal(|ui| {
+                            if ui.button("Abrir Ajustes").clicked() {
+                                let _ = std::process::Command::new("/usr/bin/open").arg(SETTINGS).spawn();
+                            }
+                            if ui.button("Ver la nueva").clicked()
+                                && let State::Ready(dir) = &*STATE.lock().unwrap_or_else(|e| e.into_inner())
+                            {
+                                let _ = std::process::Command::new("/usr/bin/open")
+                                    .arg("-R")
+                                    .arg(dir.join("YC Studio.app"))
+                                    .spawn();
+                            }
+                        });
+                    }
                     if ui.button("Reiniciar para actualizar").clicked() && install(true) {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                     }
