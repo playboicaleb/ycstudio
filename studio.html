@@ -2043,7 +2043,7 @@ globalThis.ycBeats = (() => {
       const name = el("div", `bt-name ${other ? "diff" : ""} ${l.melody ? "tune" : ""}`);
       const text = el("button", "", null, () => (l.melody ? openNotes(l.at) : lineSheet(l)));
       text.append(el("b", "", l.name));
-      const sub = other ? "Cambia aquí" : !row ? "" : row.sound ? ycLib.stem(row.sound.name) : row.kept ? "Parecido" : edit ? "Cambiar" : "";
+      const sub = other ? "Cambia aquí" : !row ? (!l.melody && l.part.sound ? ycLib.stem(l.part.sound.name) : "") : row.sound ? ycLib.stem(row.sound.name) : row.kept ? "Parecido" : edit ? "Cambiar" : "";
       if (sub) text.append(el("small", "", sub));
       name.append(text);
       const { tip } = l.tip;
@@ -2237,6 +2237,38 @@ globalThis.ycBeats = (() => {
       setTimeout(() => text.focus(), 50);
     });
   }
+  // What a channel kept from a song had to sound as it did there; without it, it plays the sounds picked here.
+  function dropRack(part) {
+    for (const k of ["snapshot", "samples", "plugin", "preview", "previewBars", "instrument", "kept"]) delete part[k];
+  }
+  // Another sound for a drum kept from a song as notes (`hit`). When steps say all its notes it becomes a row of the
+  // rack, with its volume and tone; off the steps it stays notes, at the time of each.
+  function changeHit(part, name, sound, builtin) {
+    const strengths = new Map();
+    const exact = part.notes.every((n) => {
+      const s = Math.floor(n[0] + 0.02);
+      const all = part.notes.filter((x) => Math.floor(x[0] + 0.02) === s).sort((a, b) => a[0] - b[0]);
+      strengths.set(s, stepAt({ part }, s));
+      return n[2] === part.notes[0][2] && all.length <= 4 && all.every((x, k) => Math.abs(x[0] - s - k / all.length) < 0.02);
+    });
+    dropRack(part);
+    if (!exact && sound) {
+      // Sounds whole, not as long as the note it was.
+      part.notes = part.notes.map((n) => [n[0], Math.max(n[1], 8), ...n.slice(2)]);
+      return void Object.assign(part, { sound, root: part.hit });
+    }
+    const steps = Array.from({ length: S.rack.beat.bars * 16 }, (_, s) => (exact ? strengths.get(s) : stepAt({ part }, s)) ?? 0);
+    const { tip } = part;
+    for (const k of ["notes", "hit", "sound", "root"]) delete part[k];
+    Object.assign(part, { swing: 0, tip: null, rows: [{ name: name.slice(0, 40), builtin: builtin ?? guess(name), sound, level: LEVEL, tone: 0, tip: tip ?? null, steps }] });
+  }
+  function pickHit(part, name) {
+    soundSheet((sound, builtin) => {
+      changeHit(part, name, sound, builtin);
+      touched();
+      openNotes(null);
+    }, { sort: sortNamed(name) ?? DRUM_SORT[guess(name)] });
+  }
   function lineSheet(line) {
     const { beat, edit } = S.rack;
     const { part, at, row } = line;
@@ -2244,6 +2276,7 @@ globalThis.ycBeats = (() => {
     if (!row)
       return sheet(line.name, (box, close) => {
         box.append(el("p", "bt-dim", [part.instrument || "Sonido de la canción", standsFor(part)].filter(Boolean).join(". ")));
+        item(box, "🔊  Cambiar el sonido", () => { close(); pickHit(part, line.name); });
         item(box, "🎹  Ver las notas en el piano", () => { close(); openNotes(at); });
         if (edit) item(box, part.tip ? "💡  Cambiar el consejo" : "💡  Agregar un consejo", () => { close(); tipSheet(part, line.name, line.color); });
         item(box, "Vaciar los pasos", () => { part.notes = []; touched(); close(); drawRack(); });
@@ -2254,6 +2287,7 @@ globalThis.ycBeats = (() => {
       item(box, "🔊  Cambiar el sonido", () => {
         close();
         soundSheet((sound, builtin) => {
+          dropRack(part);
           row.sound = sound;
           if (builtin) row.builtin = builtin;
           delete row.kept;
@@ -2593,11 +2627,11 @@ globalThis.ycBeats = (() => {
     sheet("Sonido de las notas", (box, close) => {
       item(box, "🔊  Escoger de mis sonidos", () => {
         close();
+        if (isHit(beat)) return pickHit(beat, partName(S.rack.beat, parts(S.rack.beat).indexOf(beat)));
         soundSheet((sound, builtin) => {
           if (builtin) return toast("Ese es un drum. Escoge un 808, un bajo o una nota de tus sonidos.");
-          delete beat.snapshot; delete beat.instrument; delete beat.plugin;
+          dropRack(beat);
           beat.sound = sound;
-          delete beat.kept;
           touched();
           drawRack();
         }, { sort: sortNamed(beat.name) ?? "tune" });
