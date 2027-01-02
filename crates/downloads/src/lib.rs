@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 /// First of all in the program: which cryptography its secure connections use. Since the torrents there are two, and
 /// without a choice every connection of the relay's and the bot's panics.
 pub fn start() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 }
 
 /// The folder of the downloads, and where what is in one is taken out to be seen.

@@ -97,6 +97,5 @@ fn a_zip_tells_what_it_holds() {
 #[test]
 fn a_secure_connection_knows_its_cryptography() {
     crate::start();
-    // Panics where nobody chose.
-    let _ = rustls::ClientConfig::builder();
+    assert!(rustls::crypto::CryptoProvider::get_default().is_some());
 }
