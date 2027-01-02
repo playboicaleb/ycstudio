@@ -620,9 +620,10 @@ impl MainScreen {
         let follow = (audio.filter(|_| playing))
             .map(|s| s.transport_tick.saturating_add_signed(lead) as f64 / f64::from(PPQ));
         // Reserve the two ruler cells for zoom taps; the grid below keeps its full width.
-        let right = ruler_area
-            .right()
-            .min(app.regions.screen.right() - m.u(2.1));
+        let right = ruler_area.right().min(match page_bar() {
+            true => f32::INFINITY,
+            false => app.regions.screen.right() - m.u(2.1),
+        });
         let button_w = ruler_area
             .height()
             .min((right - grid.left()).max(0.0) / 3.0);
@@ -1272,7 +1273,7 @@ impl MainScreen {
             }
         }
 
-        if regions.rack.left() > area.left() + 0.5 / m.ppp() {
+        if !page_bar() && regions.rack.left() > area.left() + 0.5 / m.ppp() {
             let d = m.u(PANEL_BUTTON_W);
             let circle = Rect::from_min_size(
                 pos2(screen.right() - m.u(2.1), screen.top() + m.u(0.2)),
@@ -1282,11 +1283,21 @@ impl MainScreen {
                 circle.left()..=screen.right(),
                 screen.top()..=screen.top() + m.u(1.7),
             );
-            // The logo icon is centred in its disc.
-            let icon = (IconId::AppLogo, text);
-            let logo = open_panel_button(ui, Id::new("app_logo"), (circle, hit), icon, cx);
-            crate::ui::tooltip::tip(ui, hit, "Main menu", None);
-            if logo.clicked() {
+            // The icon is centred in its disc.
+            let more = crate::ui::main_menu::settings_only();
+            let (icon, tip) = match more {
+                true => (IconId::More, "Opciones"),
+                false => (IconId::AppLogo, "Main menu"),
+            };
+            let logo = open_panel_button(ui, Id::new("app_logo"), (circle, hit), (icon, text), cx);
+            crate::ui::tooltip::tip(ui, hit, tip, None);
+            if logo.clicked() && more && cfg!(plugin_host) {
+                // Its list is the app's (`app/cloud.rs`, `studio_options`).
+                ui.data_mut(|d| {
+                    let open = d.get_temp_mut_or_default::<bool>(Id::new(STUDIO_OPTIONS));
+                    *open = !*open;
+                });
+            } else if logo.clicked() {
                 actions.nav = Some(Nav::Toggle(Overlay::MainMenu(MenuTab::Songs)));
             }
         }
@@ -2436,6 +2447,14 @@ fn show_keys_disc(screen: Rect, m: &Metrics) -> Rect {
 }
 
 /// A zero-size rect at `p`, to centre an icon on a point.
+/// Whether the page around the web editor has the options in its own bar (cloud/site/studio-bar.js): no button here.
+fn page_bar() -> bool {
+    cfg!(target_arch = "wasm32") && crate::app::panels::here()
+}
+
+/// The egui data id of whether the `⋯`'s list is open.
+pub const STUDIO_OPTIONS: &str = "studio options";
+
 /// A floating panel button ([`floating_button`]: the logo, the rack tab) of `shape`, rounded to a circle or a pill,
 /// sensing `hit`, with its icon `icon` in `ink` at scale 1, centred.
 fn open_panel_button(

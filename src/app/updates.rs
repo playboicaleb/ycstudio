@@ -100,6 +100,8 @@ impl HoneydewApp {
             Some(Err(why)) if missing => {
                 vec!["The sound library could not be downloaded.".into(), why]
             }
+            // YC Studio updates itself (`mac_update.rs`): the base's releases are another app.
+            _ if crate::ui::main_menu::settings_only() => return,
             _ => match self.settings.check_updates.then(update::announce).flatten() {
                 Some(version) => {
                     let line = format!("{} {version} is available.", crate::APP_NAME);

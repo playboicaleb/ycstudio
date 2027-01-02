@@ -242,6 +242,21 @@ pub fn shell_layout(screen: Rect, m: &Metrics) -> ShellLayout {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// What [`settings_only`] says in a test: the whole menu unless the test sets it.
+    pub(crate) static SETTINGS_ONLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// YC Studio's menu is its settings alone, opened from the `⋯`: songs open and save in the library, and `Exportar` is
+/// beside them. The phone builds, which have no library, keep the whole menu.
+pub fn settings_only() -> bool {
+    #[cfg(test)]
+    return SETTINGS_ONLY.get();
+    #[cfg(not(test))]
+    return cfg!(any(target_arch = "wasm32", plugin_host));
+}
+
 /// The main menu's state: the active tab and each tab's own state.
 #[derive(Default)]
 pub struct MainMenu {
@@ -331,7 +346,15 @@ impl MainMenu {
         let c = &cx.theme.colors;
         let screen = ui.max_rect();
         let id = Id::new("main_menu");
-        let l = shell_layout(screen, m);
+        let mut l = shell_layout(screen, m);
+        if settings_only() {
+            if self.tab != Tab::ThemeCreator {
+                self.tab = Tab::Settings;
+            }
+            // No tab row.
+            l.content = l.content.with_min_y(l.header.bottom() + m.u(GAP));
+            l.tabs = l.tabs.with_max_y(l.tabs.top());
+        }
         // The opening slide: the panel is drawn shifted right by trunc(u⁴·W) device px while the screen dims to
         // α 0.6·(1 − u⁴); a tab change slides the page in again. Only the drawing moves: the touch areas are at rest
         // from the first frame, and the handlers never check the animation.
@@ -405,27 +428,39 @@ impl MainMenu {
             |left: f32| Rect::from_x_y_ranges(left..=left + m.u(HEADER_CELL), header.y_range());
         let (help, close) = (cell(header.left()), cell(header.right() - m.u(HEADER_CELL)));
         // `Help`: plain text, opening the Help menu.
-        text_label(
-            ui,
-            cx,
-            help,
-            "Help",
-            FontSize::Pt10,
-            Align2::CENTER_CENTER,
-            text,
-        );
-        if crate::ui::focus::interact(ui, help, id.with("Help"), Sense::click()).clicked() {
-            self.help_menu = Some(help.center());
+        let whole = !settings_only();
+        if whole {
+            text_label(
+                ui,
+                cx,
+                help,
+                "Help",
+                FontSize::Pt10,
+                Align2::CENTER_CENTER,
+                text,
+            );
+            if crate::ui::focus::interact(ui, help, id.with("Help"), Sense::click()).clicked() {
+                self.help_menu = Some(help.center());
+            }
         }
         let surface = (c.module_fill.to_color32(), 0.375);
         if close_x(ui, cx, id.with("close"), close, surface, CLOSE_ICON).clicked() {
             action = Some(MainMenuAction::Close);
         }
-        self.title(
-            ui,
-            cx,
-            header.with_min_x(help.right()).with_max_x(close.left()),
-        );
+        let room = header.with_min_x(help.right()).with_max_x(close.left());
+        if whole {
+            self.title(ui, cx, room);
+        } else {
+            text_label(
+                ui,
+                cx,
+                room,
+                "Ajustes",
+                FontSize::Pt14,
+                Align2::CENTER_CENTER,
+                text,
+            );
+        }
         if let Some(at) = self.help_menu {
             let picked = help_menu(ui.ctx(), cx, id.with("help_menu"), at);
             if picked.close {
@@ -442,7 +477,7 @@ impl MainMenu {
         // cell lights (`text` α 0.05).
         let font = m.font_id(FontSize::Pt10);
         let cell_w = l.tabs.width() / Tab::ALL.len() as f32;
-        for (i, tab) in Tab::ALL.into_iter().enumerate() {
+        for (i, tab) in Tab::ALL.into_iter().enumerate().filter(|_| whole) {
             let left = l.tabs.left() + i as f32 * cell_w;
             let cell = Rect::from_x_y_ranges(left..=left + cell_w, l.tabs.y_range());
             let response =

@@ -235,6 +235,8 @@ globalThis.ycBar = (() => {
   more.addEventListener("click", () => {
     const body = openSheet(name.textContent || "Canción", "more");
     if (invite) body.append(wide("Copiar enlace para invitar", invite, false, "link"));
+    const ask = (what) => () => { closeSheet(); ycPanels.act({ do: what }).catch((err) => toast(err.message)); };
+    body.append(wide("Exportar", ask("export")), wide("Ajustes", ask("settings")));
     body.append(wide("Salir y ver las versiones", () => { closeSheet(); back.click(); }));
   });
 

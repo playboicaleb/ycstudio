@@ -2181,3 +2181,28 @@ fn the_collapse_tab_sits_where_the_rack_tab_was_with_the_panel_hidden() {
         "{collapse:?} {pill:?}"
     );
 }
+
+/// YC Studio's menu is its settings alone: no tab row, no songs and no logo, whatever tab was asked for.
+#[test]
+fn the_menu_of_the_studio_is_its_settings_alone() {
+    crate::ui::main_menu::SETTINGS_ONLY.set(true);
+    let mut rig = Rig::with_synth();
+    rig.app
+        .navigate(Nav::Open(Overlay::MainMenu(MenuTab::Songs)));
+    rig.frame(vec![]);
+    rig.frame(vec![]);
+    assert_eq!(rig.overlays(), [Overlay::MainMenu(MenuTab::Settings)]);
+    let texts = rig.texts();
+    assert!(texts.iter().any(|t| t == "Ajustes"));
+    for gone in ["SONGS", "PROJECT", "Help", crate::APP_NAME] {
+        assert!(!texts.iter().any(|t| t == gone), "{gone}");
+    }
+    rig.app.open_export();
+    rig.frame(vec![]);
+    rig.frame(vec![]);
+    assert!(matches!(
+        rig.overlays().last(),
+        Some(Overlay::SaveDialog { .. })
+    ));
+    crate::ui::main_menu::SETTINGS_ONLY.set(false);
+}

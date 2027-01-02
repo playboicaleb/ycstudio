@@ -129,7 +129,7 @@ pub(crate) fn act(ask: String) {
 struct Ask {
     /// `state` (for a panel it opens), `undo`, `redo`, `track`, `beats`, `plugin`, `voice` (puts a preset, or takes it
     /// out with none), `try` (plays the song with it), `hush`, `keep` (the channel's effects are preset `name`),
-    /// `starts` (the ready-made ones), `assistant`, `save` (what changed is saved now).
+    /// `starts` (the ready-made ones), `assistant`, `save` (what changed is saved now), `export` and `settings`.
     #[serde(rename = "do")]
     what: String,
     /// Which one of the asks an answer is for.
@@ -299,6 +299,21 @@ impl HoneydewApp {
             .ok_or_else(|| "Esa pista ya no está en la canción".into())
     }
 
+    /// `Exportar`: the Save dialog on the last audio format rendered (WAV at first).
+    pub(super) fn open_export(&mut self) {
+        let format =
+            crate::project_files::export::quick_render_format(self.settings.last_audio_format);
+        self.slots.export.format = Some(format);
+        self.files.save_as(&self.song);
+    }
+
+    /// `Ajustes`: the settings, all there is of the app's menu.
+    pub(super) fn open_settings(&mut self) {
+        self.navigate(crate::ui::views::Nav::Open(
+            crate::ui::views::Overlay::MainMenu(crate::ui::views::MenuTab::Settings),
+        ));
+    }
+
     fn panel_ask(&mut self, ctx: &egui::Context, ask: Ask, tick: u64) -> Result<Value, String> {
         match ask.what.as_str() {
             "state" => {
@@ -408,6 +423,8 @@ impl HoneydewApp {
                 ));
             }
             "save" => self.files.save_now = true,
+            "export" => self.open_export(),
+            "settings" => self.open_settings(),
             what => return Err(format!("panels: {what}")),
         }
         Ok(json!({}))

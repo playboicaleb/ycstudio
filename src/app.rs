@@ -1220,10 +1220,15 @@ impl HoneydewApp {
         self.settings.import_notice_accepted = self.files.import_accepted;
         // The render message's `Open My Tracks` (#72): SONGS on the render.
         if let Some(render) = self.files.take_open_tracks() {
-            self.slots
-                .main_menu
-                .show_render(&render, &*self.files.library);
-            self.navigate(Nav::Open(Overlay::MainMenu(views::MenuTab::Songs)));
+            #[cfg(plugin_host)]
+            let shown = crate::ui::main_menu::settings_only()
+                && crate::ui::main_menu::reveal(&render).is_ok();
+            #[cfg(not(plugin_host))]
+            let shown = false;
+            if !shown {
+                (self.slots.main_menu).show_render(&render, &*self.files.library);
+                self.navigate(Nav::Open(Overlay::MainMenu(views::MenuTab::Songs)));
+            }
         }
         // A card (and an instrument's channel) named after the preset just saved from it: rack state, with no undo step
         // and nothing for the audio (the rack is not covered by undo), and a song change.

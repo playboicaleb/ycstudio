@@ -271,15 +271,18 @@ impl Discord {
     }
 
     /// The button of the menu and the library.
-    pub(super) fn button(&mut self, ui: &mut egui::Ui) {
+    /// Returns whether it was pressed.
+    pub(super) fn button(&mut self, ui: &mut egui::Ui) -> bool {
         let text = if self.live() {
             "En vivo en Discord"
         } else {
             "Conectar a Discord"
         };
-        if ui.button(text).clicked() {
+        let pressed = ui.button(text).clicked();
+        if pressed {
             self.press(ui.ctx());
         }
+        pressed
     }
 
     pub(super) fn press(&mut self, ctx: &egui::Context) {

@@ -409,6 +409,11 @@ Songs in the user's Drive too (2026-12-28): `cloud/functions/_songs.js`, `api/aw
 colour) and what people see says "YC Studio" (`APP_NAME`). Data folders keep the name `FOLDER_NAME` = "Honeydew": never change
 it. Honeydew's credit and licence stay in the sound credits screen, the README and the notices.
 
+6y19. DONE The studio has no main menu (Caleb: songs open and save in the library). `main_menu::settings_only()`: the menu is its
+settings alone, on the web and the desktop. Web: no button, `Exportar` and `Ajustes` in the page's `⋯` (panels' `export`,
+`settings`). Mac: a `⋯` where the logo was, with Salir, Exportar, Ajustes and Discord (`studio_options`). The base's own
+"new version" notice no longer shows.
+
 ## Task details
 
 ### 5. "Canción desde un beat"

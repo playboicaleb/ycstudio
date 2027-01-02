@@ -888,37 +888,7 @@ impl HoneydewApp {
         }
         if !self.cloud.home {
             self.recording_ui(ctx);
-            if matches!(self.nav.overlays.last(), Some(Overlay::MainMenu(_))) {
-                let others = self.others_here();
-                if !others.is_empty() {
-                    // The top of the menu has no room for names.
-                    egui::Area::new("cloud others here".into())
-                        .anchor(egui::Align2::RIGHT_BOTTOM, [-16., -16.])
-                        .order(egui::Order::Foreground)
-                        .show(ctx, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label("Contigo en esta canción:");
-                                for (name, color) in others {
-                                    ui.colored_label(color, format!("● {name}"));
-                                }
-                            });
-                        });
-                }
-                egui::Area::new("cloud library button".into())
-                    // Left of the menu's close button.
-                    .anchor(egui::Align2::RIGHT_TOP, [-60., 16.])
-                    .order(egui::Order::Foreground)
-                    .show(ctx, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(self.save_state());
-                            #[cfg(any(target_os = "macos", target_os = "linux"))]
-                            self.discord.button(ui);
-                            if ui.button("‹ Salir").clicked() {
-                                self.leave_studio(ctx);
-                            }
-                        });
-                    });
-            }
+            self.studio_options(ctx);
             return;
         }
         let screen = ctx.content_rect();
@@ -1936,6 +1906,77 @@ impl HoneydewApp {
             self.song.title = format!("{} (copia)", self.song.title.trim());
         }
         (self.cloud.unsaved_new, self.cloud.failed) = (true, false);
+    }
+
+    /// The list of the studio's `⋯`: how the song's save goes and who else is here, then the way out, Discord, `Exportar`
+    /// and `Ajustes`. A tap anywhere else closes it.
+    fn studio_options(&mut self, ctx: &egui::Context) {
+        let open = egui::Id::new(crate::ui::main_screen::STUDIO_OPTIONS);
+        let id = egui::Id::new("studio options list");
+        // Shown from the frame after the tap that opened it, so that tap does not close it.
+        let was = egui::Id::new("studio options shown");
+        if !ctx.data(|d| d.get_temp(open).unwrap_or(false)) {
+            ctx.data_mut(|d| d.remove::<bool>(was));
+            return;
+        }
+        let (mut leave, mut export, mut settings) = (false, false, false);
+        let mut done = false;
+        let screen = ctx.content_rect();
+        let list = egui::Area::new(id)
+            .anchor(egui::Align2::RIGHT_TOP, [-12., 64.])
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style())
+                    .inner_margin(12.)
+                    .show(ui, |ui| {
+                        ui.set_width(200_f32.min(screen.width() - 48.));
+                        ui.spacing_mut().item_spacing.y = 8.;
+                        let state = self.save_state();
+                        if !state.is_empty() {
+                            ui.label(state);
+                        }
+                        let others = self.others_here();
+                        if !others.is_empty() {
+                            ui.label("Contigo en esta canción:");
+                            for (name, color) in others {
+                                ui.colored_label(color, format!("● {name}"));
+                            }
+                        }
+                        ui.with_layout(
+                            egui::Layout::top_down_justified(egui::Align::Center),
+                            |ui| {
+                                leave = ui.button("‹ Salir").clicked();
+                                export = ui.button("Exportar").clicked();
+                                settings = ui.button("Ajustes").clicked();
+                                #[cfg(any(target_os = "macos", target_os = "linux"))]
+                                {
+                                    done = self.discord.button(ui);
+                                }
+                            },
+                        );
+                    });
+            })
+            .response;
+        let shown =
+            ctx.data_mut(|d| std::mem::replace(d.get_temp_mut_or_default::<bool>(was), true));
+        // Any tap ends it: on a button, which did its work, or beside the list; words on the list do nothing.
+        let (tapped, at) = ctx.input(|i| (i.pointer.any_click(), i.pointer.interact_pos()));
+        let beside = at.is_some_and(|p| !list.rect.contains(p));
+        let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        done |= leave || export || settings;
+        if done || shown && (tapped && beside || escape) {
+            ctx.data_mut(|d| {
+                d.remove::<bool>(open);
+                d.remove::<bool>(was);
+            });
+        }
+        if leave {
+            self.leave_studio(ctx);
+        } else if export {
+            self.open_export();
+        } else if settings {
+            self.open_settings();
+        }
     }
 
     /// `‹ Salir`: the library at once, with the song closing behind it.

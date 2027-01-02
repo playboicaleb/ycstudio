@@ -24,6 +24,8 @@ pub struct State {
     /// The id of the channel whose track menu `Save as MIDI` the open dialog is ([`State::save_as_midi`]); `None`: the
     /// song's dialog.
     pub midi_channel: Option<i32>,
+    /// The format the next new dialog opens on, instead of the project's own: `Exportar`'s.
+    pub format: Option<ExportFormat>,
 }
 
 impl State {
@@ -66,6 +68,9 @@ pub fn show(
         render: page.reopened(),
         ..SaveDialog::new(std::mem::take(name))
     });
+    if let Some(format) = state.format.take().filter(|_| new) {
+        dialog.format = format;
+    }
     let song = &*app.song;
     // Once a dialog: an estimate builds an engine for the song's tempo automation.
     if new {
