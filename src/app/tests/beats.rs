@@ -200,3 +200,50 @@ fn listening_to_a_part_leaves_the_song_as_it_is() {
     assert_eq!(rig.app.engine_loop(), song.play_loop);
     assert_eq!(rig.app.history.steps(), steps);
 }
+
+#[test]
+fn sounds_picked_go_in_the_drums_there_are_and_change_nothing_else() {
+    let mut rig = Rig::new();
+    let add = |file: &str| {
+        format!(
+            r#"{{"mode":"add","rows":[{{"name":"Mi kick","file":"{file}","builtin":"Kick"}}]}}"#
+        )
+    };
+    drop_beat(
+        &mut rig,
+        &format!(r#"{{"mode":"new","len":4,{BEAT}}}"#),
+        None,
+    );
+    let (made, steps) = (rig.app.song.clone(), rig.app.history.steps());
+    drop_beat(&mut rig, &add("kick bb.wav"), Some("kick bb.wav"));
+    let index = made.channels.len() - 1;
+    let pads = |rig: &Rig, c: usize| {
+        rig.app.song.channels[c]
+            .drum_kit
+            .as_ref()
+            .unwrap()
+            .slots
+            .len()
+    };
+    assert_eq!(
+        (rig.app.song.channels.len(), pads(&rig, index)),
+        (index + 1, 3)
+    );
+    assert_eq!(
+        rig.app.song.channels[index].lanes,
+        made.channels[index].lanes
+    );
+    assert_eq!(rig.app.history.steps(), steps + 1);
+    let slot = &rig.app.song.channels[index]
+        .drum_kit
+        .as_ref()
+        .unwrap()
+        .slots[2];
+    assert_eq!(slot.file.custom_pad_name, "Mi kick");
+    assert!(slot.file.path.is_some());
+    // A full kit: the next goes in new drums.
+    for _ in 0..14 {
+        drop_beat(&mut rig, &add("kick bb.wav"), Some("kick bb.wav"));
+    }
+    assert_eq!((pads(&rig, index), pads(&rig, index + 1)), (16, 1));
+}

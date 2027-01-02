@@ -2220,7 +2220,7 @@
     pluginTools.pane = (preset) => ycPane.plugin(preset);
     ycMacPlugins.inMac((ask) => say({ mac: ask }));
     ycPanels.start({
-      ...pluginTools, act: (ask) => say({ act: ask }),
+      ...pluginTools, act: (ask) => say({ act: ask }), drop: beat,
       add: async (p, channel) => ycPane.plugin({ name: p.name, source: p.source, channel, files: await ycPlugins.filesOf(p) }),
     });
     globalThis.ycPane = {

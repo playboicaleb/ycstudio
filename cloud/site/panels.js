@@ -351,6 +351,7 @@ globalThis.ycPanels = (() => {
     }
     state.into = Boolean(said?.plugin);
     if (what === "track") track();
+    else if (what === "sounds") sounds();
     else if (what === "plugins") plugins(said?.plugin);
     else voice(pick);
   }
@@ -389,11 +390,13 @@ globalThis.ycPanels = (() => {
     last = recent().map((id) => all.find((p) => p.id === id)).filter((p) => p && !p.group.fx).slice(0, 3);
     if (last.length) s.body.querySelector(".last").innerHTML = `<h3>Usados hace poco</h3>${last.map((p) => `<button class="pn-row" data-do="again" data-id="${esc(p.id)}">${tile(p.group)}${say(p.group.name, p.name)}${ICON.plus}</button>`).join("")}`;
   }
+  const sounds = () => ycBeats.sounds({ drop: tools.drop, more: ["🎹  Instrumento, audio, voz o beat", track] });
   function drums() {
     const s = sheet("Drums");
-    s.body.innerHTML = row("beats", ICON.drums, "Beats listos", "Los tuyos y los que vienen, probados sobre tu canción") + row("drums", ICON.plus, "Vacío", "Armas tu propio kit y su ritmo");
+    s.body.innerHTML = row("sounds", ICON.audio, "Tus sonidos", "Kicks, snares, 808… uno por uno") + row("beats", ICON.drums, "Beats listos", "Los tuyos y los que vienen, probados sobre tu canción") + row("drums", ICON.plus, "Vacío", "Armas tu propio kit y su ritmo");
     s.on = (what) => {
       s.close();
+      if (what === "sounds") return sounds();
       doIt(what === "beats" ? { do: "beats" } : { do: "track", kind: "drums" });
     };
   }
@@ -621,7 +624,7 @@ globalThis.ycPanels = (() => {
   return {
     start(given) { tools = given; ycVoice.tools = given; },
     open, told, act: doIt, closeAll, changed,
-    get busy() { return ycUI.open.length > 0; },
+    get busy() { return ycUI.open.length > 0 || ycBeats.busy(); },
     // Everything changed is handed over to be saved.
     // The first is taken in one frame, saved in the next, and the second answered after that.
     settle: () => act({ do: "save" }).then(() => act({ do: "save" })).catch(() => {}),

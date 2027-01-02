@@ -950,7 +950,11 @@ fn show_footer(state: &mut State, ui: &mut Ui, app: &mut AppCtx, rect: Rect) {
             }
         }
     }
-    state.add_open |= response.clicked() && !crate::app::panels::new_track(None);
+    state.add_open |= response.clicked()
+        && !{
+            use crate::app::panels::{Panel, ask};
+            ask(Panel::Sounds, 0)
+        };
     if state.add_open {
         let screen = app.regions.screen;
         let id = Id::new("channel_rack_add_popup");

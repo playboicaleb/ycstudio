@@ -1856,7 +1856,8 @@ globalThis.ycBeats = (() => {
   }
   let library = null;
   // `sort` is the kind it opens on; `many` keeps it open, to add several.
-  function soundSheet(onpick, { sort = "all", many = false } = {}) {
+  // `more`: what else there is to add, [label, action].
+  function soundSheet(onpick, { sort = "all", many = false, more = null } = {}) {
     sheet(many ? "Agregar sonidos" : "Escoge un sonido", (box, close) => {
       const find = el("input", "bt-field");
       find.placeholder = "Buscar en todos tus sonidos";
@@ -1917,6 +1918,7 @@ globalThis.ycBeats = (() => {
         close();
         onpick(sound, null);
       }));
+      if (more) item(box, more[0], () => { close(); more[1](); });
       if (many) item(box, "Cerrar", close, "strong");
       draw();
       api("sounds/all").then(({ sounds }) => { library = indexed(sounds); if (box.isConnected) draw(); }, failed);
@@ -2504,6 +2506,15 @@ globalThis.ycBeats = (() => {
       answers.delete(reply);
       asking--;
     }
+  }
+  // The user's sounds for the drums of the song that is open, each a row of its channel rack.
+  function sounds({ drop, more }) {
+    let turn = Promise.resolve(); // one after the other, in the order they were tapped
+    soundSheet((sound, builtin) => {
+      const name = sound ? ycLib.stem(sound.name).slice(0, 40) : NAMES[builtin] ?? builtin;
+      const row = { name, builtin: builtin ?? guess(name), sound, level: LEVEL, tone: 0, steps: [] };
+      turn = turn.then(() => deliver(drop, { name: "Drums", bars: 1, swing: 0, rows: [row] }, { mode: "add" })).catch(failed);
+    }, { many: true, more });
   }
   function studio({ state, files, drop }) {
     const song = JSON.parse(state);
@@ -3142,5 +3153,5 @@ globalThis.ycBeats = (() => {
   const busy = () => asking > 0 || Boolean(document.querySelector(".bt-bg, .bt-keep"));
   // What the Plugins section plays with (plugins.js): the same context, woken by a tap, and the studio's engine.
   const audio = { wake, engine: studioEngine, get ctx() { return ctx; }, get output() { return output; } };
-  return { mount, render, look, menu: pageMenu, leave, handed, studio, stop, busy, pack, toSteps, fromSong, BASE, audio };
+  return { mount, render, look, menu: pageMenu, leave, handed, studio, sounds, stop, busy, pack, toSteps, fromSong, BASE, audio };
 })();

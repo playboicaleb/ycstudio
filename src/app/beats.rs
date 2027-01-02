@@ -46,6 +46,8 @@ const BARS: u32 = 4;
 const MAX_KEPT: u32 = 32;
 /// The most a beat may hold, whatever its file says.
 const MAX_BARS: u32 = 64;
+/// The sounds one kit takes from a beat.
+const PADS: usize = 16;
 const MAX_HITS: usize = 4096;
 const MAX_BYTES: u64 = 128 << 20;
 /// The most that the samples of one rack may take to be kept with it.
@@ -115,7 +117,7 @@ fn picked(song: &Song, picks: &Picks) -> Song {
 struct Beat {
     #[serde(default)]
     layers: Vec<Beat>,
-    /// `new` (a song made of it), `try`, `keep` or `cancel`; or of the song's own bars, `export`, `listen` or `hush`.
+    /// `new` (a song made of it), `add` (its rows are more sounds for the drums), `try`, `keep` or `cancel`; or of the song's own bars, `export`, `listen` or `hush`.
     mode: String,
     #[serde(default)]
     picks: Option<Picks>,
@@ -429,6 +431,57 @@ fn clear_drums(song: &mut Song, from: u32, to: u32) {
     }
 }
 
+/// The pad that plays `row`.
+fn slot(row: &Row) -> Option<SamplerSlot> {
+    let mut slot = SamplerSlot::default();
+    match row.file.as_deref().and_then(sample) {
+        Some(path) => {
+            let ContentPath::Shorthand { relative, .. } = &path else {
+                return None;
+            };
+            let named = Path::new(relative).with_extension("");
+            slot.name = named.file_name()?.to_string_lossy().into_owned();
+            slot.folder = format!("{SAMPLES_FOLDER}/Beats");
+            slot.file.provenance = named.to_string_lossy().into_owned();
+            slot.file.path = Some(path);
+        }
+        None => {
+            slot.name = format!("Synth {}", row.builtin);
+            slot.folder = format!("Built-in/{}", row.builtin);
+        }
+    }
+    slot.file.custom_pad_name = row.name.clone();
+    // An open hat stops at the closed one.
+    slot.cut_group = u8::from(matches!(&*row.builtin, "Closed Hat" | "Open Hat"));
+    if let Some(level) = row.level {
+        slot.params[0] = level.clamp(0.0, 1.0);
+    }
+    Some(slot)
+}
+
+/// Puts the sounds of `rows` in the song's last drums with a pad free, or in new ones; what the others play stays.
+/// Returns the channel of the last.
+fn add_sounds(song: &mut Song, rows: &[Row]) -> Option<usize> {
+    let mut last = None;
+    for row in rows {
+        let slot = slot(row)?;
+        let free = |kit: &DrumKit| kit.slots.len() < PADS;
+        let place = (song.channels.iter()).rposition(|c| c.drum_kit.as_ref().is_some_and(free));
+        let index = match place {
+            Some(index) => index,
+            None => {
+                let index = song.insert_channel(song.channels.len(), ChannelKind::Drums)?;
+                song.channels[index].drum_kit = Some(DrumKit::default());
+                index
+            }
+        };
+        let kit = song.channels[index].drum_kit.as_mut()?;
+        kit.insert_slot(kit.slots.len(), slot);
+        last = Some(index);
+    }
+    last
+}
+
 /// Puts `beat` in `song` on a channel of its own, and returns the channel; `None` once the song takes no more.
 fn insert(song: &mut Song, beat: &Beat, files: &ProjectFiles) -> Option<usize> {
     if let Some(bpm) = beat.tempo {
@@ -498,30 +551,8 @@ fn insert(song: &mut Song, beat: &Beat, files: &ProjectFiles) -> Option<usize> {
         }
     } else {
         let mut kit = DrumKit::default();
-        for (pad, row) in beat.rows.iter().take(16).enumerate() {
-            let mut slot = SamplerSlot::default();
-            match row.file.as_deref().and_then(sample) {
-                Some(path) => {
-                    let ContentPath::Shorthand { relative, .. } = &path else {
-                        return None;
-                    };
-                    let named = Path::new(relative).with_extension("");
-                    slot.name = named.file_name()?.to_string_lossy().into_owned();
-                    slot.folder = format!("{SAMPLES_FOLDER}/Beats");
-                    slot.file.provenance = named.to_string_lossy().into_owned();
-                    slot.file.path = Some(path);
-                }
-                None => {
-                    slot.name = format!("Synth {}", row.builtin);
-                    slot.folder = format!("Built-in/{}", row.builtin);
-                }
-            }
-            slot.file.custom_pad_name = row.name.clone();
-            // An open hat stops at the closed one.
-            slot.cut_group = u8::from(matches!(&*row.builtin, "Closed Hat" | "Open Hat"));
-            if let Some(level) = row.level {
-                slot.params[0] = level.clamp(0.0, 1.0);
-            }
+        for (pad, row) in beat.rows.iter().take(PADS).enumerate() {
+            let slot = slot(row)?;
             kit.insert_slot(pad, slot);
             for &[step, past, vel] in row.hits.iter().take(MAX_HITS) {
                 if !(0.0..last).contains(&(step + past)) {
@@ -1362,6 +1393,15 @@ impl HoneydewApp {
             _ => {}
         }
         keep_samples(&mut self.files, entries);
+        if beat.mode == "add" {
+            let mut song = self.song.clone();
+            let channel = add_sounds(&mut song, &beat.rows);
+            self.selected_channel = channel.ok_or("La canción ya no acepta más canales")?;
+            self.song = song;
+            self.song_edited(SongEdit::Final, tick);
+            self.nav.view = crate::ui::views::View::ChannelRack;
+            return Ok(());
+        }
         let trying = beat.mode == "try";
         let (before, selected) = match self.trial.take() {
             Some(trial) => (trial.before, trial.selected),

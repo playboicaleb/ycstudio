@@ -631,7 +631,7 @@
     return res.json();
   };
   ycPanels.start({
-    api: json, toast: (text) => ycBar.toast(text), user: () => ({}),
+    api: json, toast: (text) => ycBar.toast(text), user: () => ({}), drop: dropFile,
     act(ask) {
       if (!globalThis.ycStudio) return setStatus("El editor todavía está abriendo");
       if (!songOpen) return setStatus("Tu canción todavía está abriendo");

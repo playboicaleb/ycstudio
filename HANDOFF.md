@@ -470,6 +470,8 @@ Smoother (2027-01-02): everything for the phone goes on one line, so the sound g
    - Checks: "Errands check" (`tools/errands-check.mjs`, pictures on `errands-shots`), "Browser check".
   Beats, 2027-01-02: a row kept from a song as notes can take another sound (`changeHit`), becoming an ordinary row when
   steps say its notes; `beats/found` also looks for an old rack's samples in the user's Sounds, by file name.
+  Studio, 2027-01-02: the channel rack's `Agregar sonido` opens the Beats sound picker (`ycBeats.sounds`, panel `sounds`);
+  each pick is a `.ycbeat` of mode `add`, a pad more in the song's last drums with room (16), or in new ones.
 
 ## Task details
 
