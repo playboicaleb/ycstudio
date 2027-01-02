@@ -456,6 +456,8 @@ Smoother (2027-01-02): everything for the phone goes on one line, so the sound g
      password passes through the relay, encrypted on the way as all of it, and is neither kept nor logged.
    - Page: `cloud/site/mac-browser.js`, opened from the library's Mac panel ("Descargar e instalar en tu Mac").
    - Checks: "Errands check" (`tools/errands-check.mjs`, pictures on `errands-shots`), "Browser check".
+  Beats, 2027-01-02: a row kept from a song as notes can take another sound (`changeHit`), becoming an ordinary row when
+  steps say its notes; `beats/found` also looks for an old rack's samples in the user's Sounds, by file name.
 
 ## Task details
 

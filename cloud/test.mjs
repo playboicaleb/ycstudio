@@ -1072,6 +1072,15 @@ test("beats: a rack's samples are kept with it, and an old one's are found in th
   const paths = ["Unzipped songs/mar/Conga.wav", "otro.wav"];
   assert.deepEqual((await ok(await ana("POST", "beats/found", { paths }))).sounds, [{ path: paths[0], hash }]);
   assert.deepEqual((await ok(await bob("POST", "beats/found", { paths }))).sounds, []);
+  // Gone from every song, the file of that name in one's Sounds is it, when it is the only one.
+  const loose = sha("conga suelta");
+  await ok(await ana("PUT", `blobs/${loose}`, new TextEncoder().encode("conga suelta")));
+  await ok(await ana("POST", "sounds", { name: "Bongo.wav", hash: loose }));
+  const bongo = ["lejos/Bongo.wav"];
+  assert.deepEqual((await ok(await ana("POST", "beats/found", { paths: bongo }))).sounds, [{ path: bongo[0], hash: loose }]);
+  assert.deepEqual((await ok(await bob("POST", "beats/found", { paths: bongo }))).sounds, []);
+  await ok(await ana("POST", "sounds", { name: "Bongo.wav", hash }));
+  assert.deepEqual((await ok(await ana("POST", "beats/found", { paths: bongo }))).sounds, []);
   const rack = { hash, name: "rack.flm" };
   const beat = { name: "Mar", genre: "Trap", bpm: 100, bars: 1, notes: [[0, 1, 60, 1]], snapshot: rack, samples: [{ path: paths[0], hash }, { path: "x", hash: "no" }] };
   await ok(await ana("PUT", "beats/mar", { page: "beats", beat }));
@@ -1368,4 +1377,27 @@ test("a recorded preset goes in its one plugin, and is not there twice", async (
   ]);
   await ok(await eva("DELETE", "plugins/whole", { sources: ["Purity", "Twin 2"] }));
   assert.deepEqual(await list(), [["Twin 3", "Coros", null]]);
+});
+
+test("a drum kept from a song takes another sound, and keeps its hits", () => {
+  const source = readFileSync(join(here, "site/beats.js"), "utf8").replace("return { mount,", "return { S, changeHit, mount,");
+  const page = { matches: false, addEventListener() {} };
+  const lib = readFileSync(join(here, "site/yc-lib.js"), "utf8");
+  const { S, changeHit } = new Function("document", "matchMedia", `${lib};${source};return globalThis.ycBeats;`)(page, () => page);
+  const sound = { hash: "a".repeat(64), name: "GoKick1.wav" };
+  const kept = (notes) => ({ name: "Kick 2", notes, hit: 60, root: 60, sound: null, snapshot: {}, preview: {}, samples: [], instrument: "DW Sampler", tip: null });
+  const change = (notes, ...picked) => {
+    const part = kept(notes);
+    S.rack = { beat: { bars: 1 } };
+    changeHit(part, "Kick 2", ...picked);
+    assert.deepEqual(["snapshot", "preview", "samples", "instrument"].filter((k) => k in part), []);
+    return part;
+  };
+  const steps = [3, ...Array(3).fill(0), 5, ...Array(11).fill(0)];
+  const row = change([[0, 1, 60, 1], [4, 0.5, 60, 0.78], [4.5, 0.5, 60, 0.78]], sound).rows[0];
+  assert.deepEqual([row.sound, row.name, row.steps], [sound, "Kick 2", steps]);
+  assert.deepEqual(change([[0, 1, 60, 1]], null, "Snare").rows[0].builtin, "Snare");
+  // Off the steps it keeps its timing.
+  const late = change([[0, 1, 60, 1], [2.2, 1, 60, 1]], sound);
+  assert.deepEqual([late.rows, late.sound, late.root, late.notes.map((n) => n[0])], [undefined, sound, 60, [0, 2.2]]);
 });
