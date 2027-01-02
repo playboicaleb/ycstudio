@@ -352,8 +352,8 @@ impl HoneydewApp {
         // Paused it has no connection, and is known to be.
         let paired = self.discord.paired() || self.background.paused;
         if self.background.icon.is_none() {
-            // A Mac that no phone uses is as it always was.
-            if !paired {
+            // A Mac that no phone uses is as it always was; out of sight, there is no other way back to the window.
+            if !paired && !started() {
                 return;
             }
             CTX.with(|known| {

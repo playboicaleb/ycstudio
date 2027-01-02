@@ -1,0 +1,13 @@
+[package]
+name = "honeydew-downloads"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "What a phone downloads to its computer: torrents, what a download holds, and its installation"
+
+[dependencies]
+bytes = "1"
+librqbit = { version = "9.1", default-features = false, features = ["rust-tls"] }
+serde_json = "1"
+tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "sync", "time", "macros"] }

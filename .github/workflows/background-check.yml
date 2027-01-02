@@ -56,8 +56,9 @@ jobs:
           cost() { ps -axo pid,pcpu,cputime,rss,command | grep '[h]oneydew-native'; }
           screencapture -x shots/0-before.png; ./seen
           bad=0
-          open -g "/Applications/YC Studio.app" --args --background
+          open -g --stderr "$PWD/said.txt" "/Applications/YC Studio.app" --args --background
           for i in 1 2 3 4 5 6; do sleep 0.5; ./seen; done
+          sample honeydew-native 3 -file shots/sample.txt >/dev/null; cat said.txt; ls -la "$kept"
           node tools/phone-check.mjs "$key" list || bad=1
           cat ~/Library/LaunchAgents/dev.ycstudio.desktop.login.plist
           screencapture -x shots/1-away.png; ./seen
@@ -78,6 +79,8 @@ jobs:
           osascript -e 'tell application "System Events" to tell process "honeydew-native" to click button 1 of window 1'; sleep 2; ./seen
           screencapture -x shots/6-closed.png; cost
           ls -t ~/Library/Logs/DiagnosticReports | head
+          cat said.txt
+          log show --last 6m --style compact --predicate 'process == "honeydew-native"' | grep -i "exception\|fault\|error" | head -40
           exit $bad
       - if: always()
         env: { GH_TOKEN: "${{ github.token }}" }
