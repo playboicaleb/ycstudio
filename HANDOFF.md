@@ -414,6 +414,25 @@ settings alone, on the web and the desktop. Web: no button, `Exportar` and `Ajus
 `settings`). Mac: a `⋯` where the logo was, with Salir, Exportar, Ajustes and Discord (`studio_options`). The base's own
 "new version" notice no longer shows.
 
+The Mac from the phone, first part (branch `mac-desde-el-celular`, NOT PUBLISHED: it waits for the owner's yes):
+   - `crates/stage`: a plugin in a process of its own, its window under the desktop picture (nothing on the screen), the
+     picture of what changed and its sound sent out, fingers, wheel, text and notes taken in. `apart.rs` and `mac.rs` keep
+     it from the Mac's pointer, Finder, browser, file dialogs and alerts.
+   - `src/app/discord/{bridge,stage,friends}.rs`: it goes over the existing relay (`cloud/discord-relay`, unchanged).
+     `friends.rs` is "Compartir mi Mac": a room for each friend, who may only list, open and record plugins (`allowed`).
+   - Page: `cloud/site/mac-window.js` (window, pairing, which Mac, `sound`), `panels.js` (a rack's arrow), `studio-cloud.js`
+     (`recorded`). What a plugin is left at is the song's (`left_at`, `src/app/panels.rs`), reaches who has the song open
+     (`merge_channel`, `load_given_states`), and once the window closes the Mac records it in the background
+     (`mapper::bank::sound`, one light Ogg) and the page keeps it in the account of whoever asked, known by
+     `capture::key`.
+   - `src/app/background.rs`: once a phone is paired, an icon by the clock (pause, open at login, quit), a launch agent
+     with `--background`, and closing the window only hides it.
+   - Checks on GitHub's Macs with open-source plugins: "Stage check" (pictures on `stage-shots-*`) and "Background check"
+     (`tools/phone-check.mjs`, pictures on `background-shots`). To confirm on the owner's Mac: Purity, and whether macOS
+     asks for the screen recording permission.
+   - With it: A cuts at the playhead and Delete deletes (`EditKey::Slice`), with buttons beside − and +; the library
+     player's side buttons go to the start and the end.
+
 ## Task details
 
 ### 5. "Canción desde un beat"

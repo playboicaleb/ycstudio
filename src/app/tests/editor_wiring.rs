@@ -1589,8 +1589,8 @@ fn the_playlists_playhead_shows_only_over_the_grid_and_fades_in_there() {
         (shown(grid_left + 9.0 * beat), true)
     );
     assert_eq!(
-        at(&mut rig, 24 * 128, 0.0),
-        (shown(grid_left + 24.0 * beat), true)
+        at(&mut rig, 22 * 128, 0.0),
+        (shown(grid_left + 22.0 * beat), true)
     );
     // Under the zoom buttons the disc hides; the line still shows over the tracks.
     assert_eq!(at(&mut rig, 29 * 128, 0.0), (None, true));
