@@ -5294,8 +5294,36 @@ globalThis.ycPlugins = (() => {
     await identify(data.plugins);
     return (groups = group(data));
   }
+  // The recorded preset the account has of `plugin` ({ uid, name }) by the name and the category of `preset`.
+  const ofMac = ({ uid, name }) => groups.find((g) => !g.fx && g.presets.some((p) => p.identity && plain(p.identity) === plain(uid.replace(":", " ")))) ?? groups.find((g) => !g.fx && plugin(g.source) === plugin(name));
+  const bare = (category) => plain(category ?? "").replace(/^\d{3} /, "");
+  const recorded = (of, { name, category }) => {
+    const hits = (ofMac(of)?.all ?? []).filter((p) => !p.presetHash && p.owner_id === tools.user().id && plain(p.name.trim()) === plain(name));
+    return hits.find((p) => bare(p.category) === bare(category)) ?? hits.find((p) => !p.category || !category) ?? null;
+  };
+  // Keeps the recording of `preset` that the Mac sent (`ycMacWindow.sound`): another one of its name never goes over it.
+  async function save(of, preset, { text, folder, sample, bytes }) {
+    const name = preset.name.replace(/[/\\:*?"<>|\u0000-\u001f\u007f]/g, "_").replace(/^[.\s]+/, "").slice(0, 80).trim() || "Preset";
+    const taken = new Set((ofMac(of)?.all ?? []).map((p) => plain(p.name.trim())));
+    let called = name;
+    // The same name in another category is another preset of the plugin's.
+    if (recorded(of, { ...preset, name })) for (let n = 2; taken.has(plain(called)); n++) called = `${name} ${n}`;
+    const files = [{ path: `${called}.sfz`, bytes: new TextEncoder().encode(text.replaceAll(folder, called)) }, { path: `${called}/${sample}`, bytes }];
+    for (const f of files) f.hash = await ycLib.sha256(f.bytes);
+    await ycLib.uploadBlobs(files, () => {});
+    const { plugin: made } = await tools.api("plugins", { method: "POST", json: { source: ofMac(of)?.source ?? of.name, name: called, category: preset.category, identity: of.uid.replace(":", " "), files: files.map(({ path, hash }) => ({ path, hash })) } });
+    return { id: made.id, name: called };
+  }
+  // Goes to a preset of the account's.
+  function see({ id }) {
+    const p = presetOf(id);
+    if (!p) return;
+    for (const s of [...(globalThis.ycUI?.open ?? [])]) s.close();
+    if (view) leave();
+    open(p.group, p);
+  }
   return {
-    mount, stop, leave: () => view && leave(), regionsOf, about,
+    mount, recorded, save, see, stop, leave: () => view && leave(), regionsOf, about,
     // How many presets the account has of each category of a plugin.
     has(name) {
       const of = new Map();
@@ -5957,10 +5985,13 @@ globalThis.ycMacWindow = (() => {
     #mw .view { flex: 1; min-height: 0; position: relative; overflow: hidden; background: #050608; display: grid; place-items: center; } #mw canvas { transform-origin: 0 0; position: absolute; left: 0; top: 0; }
     #mw .view p { color: #9aa3b2; padding: 24px; text-align: center; margin: 0; }
     #mw form { display: grid; gap: 12px; padding: 24px; width: min(340px, 100%); box-sizing: border-box; } #mw form p { padding: 0; } #mw form input { position: static; opacity: 1; width: 100%; height: 50px; box-sizing: border-box; border-radius: 12px; border: 1px solid #3a404c; background: #16181d; color: #fff; text-align: center; font: 600 20px/1 ui-monospace, monospace; letter-spacing: .12em; text-transform: uppercase; } #mw form button { background: #e0294a; height: 50px; }
+    #mw .rec { display: flex; align-items: center; gap: 12px; padding: 12px 14px 2px; } #mw .rec > div { flex: 1; min-width: 0; } #mw .rec b { font-size: 16px; } #mw .rec small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    #mw .rec button { flex: none; padding: 0 18px; background: #e0294a; font-weight: 700; font-size: 15px; white-space: nowrap; } #mw .rec button.there { background: #232730; } #mw .rec button:disabled { opacity: .55; } #mw .rec button.more { display: inline; height: auto; min-width: 0; padding: 2px 0; background: none; font-weight: 400; font-size: 13.5px; text-decoration: underline; color: #9aa3b2; }
+    #mw .rec input { position: static; opacity: 1; flex: 1; min-width: 0; width: auto; height: 44px; box-sizing: border-box; border-radius: 12px; border: 1px solid #3a404c; background: #16181d; color: #fff; padding: 0 12px; font: inherit; }
     #mw .keys { height: 120px; display: flex; position: relative; margin: 10px 14px 12px; } #mw .keys i { flex: 1; margin: 0 1px; background: #f2f4f7; border-radius: 0 0 6px 6px; } #mw .keys i.black { position: absolute; top: 0; height: 62%; background: #16181d; margin: 0; } #mw .keys i.on { background: #ff8da0; }
     #mw input { position: absolute; opacity: 0; left: 0; top: 0; width: 1px; height: 1px; font-size: 16px; }
     #mw [hidden] { display: none !important; }
-    @media (orientation: landscape) and (max-height: 500px) { #mw { flex-direction: row; } #mw header { flex-direction: column; padding: 10px; } #mw header div { display: none; } #mw .keys { display: none; } }`;
+    @media (orientation: landscape) and (max-height: 500px) { #mw { flex-direction: row; } #mw header { flex-direction: column; padding: 10px; } #mw header div { display: none; } #mw .keys { display: none; } #mw .rec { position: absolute; right: 12px; bottom: 12px; padding: 0; } #mw .rec > div { display: none; } }`;
   let root = null, close = () => {};
 
   // The Mac's sound: each block goes after the last, as far ahead as this network's hiccups ask for, so that they are not
@@ -6086,6 +6117,24 @@ globalThis.ycMacWindow = (() => {
     });
   }
 
+  // What `state` says of the preset its plugin is in: { name, category }; null for a plugin whose state is not known to
+  // say it (`PluginRef::preset` in src/song/plugin.rs, `purity_in` in crates/mapper/src/bank.rs).
+  const PURITY = "4C584352", HYBRID = ["97FF2B90447FA3BCC58A588BC331712B", "64726248"];
+  const BANKS = { 0: "GM Normal", 1: "GM Rhythm", 10: "Motive", 20: "Phrase", 30: "Drum Loop", 40: "Drum", 50: "Piano", 51: "Organ", 52: "Bell & Perc", 53: "Bass Guitar", 54: "Guitar & Plucked", 55: "Strings", 56: "Brass", 57: "Woodwind", 60: "Lead Synth", 61: "Bass Synth", 62: "Fast Synth", 63: "Slow Synth", 64: "Arpeggiator", 100: "GoDam Nostalgia", 101: "Acidwork Bank" };
+  const names = (id) => id === PURITY || HYBRID.includes(id);
+  function presetIn(id, state) {
+    const text = atob(state);
+    if (id === PURITY) {
+      const name = text.slice(26, 50).split("\0")[0];
+      if (!/^[ -~]+$/.test(name) || !name.trim()) return null;
+      return { name: name.trim(), category: text.length === 115257 ? (BANKS[text.charCodeAt(114638)] ?? null) : null };
+    }
+    const name = HYBRID.includes(id) && /\d\d [ -.0-~]{1,45}\/(\d\d [ -.0-~]{1,60})\0/.exec(text)?.[1].trim();
+    return name ? { name, category: null } : null;
+  }
+  // The preset that is being recorded for the library, in this window or one from before.
+  let saving = null;
+
   // `plugin`: { uid, name }, or one of a song: { format, id, name, state, keep({ state, params }) }, its state in base64,
   // `keep` is told what it is left at, and `left` at last, with the Mac. Or an installer: { name, begin(anyway), ended },
   // whose window `begin` asks the Mac for (mac-browser.js).
@@ -6095,14 +6144,14 @@ globalThis.ycMacWindow = (() => {
     root = document.createElement("div");
     root.id = "mw";
     root.setAttribute("role", "dialog");
-    root.innerHTML = `<header><button data-do="close" aria-label="Cerrar">${svg('<path d="M6 6l12 12M18 6L6 18"/>')}</button><div><b></b><small></small></div><button data-do="whole" aria-label="Ver toda la ventana">${svg('<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>')}</button><button data-do="type" aria-label="Escribir">${svg('<path d="M3 6h18v12H3zM7 10h.01M12 10h.01M17 10h.01M8 14h8"/>')}</button></header><div class="view"><p></p></div><div class="keys" aria-label="Teclado"></div><input autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" aria-label="Escribir en el plugin">`;
+    root.innerHTML = `<header><button data-do="close" aria-label="Cerrar">${svg('<path d="M6 6l12 12M18 6L6 18"/>')}</button><div><b></b><small></small></div><button data-do="whole" aria-label="Ver toda la ventana">${svg('<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>')}</button><button data-do="type" aria-label="Escribir">${svg('<path d="M3 6h18v12H3zM7 10h.01M12 10h.01M17 10h.01M8 14h8"/>')}</button></header><div class="view"><p></p></div><div class="rec" hidden></div><div class="keys" aria-label="Teclado"></div><input autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" aria-label="Escribir en el plugin">`;
     for (const type of ["keydown", "keyup", "keypress", "paste", "touchstart", "touchend", "touchmove", "pointerdown", "pointerup", "pointermove", "mousedown", "mouseup", "wheel"]) root.addEventListener(type, (e) => e.stopPropagation());
     document.body.append(root);
     const here = root;
     const $ = (s) => here.querySelector(s);
     const view = $(".view"), canvas = document.createElement("canvas"), pen = canvas.getContext("2d");
     $("b").textContent = plugin.name;
-    const sound = player();
+    const recorded = sound, heard = player();
     let waiting = 0, asked = false, ended = false, shown = 0, away = 0;
     let state = plugin.state ?? "", long = "", touched = false, quiet = 0, closing = 0, kept = null, leave = () => {};
     let zoom = 1, left = 0, top = 0; // of the picture, over the size at which it fits
@@ -6115,11 +6164,80 @@ globalThis.ycMacWindow = (() => {
       else if (!pressed?.down && !sounding.size) short = true;
       if (short) line.send({ window: orders });
       else mac.send({ window: orders });
-      if (!plugin.keep || !orders.some((o) => o.up || o.text || o.wheel)) return;
+      if (!orders.some((o) => o.up || o.text || o.wheel)) return;
+      if (library) changed();
+      if (!plugin.keep) return;
       touched = true;
       clearTimeout(quiet);
       quiet = setTimeout(keep, QUIET);
     };
+
+    // One preset for the library, the one that sounds: recorded by the Mac as it is, and kept from here.
+    const library = plugin.keep || plugin.begin || !plugin.uid ? null : globalThis.ycMacPlugins?.library;
+    const [format, ...rest] = (plugin.uid ?? "").split(":"), id = rest.join(":").toUpperCase();
+    const box = $(".rec");
+    let preset = null, there = null, looking = 0, answer = null;
+    const esc = (s) => String(s).replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
+    // Its state, when nothing is held: taking it while it plays could be heard.
+    const stateNow = () => new Promise((ok, no) => {
+      const ask = () => {
+        if (ended) return no(Error("Se cerró la ventana."));
+        if (pressed?.down || sounding.size) return setTimeout(ask, 200);
+        answer = ok;
+        mac.send({ window: ["keep"] });
+        setTimeout(() => no(Error("La Mac no respondió.")), 15_000);
+      };
+      ask();
+    });
+    function bar(asks = false) {
+      if (!library || ended) return;
+      box.hidden = false;
+      if (saving) { box.innerHTML = `<div><b>${esc(saving)}</b><small>Puedes cerrar la ventana, pero no la página</small></div><button disabled>Grabando…</button>`; return; }
+      if (asks) {
+        box.innerHTML = `<input maxlength="80" placeholder="Nombre del preset" aria-label="Nombre del preset" autocomplete="off"><button data-do="named">Grabar</button>`;
+        return box.querySelector("input").focus();
+      }
+      box.innerHTML = there
+        ? `<div><b>${esc(there.name)}</b><small>Ya lo tienes · <button class="more" data-do="record">Grabar otra vez</button></small></div><button class="there" data-do="see">Ver en Biblioteca</button>`
+        : `<div><b>${esc(preset?.name ?? "Preset actual")}</b><small>${esc(preset ? (preset.category ?? plugin.name) : "El que está sonando")}</small></div><button data-do="record">Grabar este preset</button>`;
+    }
+    function changed() {
+      clearTimeout(looking);
+      if (names(id)) looking = setTimeout(look, 900);
+      else if (there) { there = null; bar(); }
+    }
+    async function look() {
+      try {
+        preset = presetIn(id, await stateNow());
+        there = preset && library.has(plugin, preset);
+      } catch { /* it stays as it was */ }
+      if (!box.querySelector("input")) bar();
+    }
+    async function record(called = null) {
+      if (saving) return;
+      if (!names(id) && !called) return bar(true);
+      saving = called ?? preset?.name ?? plugin.name;
+      bar();
+      const from = mac;
+      let done = null;
+      try {
+        const now = await stateNow();
+        const what = (names(id) && presetIn(id, now)) || { name: called, category: null };
+        if (!what.name) { saving = null; return bar(true); }
+        saving = what.name;
+        bar();
+        done = await library.save(plugin, what, await recorded({ format, id: rest.join(":"), name: plugin.name, state: now }, from));
+        library.toast(`${done.name} ya está en tu Biblioteca ✓`);
+      } catch (err) {
+        if (err) library.toast(`No se grabó ${saving}: ${err.message}`, 6000);
+      }
+      saving = null;
+      if (ended) return globalThis.ycMacWindow.recorded?.();
+      if (!names(id)) { there = done; bar(); } else look();
+    }
+    // One that began in a window from before ended.
+    if (library) globalThis.ycMacWindow.recorded = () => (names(id) ? look() : bar());
+
     // Not while a finger holds a knob.
     const keep = () => { if (pressed?.down) quiet = setTimeout(keep, QUIET); else { touched = false; mac.send({ window: ["keep"] }); } };
     const fit = () => Math.min(view.clientWidth / canvas.width, view.clientHeight / canvas.height) || 1;
@@ -6255,7 +6373,7 @@ globalThis.ycMacWindow = (() => {
       if (was) { was.classList.remove("on"); order({ note: [Number(was.dataset.key), 0] }); }
       if (el) { el.classList.add("on"); order({ note: [Number(el.dataset.key), 0.8] }); sounding.set(id, el); } else sounding.delete(id);
     }
-    keys.addEventListener("pointerdown", (e) => { e.preventDefault(); sound.wake(); keys.setPointerCapture(e.pointerId); hold(e.pointerId, hit(e)); });
+    keys.addEventListener("pointerdown", (e) => { e.preventDefault(); heard.wake(); keys.setPointerCapture(e.pointerId); hold(e.pointerId, hit(e)); });
     keys.addEventListener("pointermove", (e) => sounding.has(e.pointerId) && hold(e.pointerId, hit(e) ?? sounding.get(e.pointerId)));
     for (const type of ["pointerup", "pointercancel"]) keys.addEventListener(type, (e) => hold(e.pointerId, null));
 
@@ -6273,10 +6391,13 @@ globalThis.ycMacWindow = (() => {
       if (what === "close") leaving();
       if (what === "whole") { zoom = 1; place(); }
       if (what === "type") input.focus();
+      if (what === "record") record();
+      if (what === "named") { const name = box.querySelector("input").value.trim(); if (name) record(name); }
+      if (what === "see") { const p = there; close(); library.see(p); }
     });
 
     // An iPhone lets sound start only from a finished touch.
-    for (const type of ["pointerdown", "pointerup", "click"]) here.addEventListener(type, () => sound.wake(), true);
+    for (const type of ["pointerdown", "pointerup", "click"]) here.addEventListener(type, () => heard.wake(), true);
 
     // What was done in it goes to the song first.
     function leaving() {
@@ -6293,6 +6414,7 @@ globalThis.ycMacWindow = (() => {
       clearTimeout(waiting);
       clearTimeout(tick);
       clearTimeout(quiet);
+      clearTimeout(looking);
       clearTimeout(closing);
       resized.disconnect();
       line?.end();
@@ -6300,7 +6422,7 @@ globalThis.ycMacWindow = (() => {
       // What is asked for then goes on in the same connection.
       if (kept) kept.then(() => plugin.left?.(state, mac)).finally(leave);
       else leave();
-      sound.end();
+      heard.end();
       here.remove();
       if (root === here) root = null;
     };
@@ -6309,6 +6431,9 @@ globalThis.ycMacWindow = (() => {
       if (stage.part != null) return void (long += stage.part);
       if (stage.whole) { const whole = long; long = ""; return said(JSON.parse(whole)); }
       if (stage.kept) {
+        answer?.(stage.kept.state);
+        answer = null;
+        if (!plugin.keep) return;
         state = stage.kept.state;
         kept = Promise.resolve(plugin.keep?.(stage.kept));
         if (closing) close();
@@ -6332,7 +6457,10 @@ globalThis.ycMacWindow = (() => {
         canvas.remove();
         if (!$(".view p")) view.append(document.createElement("p"));
         words(stage.failed || "La Mac no pudo abrir ese plugin.");
-      } else if (stage.open) keys.hidden = !stage.open.instrument;
+      } else if (stage.open) {
+        keys.hidden = !stage.open.instrument;
+        if (stage.open.instrument && library) { bar(); changed(); }
+      }
     }
     const hooks = {
       here(on) {
@@ -6363,7 +6491,7 @@ globalThis.ycMacWindow = (() => {
       bytes(message) {
         if (ended) return;
         if (message[0] === PICTURE) picture(message.subarray(1));
-        else if (message[0] === SOUND) sound.play(message.subarray(1));
+        else if (message[0] === SOUND) heard.play(message.subarray(1));
       },
       replaced() { if (!ended) { close(); globalThis.ycMacWindow.replaced?.(); } },
     };
