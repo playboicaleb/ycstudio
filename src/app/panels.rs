@@ -23,6 +23,8 @@ use crate::ui::views::rack::voice_presets as voice;
 pub(crate) enum Panel {
     /// A new track.
     Track,
+    /// The user's sounds, to put in the song's drums.
+    Sounds,
     /// The plugins, for a rack ([`into`]).
     Plugins,
     /// The voice presets, for a channel.
@@ -33,6 +35,7 @@ impl Panel {
     fn name(self) -> &'static str {
         match self {
             Self::Track => "track",
+            Self::Sounds => "sounds",
             Self::Plugins => "plugins",
             Self::Voice => "voice",
         }
