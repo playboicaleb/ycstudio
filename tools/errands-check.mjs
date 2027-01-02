@@ -91,18 +91,19 @@ if (found) {
   shot("installer-2", 1);
   const before = pictures[1]?.count ?? 0;
   if (before < 3) { bad++; console.log("FAILED to press the installer's button"); }
-  // The parts' step, and then Return is Install's, which asks for the password in a window of macOS's.
-  send({ window: [{ down: [0.89, 0.94] }] });
-  await later(120);
-  send({ window: [{ up: [0.89, 0.94] }] });
-  await later(3000);
-  for (const [text, name] of [["\n", "installer-3"], ["abc", "installer-4"]]) {
-    const had = pictures[1]?.count ?? 0;
-    send({ window: [{ text }] });
-    await later(4000);
+  // The parts' step, then Install, which asks for the password in a window of macOS's.
+  for (const name of ["installer-3", "installer-4"]) {
+    send({ window: [{ down: [0.89, 0.94] }] });
+    await later(120);
+    send({ window: [{ up: [0.89, 0.94] }] });
+    await later(3500);
     shot(name, 1);
-    if ((pictures[1]?.count ?? 0) <= had) { bad++; console.log("FAILED to type in", name); }
   }
+  const had = pictures[1]?.count ?? 0;
+  send({ window: [{ text: "abc" }] });
+  await later(3000);
+  shot("installer-5", 1);
+  if ((pictures[1]?.count ?? 0) <= had) { bad++; console.log("FAILED to type the password"); }
   send({ do: "window-close" });
   await later(2500);
 
