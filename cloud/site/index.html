@@ -865,7 +865,14 @@
     },
   };
 
-  ycMacPlugins.start({ toast, has: ycPlugins.has, one: pluginTools.one, reload: () => state.kind === "plugins" && load() });
+  ycMacPlugins.start({ toast, has: ycPlugins.has, one: pluginTools.one, reload: () => state.kind === "plugins" && load(), library: {
+    toast, has: ycPlugins.recorded, see: ycPlugins.see,
+    async save(plugin, preset, sound) {
+      const kept = await ycPlugins.save(plugin, preset, sound);
+      if (state.kind === "plugins") await load().catch(() => {});
+      return kept;
+    },
+  } });
 
   // A song for voice preset `p`; without one, to make one there.
   function useVoice(p) {

@@ -442,6 +442,11 @@ its touches; the relay carries the offer and the answer (`{direct}`) and goes on
 other, and for friends (each end learns the other's address). In the same Wi-Fi macOS asks for "local network". Tried
 against Chromium (`a_page_gets_it`, ignored), and through the bridge; not on a real phone.
 
+One preset from the phone (2027-01-02, `cloud/site/mac-window.js`): under a plugin's window, "Grabar este preset", or "Ver en
+Biblioteca" when the account has it. The page asks the window for its state (`keep`), reads the preset's name in it (Purity and
+Hybrid; the user names any other), has the Mac record that state (`do: "sound"`) and keeps it with `ycPlugins.save`. "Grabar
+otra vez" makes a second one and never goes over the first. Not in the studio, where a song's plugin is recorded by itself.
+
 Whole plugins shared, and presets twice on the list (2027-01-02). `plugin_shares`: a plugin (each of its `source` names), or an
 outermost category of it, for a friend who accepts once (`share_requests`, type `plugin`); what is recorded later is theirs
 too (`BY_PLUGIN` in the API). `share()` in plugins.js. The list leaves out a map's own sound under two names (the same PRMS,

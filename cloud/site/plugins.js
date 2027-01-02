@@ -1311,8 +1311,36 @@ globalThis.ycPlugins = (() => {
     await identify(data.plugins);
     return (groups = group(data));
   }
+  // The recorded preset the account has of `plugin` ({ uid, name }) by the name and the category of `preset`.
+  const ofMac = ({ uid, name }) => groups.find((g) => !g.fx && g.presets.some((p) => p.identity && plain(p.identity) === plain(uid.replace(":", " ")))) ?? groups.find((g) => !g.fx && plugin(g.source) === plugin(name));
+  const bare = (category) => plain(category ?? "").replace(/^\d{3} /, "");
+  const recorded = (of, { name, category }) => {
+    const hits = (ofMac(of)?.all ?? []).filter((p) => !p.presetHash && p.owner_id === tools.user().id && plain(p.name.trim()) === plain(name));
+    return hits.find((p) => bare(p.category) === bare(category)) ?? hits.find((p) => !p.category || !category) ?? null;
+  };
+  // Keeps the recording of `preset` that the Mac sent (`ycMacWindow.sound`): another one of its name never goes over it.
+  async function save(of, preset, { text, folder, sample, bytes }) {
+    const name = preset.name.replace(/[/\\:*?"<>|\u0000-\u001f\u007f]/g, "_").replace(/^[.\s]+/, "").slice(0, 80).trim() || "Preset";
+    const taken = new Set((ofMac(of)?.all ?? []).map((p) => plain(p.name.trim())));
+    let called = name;
+    // The same name in another category is another preset of the plugin's.
+    if (recorded(of, { ...preset, name })) for (let n = 2; taken.has(plain(called)); n++) called = `${name} ${n}`;
+    const files = [{ path: `${called}.sfz`, bytes: new TextEncoder().encode(text.replaceAll(folder, called)) }, { path: `${called}/${sample}`, bytes }];
+    for (const f of files) f.hash = await ycLib.sha256(f.bytes);
+    await ycLib.uploadBlobs(files, () => {});
+    const { plugin: made } = await tools.api("plugins", { method: "POST", json: { source: ofMac(of)?.source ?? of.name, name: called, category: preset.category, identity: of.uid.replace(":", " "), files: files.map(({ path, hash }) => ({ path, hash })) } });
+    return { id: made.id, name: called };
+  }
+  // Goes to a preset of the account's.
+  function see({ id }) {
+    const p = presetOf(id);
+    if (!p) return;
+    for (const s of [...(globalThis.ycUI?.open ?? [])]) s.close();
+    if (view) leave();
+    open(p.group, p);
+  }
   return {
-    mount, stop, leave: () => view && leave(), regionsOf, about,
+    mount, recorded, save, see, stop, leave: () => view && leave(), regionsOf, about,
     // How many presets the account has of each category of a plugin.
     has(name) {
       const of = new Map();

@@ -258,6 +258,8 @@ globalThis.ycMacPlugins = (() => {
     start(given) { tools = given; },
     open,
     files,
+    // What a window needs to keep a preset in the account (mac-window.js); none where there is no library.
+    get library() { return tools?.library; },
     // In the Mac app: `send` gives it a message, and what it says comes back in `said`.
     inMac(send) {
       side = { paired: true, get here() { return !!hooks; }, send, open(to) { hooks = to; queueMicrotask(() => hooks?.here(true)); }, close() { hooks = null; } };
