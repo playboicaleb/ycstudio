@@ -737,7 +737,7 @@ globalThis.ycProjects = (() => {
       };
       page.replaceChildren(head, who, el("p", "pj-dim", "Tu foto es la portada de las canciones que no tienen una propia. En cada canción la puedes cambiar."),
         line("drive", "Google Drive", "Canciones, sonidos y plugins", T.googleSheet),
-        ...(globalThis.ycPane?.open ? [line("send", "Discord", "Que tus amigos oigan tu studio en vivo", () => ycPane.discord()), line("studio", "Compartir mi Mac", "Que un amigo abra tus plugins desde su YC Studio", () => ycPane.share())] : []),
+        ...(globalThis.ycPane?.open ? [line("studio", "Conectar mi cel", "Abre y descarga plugins de esta Mac desde el cel", () => ycPane.phone()), line("send", "En vivo con amigos", "Que oigan tu studio mientras trabajas", () => ycPane.discord()), line("studio", "Compartir mi Mac", "Que un amigo abra tus plugins desde su YC Studio", () => ycPane.share())] : []),
         line("bin", "Papelera", "Lo que borras se queda 30 días", T.openBin),
         el("button", "pj-pill pj-out", "Cerrar sesión", T.logout));
     };

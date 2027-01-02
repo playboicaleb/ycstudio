@@ -23,8 +23,16 @@ use pipe::Pipe;
 pub const CHROME: &str = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 /// How long the picture on its way may take before another goes all the same.
 const LOST: Duration = Duration::from_secs(4);
-/// Pictures on their way to the phone.
+/// Pictures on their way to the phone: sharp ones, and the light ones of a page that is moved.
 const AHEAD: u32 = 2;
+const AHEAD_LIGHT: u32 = 5;
+/// Between two pictures that the browser makes, and when the phone does not keep up.
+const EVERY: Duration = Duration::from_millis(40);
+const EVERY_BEHIND: Duration = Duration::from_millis(120);
+/// Pixels of a sharp picture: more than a phone's whole screen at two a point.
+const SHARP: f64 = 2_000_000.;
+/// After the last finger, a page is shown sharp again.
+const SETTLED: Duration = Duration::from_millis(450);
 
 /// In each page: a torrent's link is the phone's to answer.
 const MAGNETS: &str = "addEventListener('click', (e) => { const a = e.composedPath().find((n) => n.tagName === 'A'); if (a?.href?.startsWith?.('magnet:')) { e.preventDefault(); e.stopImmediatePropagation(); ycMagnet(a.href); } }, true);";
@@ -131,8 +139,16 @@ struct Run {
     sent: u32,
     seen: u32,
     when: Instant,
-    /// Pictures the browser waits to hear about, by their session.
+    /// Pictures the browser waits to hear about, by their session, and when it last did.
     frames: VecDeque<(String, i64)>,
+    heard: Instant,
+    /// The newest that did not go yet.
+    waiting: Option<([u16; 2], Vec<u8>)>,
+    /// A finger moves the page: its pictures are light until [`SETTLED`].
+    light: bool,
+    touched: Instant,
+    /// The phone looks.
+    films: bool,
     told: Value,
     /// Where the tab goes once it is there.
     first: Option<Value>,
@@ -162,6 +178,12 @@ impl Run {
                 // Nobody at the Mac hears it.
                 "--mute-audio".into(),
                 "--disable-background-mode".into(),
+                // It is never in front: that is no reason to go slow.
+                "--disable-renderer-backgrounding".into(),
+                "--disable-backgrounding-occluded-windows".into(),
+                "--disable-background-timer-throttling".into(),
+                // It looks for televisions in the user's network, and macOS asks the user about it.
+                "--disable-features=MediaRouter,DialMediaRouteProvider,GlobalMediaControlsCastStartStop".into(),
                 "--force-device-scale-factor=2".into(),
                 "about:blank".into(),
             ],
@@ -189,6 +211,11 @@ impl Run {
             seen: 0,
             when: Instant::now(),
             frames: VecDeque::new(),
+            heard: Instant::now(),
+            waiting: None,
+            light: false,
+            touched: Instant::now(),
+            films: true,
             told: Value::Null,
             first: None,
             over: false,
@@ -209,7 +236,9 @@ impl Run {
 
     fn go(&mut self, orders: &Receiver<In>) {
         loop {
-            match orders.recv_timeout(Duration::from_millis(500)) {
+            let soon = self.light || self.waiting.is_some() || !self.frames.is_empty();
+            let rest = Duration::from_millis(if soon { 15 } else { 500 });
+            match orders.recv_timeout(rest) {
                 Ok(In::Chrome(said)) => self.heard(&said),
                 Ok(In::Order(order)) => self.ordered(&order),
                 Ok(In::Gone) | Err(RecvTimeoutError::Disconnected) => break,
@@ -517,11 +546,19 @@ impl Run {
 
     fn film(&mut self, session: &str, on: bool) {
         let (width, height, scale) = self.size;
+        let (scale, quality) = match self.light {
+            true => (1., 50),
+            // A computer's whole window is many more pixels than a phone's, and each picture would be as much slower.
+            false => {
+                let points = f64::from(width) * f64::from(height);
+                (scale.min((SHARP / points).sqrt()).max(1.), 62)
+            }
+        };
         let pixels = |points: u32| (f64::from(points) * scale).round() as u32;
         let (method, params) = match on {
             true => (
                 "Page.startScreencast",
-                json!({ "format": "jpeg", "quality": 62, "maxWidth": pixels(width), "maxHeight": pixels(height) }),
+                json!({ "format": "jpeg", "quality": quality, "maxWidth": pixels(width), "maxHeight": pixels(height) }),
             ),
             false => ("Page.stopScreencast", json!({})),
         };
@@ -536,6 +573,7 @@ impl Run {
             self.film(&session, false);
         }
         self.at = Some(id.to_owned());
+        self.waiting = None;
         self.tell("Target.activateTarget", json!({ "targetId": id }));
         if let Some(session) = self.shown().map(|t| t.session.clone()) {
             self.dress(&session);
@@ -550,16 +588,27 @@ impl Run {
         let Some(size) = jpeg_size(&jpeg) else {
             return;
         };
-        self.sent += 1;
-        self.when = Instant::now();
-        self.out(Out::Picture(self.sent, size, jpeg));
+        self.waiting = Some((size, jpeg));
     }
 
-    /// The browser makes its next picture once the phone has the last ones.
+    /// The newest picture goes once the phone has the last ones; the browser goes on making them meanwhile, so that it is
+    /// of now and not of when the phone fell behind.
     fn pace(&mut self) {
-        if self.sent.saturating_sub(self.seen) >= AHEAD && self.when.elapsed() < LOST {
+        if self.light && self.touched.elapsed() > SETTLED {
+            self.weigh(false);
+        }
+        let ahead = if self.light { AHEAD_LIGHT } else { AHEAD };
+        let full = self.sent.saturating_sub(self.seen) >= ahead && self.when.elapsed() < LOST;
+        if !full && let Some((size, jpeg)) = self.waiting.take() {
+            self.sent += 1;
+            self.when = Instant::now();
+            self.out(Out::Picture(self.sent, size, jpeg));
+        }
+        let every = if full { EVERY_BEHIND } else { EVERY };
+        if self.frames.is_empty() || self.heard.elapsed() < every {
             return;
         }
+        self.heard = Instant::now();
         while let Some((session, frame)) = self.frames.pop_front() {
             let it = json!({ "sessionId": frame });
             self.ask(
@@ -568,6 +617,20 @@ impl Run {
                 Some(&session),
                 Asked::Nothing,
             );
+        }
+    }
+
+    /// Light pictures from here on, or sharp ones.
+    fn weigh(&mut self, light: bool) {
+        if self.light == light {
+            return;
+        }
+        self.light = light;
+        if self.films
+            && let Some(session) = self.shown().map(|t| t.session.clone())
+        {
+            self.film(&session, false);
+            self.film(&session, true);
         }
     }
 
@@ -612,6 +675,7 @@ impl Run {
                 (of(1) as u32).clamp(200, 1600),
                 of(2).clamp(1., 2.),
             );
+            self.films = true;
             if let Some(session) = self.shown().map(|t| t.session.clone()) {
                 self.film(&session, false);
                 self.dress(&session);
@@ -619,10 +683,12 @@ impl Run {
             }
         }
         // Nobody looks: no pictures are made until a size comes again.
-        if order["away"] == true
-            && let Some(session) = self.shown().map(|t| t.session.clone())
-        {
-            self.film(&session, false);
+        if order["away"] == true {
+            self.films = false;
+            self.waiting = None;
+            if let Some(session) = self.shown().map(|t| t.session.clone()) {
+                self.film(&session, false);
+            }
         }
         // A phone that came back: it has nothing of what it was told before.
         if order["hello"] == true {
@@ -727,6 +793,10 @@ impl Run {
             .collect();
         let it = json!({ "type": kind, "touchPoints": points });
         self.page("Input.dispatchTouchEvent", it, Asked::Nothing);
+        self.touched = Instant::now();
+        if kind == "touchMove" {
+            self.weigh(true);
+        }
         if kind == "touchEnd" {
             // Whether what it touched takes text, once the page knows of it.
             const TYPES: &str = "new Promise((ok) => setTimeout(() => { let e = document.activeElement; while (e?.shadowRoot?.activeElement) e = e.shadowRoot.activeElement; ok(!!e && (e.isContentEditable || e.tagName === 'TEXTAREA' || e.tagName === 'IFRAME' || e.tagName === 'INPUT' && !/^(button|checkbox|radio|submit|reset|file|image|range|color)$/.test(e.type))); }, 120))";

@@ -8,6 +8,7 @@ use eframe::egui;
 use futures_util::{SinkExt, StreamExt};
 use honeydew_audio::tap::BROWSER;
 use serde_json::{Value, json};
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::oneshot;
@@ -239,10 +240,14 @@ async fn serve(
     guest: &mut Guest,
     errands: Option<&Errands>,
 ) -> Result<bool, Error> {
-    let (socket, _) = tokio_tungstenite::connect_async(url).await?;
+    let (socket, _) = tokio_tungstenite::connect_async_with_config(url, None, true).await?;
+    #[cfg(unix)]
+    hold_little(socket.get_ref());
     let (mut send, mut receive) = socket.split();
     let mut tick = tokio::time::interval(Duration::from_millis(250));
     let mut told = None;
+    // What goes to the phone: its sound before anything else, however much there is of the rest.
+    let (mut sounds, mut rest) = (VecDeque::new(), VecDeque::new());
     let (mut pinged, mut heard) = (Instant::now(), Instant::now());
     loop {
         tokio::select! {
@@ -303,8 +308,17 @@ async fn serve(
                 }
             }
             Some(shown) = out.recv() => {
-                if guest.away.is_none() {
-                    send.send(shown).await?;
+                line_up(shown, &mut sounds, &mut rest);
+            }
+            () = std::future::ready(()), if !(sounds.is_empty() && rest.is_empty()) => {
+                while let Ok(more) = out.try_recv() {
+                    line_up(more, &mut sounds, &mut rest);
+                }
+                if guest.away.is_some() {
+                    sounds.clear();
+                    rest.clear();
+                } else if let Some(next) = sounds.pop_front().or_else(|| rest.pop_front()) {
+                    send.send(next).await?;
                 }
             }
             _ = tick.tick() => {
@@ -335,6 +349,33 @@ async fn serve(
                 }
             }
         }
+    }
+}
+
+fn line_up(message: Message, sounds: &mut VecDeque<Message>, rest: &mut VecDeque<Message>) {
+    let sound =
+        matches!(&message, Message::Binary(b) if b.first() == Some(&honeydew_stage::wire::SOUND));
+    if sound { sounds } else { rest }.push_back(message);
+}
+
+/// The system keeps little of what waits to leave: pictures already in its hands would go before any sound.
+#[cfg(unix)]
+fn hold_little(line: &tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>) {
+    use std::os::fd::AsRawFd;
+    let line = match line {
+        tokio_tungstenite::MaybeTlsStream::Plain(line) => line,
+        tokio_tungstenite::MaybeTlsStream::Rustls(line) => line.get_ref().0,
+        _ => return,
+    };
+    let much: libc::c_int = 96 * 1024;
+    unsafe {
+        libc::setsockopt(
+            line.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_SNDBUF,
+            (&raw const much).cast(),
+            size_of_val(&much) as libc::socklen_t,
+        );
     }
 }
 

@@ -80,8 +80,9 @@ globalThis.ycMacFiles = (() => {
       }).join("");
       const files = on.files.map((f) => `<button class="row" data-do="file" data-name="${esc(f.name)}">${svg(I.box)}<span><b>${esc(f.name)}</b><small>${size(f.size)}</small></span>${svg(I.next, 18)}</button>`).join("");
       return `${head("Descargas en tu Mac", "close")}<div class="scroll">
-        <button class="big" data-do="web" ${mac.here ? "" : "disabled"}>${svg(I.globe)}Abrir el navegador de tu Mac</button>
-        <div class="pair"><button class="big soft" data-do="link" ${mac.here ? "" : "disabled"}>${svg(I.link)}Pegar un link</button><button class="big soft" data-do="send" ${mac.here && !upload ? "" : "disabled"}>${svg(I.up)}${upload ? `${upload.done}%` : "Subir un archivo"}</button></div>
+        <button class="big" data-do="link" ${mac.here ? "" : "disabled"}>${svg(I.link)}Pegar un link</button>
+        <p class="dim">Búscalo en el navegador de tu cel, copia el link de la descarga y pégalo aquí.</p>
+        <div class="pair"><button class="big soft" data-do="web" ${mac.here ? "" : "disabled"}>${svg(I.globe)}Navegador</button><button class="big soft" data-do="send" ${mac.here && !upload ? "" : "disabled"}>${svg(I.up)}${upload ? `${upload.done}%` : "Subir un archivo"}</button></div>
         ${way ? `<h3>Bajando</h3>${way}` : ""}${files ? `<h3>En tu Mac</h3>${files}` : mac.here && !way ? '<p class="dim">Lo que bajes sale aquí y queda en tu Mac, en Descargas, YC Studio. Después lo abres, ves qué trae y lo instalas.</p>' : ""}</div>`;
     }
     function drawLook() {
@@ -149,7 +150,7 @@ globalThis.ycMacFiles = (() => {
       const $ = (s) => here.querySelector(s);
       const area = $(".view"), canvas = document.createElement("canvas"), pen = canvas.getContext("2d");
       const address = $("header input"), typer = $(".typer");
-      let shown = false, partly = null, drawing = Promise.resolve(), many = 0, sized = "", timer = 0, hide = 0;
+      let shown = false, partly = null, newest = 0, drawing = Promise.resolve(), many = 0, stuck = 0, sized = "", timer = 0, hide = 0;
       const fit = (force = false) => {
         const now = [Math.round(area.clientWidth), Math.round(area.clientHeight), Math.min(2, devicePixelRatio)];
         if (!force && sized === String(now)) return;
@@ -217,6 +218,10 @@ globalThis.ycMacFiles = (() => {
           Object.assign(on, { tabs: now.tabs, at: now.at, downloads: now.downloads });
           if (document.activeElement !== address) address.value = !tab || tab.url === "about:blank" ? "" : tab.url.replace(/^https?:\/\/(www\.)?/, "");
           $(".loading").hidden = !now.loading;
+          // A page that asks whether a person is there asks for ever here: this Chrome is driven by a program, and says so.
+          const asks = /^(just a moment|un momento|performing security|attention required)/i.test(tab?.title ?? "");
+          if (!asks) clearTimeout(stuck), (stuck = 0);
+          else stuck ||= setTimeout(() => over('<h2>Esta página no deja pasar a este navegador</h2><p>Pide comprobar que eres una persona y aquí se queda dando vueltas. Ábrela en el navegador normal de tu cel, copia el link de la descarga y pégalo aquí, o sube el archivo.</p><button class="big" data-do="list">Ir a pegar el link</button>'), 12_000);
           $('[data-do="wback"]').disabled = !now.back;
           $('[data-do="wnext"]').disabled = !now.forward;
           $(".tabs b").textContent = now.tabs.length;
@@ -239,7 +244,10 @@ globalThis.ycMacFiles = (() => {
           const jpeg = new Blob(partly.parts, { type: "image/jpeg" });
           const [w, h] = [v.getUint16(6, true), v.getUint16(8, true)];
           partly = null;
+          newest = it;
+          browse({ seen: it });
           drawing = drawing.then(async () => {
+            if (it !== newest) return;
             try {
               const image = await createImageBitmap(jpeg);
               if (canvas.width !== w || canvas.height !== h) [canvas.width, canvas.height] = [w, h];
@@ -247,11 +255,11 @@ globalThis.ycMacFiles = (() => {
               image.close();
               if (!shown) { shown = true; $(".view p")?.remove(); area.prepend(canvas); }
             } catch {}
-            browse({ seen: it });
           });
         },
         end() {
           clearTimeout(timer);
+          clearTimeout(stuck);
           clearTimeout(hide);
           clearTimeout(moved);
           resized.disconnect();

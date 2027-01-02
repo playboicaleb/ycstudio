@@ -18,10 +18,12 @@ globalThis.ycMacWindow = (() => {
     @media (orientation: landscape) and (max-height: 500px) { #mw { flex-direction: row; } #mw header { flex-direction: column; padding: 10px; } #mw header div { display: none; } #mw .keys { display: none; } }`;
   let root = null, close = () => {};
 
-  // The Mac's sound: each block goes after the last, a little ahead so that the network's hiccups are not heard.
+  // The Mac's sound: each block goes after the last, as far ahead as this network's hiccups ask for, so that they are not
+  // heard. At the Mac's own rate: blocks turned into another one by one click where they meet.
+  const AHEAD = 0.12, MORE = 0.07, MOST_AHEAD = 0.45;
   function player() {
-    const ctx = new (globalThis.AudioContext ?? globalThis.webkitAudioContext)({ latencyHint: "interactive" });
-    let next = 0;
+    const ctx = new (globalThis.AudioContext ?? globalThis.webkitAudioContext)({ latencyHint: "interactive", sampleRate: 48000 });
+    let next = 0, ahead = AHEAD, skips = false;
     return {
       wake: () => ctx.state !== "running" && ctx.resume().catch(() => {}),
       play(bytes) {
@@ -32,9 +34,17 @@ globalThis.ycMacWindow = (() => {
           const to = block.getChannelData(side);
           for (let i = 0; i < frames; i++) to[i] = view.getInt16(4 + i * 4 + side * 2, true) / 32768;
         }
-        // Late: start again a little ahead. Far ahead: a stall let go all at once, which would stay as a delay.
-        if (next < ctx.currentTime + 0.005) next = ctx.currentTime + 0.08;
-        else if (next > ctx.currentTime + 0.4) return;
+        const now = ctx.currentTime;
+        if (next < now + 0.005) {
+          // Late in the middle of a sound, and not the first after a silence: from now on further ahead.
+          if (next && now - next < 0.4) ahead = Math.min(MOST_AHEAD, ahead + MORE);
+          next = Math.ceil((now + ahead) * ctx.sampleRate) / ctx.sampleRate;
+          skips = false;
+        }
+        // Far ahead: a stall let go all at once, which would stay as a delay. One cut, and not one a block.
+        if (next > now + ahead + 0.5) skips = true;
+        else if (next <= now + ahead) skips = false;
+        if (skips) return;
         const from = ctx.createBufferSource();
         from.buffer = block;
         from.connect(ctx.destination);
@@ -154,7 +164,7 @@ globalThis.ycMacWindow = (() => {
       if (partly?.number !== number) partly = { number, parts: [] };
       partly.parts[part] = bytes.subarray(18);
       if (partly.parts.filter(Boolean).length < of) return;
-      const [x, y, , , w, h] = [0, 1, 2, 3, 4, 5].map((i) => v.getUint16(6 + i * 2, true));
+      const [x, y, wide, tall, w, h] = [0, 1, 2, 3, 4, 5].map((i) => v.getUint16(6 + i * 2, true));
       const jpeg = new Blob(partly.parts, { type: "image/jpeg" });
       partly = null;
       drawing = drawing.then(async () => {
@@ -165,7 +175,7 @@ globalThis.ycMacWindow = (() => {
             [canvas.width, canvas.height] = [w, h];
             place();
           }
-          pen.drawImage(image, x, y);
+          pen.drawImage(image, x, y, wide, tall); // a light one is half as large
           image.close();
           if (!shown) { $(".view p")?.remove(); view.append(canvas); place(); tell("Desde tu Mac, en vivo", true); }
           shown = number;
@@ -394,7 +404,7 @@ globalThis.ycMacWindow = (() => {
     if (mac ? mac.paired : ycMac.paired || ycFriendMac.paired) return begin();
     // The first time in this browser.
     const form = document.createElement("form");
-    form.innerHTML = `<p>Para abrir su ventana hace falta tu Mac. Solo la primera vez: en la Mac, abre YC Studio, toca Conectar a Discord y luego Usar desde el navegador. Si un amigo te comparte la suya, pídele su código. Escríbelo aquí.</p><input placeholder="Código" maxlength="9" autocapitalize="characters" autocomplete="off" aria-label="Código de la Mac"><button>Unir con mi Mac</button>`;
+    form.innerHTML = `<p>Para abrir su ventana hace falta tu Mac. Solo la primera vez: en la Mac, abre YC Studio, toca Conectar mi cel y luego Mostrar un código. Si un amigo te comparte la suya, pídele su código. Escríbelo aquí.</p><input placeholder="Código" maxlength="9" autocapitalize="characters" autocomplete="off" aria-label="Código de la Mac"><button>Unir con mi Mac</button>`;
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
       try {

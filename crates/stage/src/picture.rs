@@ -12,6 +12,16 @@ pub struct Picture {
 /// Left, top, width and height, in pixels.
 pub type Area = [usize; 4];
 
+/// The least area holding both.
+pub fn both(a: Area, b: Area) -> Area {
+    let (left, top) = (a[0].min(b[0]), a[1].min(b[1]));
+    let (right, bottom) = (
+        (a[0] + a[2]).max(b[0] + b[2]),
+        (a[1] + a[3]).max(b[1] + b[3]),
+    );
+    [left, top, right - left, bottom - top]
+}
+
 impl Picture {
     fn line(&self, y: usize) -> &[u8] {
         &self.bytes[y * self.row..][..self.width * 4]
@@ -56,6 +66,29 @@ impl Picture {
                 }
             }
         }
+    }
+
+    /// `area` of it at half its size, as a JPEG: a quarter of the pixels, for while a finger moves something.
+    pub fn light(&self, [left, top, width, height]: Area, quality: u8) -> Option<Vec<u8>> {
+        let (wide, tall) = (width.div_ceil(2), height.div_ceil(2));
+        let mut half = Picture {
+            width: wide,
+            height: tall,
+            row: wide * 4,
+            bytes: Vec::with_capacity(wide * tall * 4),
+        };
+        for y in 0..tall {
+            let line = |y: usize| &self.line(top + y.min(height - 1))[left * 4..][..width * 4];
+            let (up, down) = (line(y * 2), line(y * 2 + 1));
+            for x in 0..wide {
+                let (a, b) = (x * 2 * 4, (x * 2 + 1).min(width - 1) * 4);
+                half.bytes.extend((0..4).map(|i| {
+                    let all = [up[a + i], up[b + i], down[a + i], down[b + i]];
+                    (all.iter().map(|&p| u32::from(p)).sum::<u32>() / 4) as u8
+                }));
+            }
+        }
+        half.jpeg([0, 0, wide, tall], quality)
     }
 
     /// `area` of it as a JPEG.
@@ -112,6 +145,11 @@ mod tests {
         now.bytes[2 * 22 + 4] = 1;
         assert_eq!(now.changed(&was), Some([1, 1, 3, 2]));
         assert_eq!(now.changed(&Picture::default()), Some([0, 0, 5, 4]));
+        assert!(
+            now.light([1, 1, 3, 2], 75)
+                .unwrap()
+                .starts_with(&[0xFF, 0xD8])
+        );
         assert!(
             now.jpeg([1, 1, 3, 2], 75)
                 .unwrap()

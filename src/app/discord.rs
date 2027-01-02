@@ -155,6 +155,8 @@ pub(super) struct Discord {
     /// The plugins there were when the phone installed some, until the new ones are found.
     scan: Option<std::collections::HashSet<String>>,
     pub(super) open: bool,
+    /// The sheet with the code for a phone.
+    phone: bool,
     /// The token field, cleared once stored.
     typed: String,
 }
@@ -306,10 +308,14 @@ impl Discord {
     /// Returns whether it was pressed.
     pub(super) fn button(&mut self, ui: &mut egui::Ui) -> bool {
         let text = if self.live() {
-            "En vivo en Discord"
+            "En vivo ahora"
         } else {
-            "Conectar a Discord"
+            "En vivo con amigos"
         };
+        if ui.button("Conectar mi cel").clicked() {
+            self.phone = true;
+            return true;
+        }
         let pressed = ui.button(text).clicked();
         if pressed {
             self.press(ui.ctx());
@@ -326,10 +332,16 @@ impl Discord {
         self.friends.open = true;
     }
 
+    /// `Conectar mi cel`.
+    #[cfg(target_os = "macos")]
+    pub(super) fn phone(&mut self) {
+        self.phone = true;
+    }
+
     /// Whether one of its sheets is over the app.
     #[cfg(target_os = "macos")]
     pub(super) fn over(&self) -> bool {
-        self.open || self.friends.open
+        self.open || self.phone || self.friends.open
     }
 
     pub(super) fn press(&mut self, ctx: &egui::Context) {
@@ -811,14 +823,25 @@ impl HoneydewApp {
             });
             discord.friends.open = !(sheet.inner || sheet.should_close());
         }
+        if discord.phone {
+            let sheet = egui::Modal::new("connect the phone".into()).show(ctx, |ui| {
+                ui.set_width(380.);
+                ui.heading("Conectar mi cel");
+                ui.add_space(8.);
+                discord.phone_ui(ui);
+                ui.add_space(12.);
+                ui.button("Cerrar").clicked()
+            });
+            discord.phone = !(sheet.inner || sheet.should_close());
+        }
         if !discord.open {
             return;
         }
         let sheet = egui::Modal::new("discord".into()).show(ctx, |ui| {
             ui.set_width(380.);
-            ui.heading("Discord");
+            ui.heading("En vivo con amigos");
             ui.add_space(8.);
-            discord.sheet(ui);
+            discord.bot_ui(ui);
             ui.add_space(12.);
             if ui.button("Cerrar").clicked() {
                 discord.open = false;
@@ -834,12 +857,11 @@ impl HoneydewApp {
 }
 
 impl Discord {
-    fn sheet(&mut self, ui: &mut egui::Ui) {
-        self.bot_ui(ui);
-        self.browser_ui(ui);
-    }
-
     fn bot_ui(&mut self, ui: &mut egui::Ui) {
+        if matches!(self.bot.status(), Status::Off) {
+            ui.label("Tus amigos oyen tu studio mientras trabajas, en un canal de voz de Discord.");
+            ui.add_space(8.);
+        }
         match self.bot.status() {
             Status::Connecting => {
                 ui.horizontal(|ui| {
@@ -919,13 +941,13 @@ impl Discord {
         }
     }
 
-    /// `Usar desde el navegador`: a code that joins the studio in a browser to this Mac.
-    fn browser_ui(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(12.);
-        ui.separator();
+    /// A code that joins the studio in a browser, the phone's or another's, to this Mac.
+    fn phone_ui(&mut self, ui: &mut egui::Ui) {
+        ui.label("Con tu cel conectado abres los plugins de esta Mac y descargas e instalas otros desde donde estés. Es una sola vez por aparato.");
+        ui.add_space(8.);
         match self.bridge.as_ref().and_then(bridge::Bridge::code) {
             Some(Ok(code)) => {
-                ui.label("En YC Studio en el navegador toca Discord, o Plugins y + Agregar, y escribe este código. Sirve una vez, por 10 minutos.");
+                ui.label("En el cel abre YC Studio, toca Conectar mi Mac y escribe este código. Sirve una vez, por 10 minutos.");
                 ui.label(egui::RichText::new(code).monospace().size(26.));
             }
             Some(Err(message)) => {
@@ -933,7 +955,7 @@ impl Discord {
             }
             None => {}
         }
-        if ui.button("Usar desde el navegador").clicked() {
+        if ui.button("Mostrar un código").clicked() {
             bridge::Bridge::pair(&mut self.bridge, ui.ctx(), &self.bot);
         }
     }

@@ -42,6 +42,24 @@ await wait("its window", (m) => m.stage?.open);
 await wait("a picture", (m) => m instanceof Uint8Array && m[0] === 1);
 send({ window: [{ seen: 1 }, { note: [60, 0.8] }] });
 await wait("its sound, live", (m) => m instanceof Uint8Array && m[0] === 2);
+// Whether it comes without holes while a knob is moved, which sends pictures too.
+{
+  const from = performance.now();
+  let last = from, hole = 0, sound = 0, pictures = 0, bytes = 0;
+  heard.length = 0;
+  for (let i = 0; performance.now() - from < 4000; i++) {
+    send({ window: [i ? { drag: [0.5, 0.3 + (i % 20) / 50] } : { down: [0.5, 0.3] }] });
+    await new Promise((ok) => setTimeout(ok, 50));
+    for (const m of heard.splice(0)) {
+      if (!(m instanceof Uint8Array)) continue;
+      bytes += m.length;
+      if (m[0] === 2) { const now = performance.now(); hole = Math.max(hole, now - last); last = now; sound += (m.length - 5) / 192; }
+      if (m[0] === 1) { const v = new DataView(m.buffer, m.byteOffset); if (m[5] === 0) { pictures++; send({ window: [{ seen: v.getUint32(1, true) }] }); } }
+    }
+  }
+  send({ window: [{ up: [0.5, 0.5] }] });
+  console.log(`4 s with a knob moving: ${Math.round(sound)} ms of sound, longest wait ${Math.round(hole)} ms, ${pictures} pictures, ${Math.round(bytes / 1024)} KB`);
+}
 send({ window: ["keep"] });
 let long = "";
 const kept = await wait("its state", (m) => {

@@ -45,6 +45,10 @@ struct Said {
     #[serde(default)]
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     discord: bool,
+    /// `Conectar mi cel`.
+    #[serde(default)]
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    phone: bool,
     /// `Compartir mi Mac`.
     #[serde(default)]
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -330,7 +334,7 @@ impl HoneydewApp {
         if pane.page.is_none() {
             let (sent, heard) = channel();
             let wake = ctx.clone();
-            let query = format!("?tab={}&into=1&all=1&one=1", name_of(tab));
+            let query = format!("?tab={}&into=1&all=1&one=1&phone=1", name_of(tab));
             let hear = move |message| {
                 let _ = sent.send(message);
                 wake.request_repaint();
@@ -433,6 +437,9 @@ impl HoneydewApp {
         }
         if said.discord {
             self.discord.press(ctx);
+        }
+        if said.phone {
+            self.discord.phone();
         }
         if said.share {
             self.discord.share();

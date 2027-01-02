@@ -16,12 +16,15 @@ globalThis.ycMacPlugins = (() => {
   let tools = null; // toast, has(name) → the categories the account has of a plugin, reload()
   let side = null; // the Mac app's own way; the relay without it
 
+  // The Mac's downloads and its browser; the Mac is paired first where it is not.
+  const files = () => (ycMac.paired ? ycMacFiles.open() : open(null, false, true));
+
   // `at`: the plugin to begin with, by its name or its uid; its categories open by themselves, or with `one` its own
   // window, where one preset is picked.
-  function open(at = null, one = false) {
+  function open(at = null, one = false, toFiles = false) {
     if (!document.getElementById("mc-css")) document.head.append(Object.assign(document.createElement("style"), { id: "mc-css", textContent: CSS }));
     // Theirs first; the one a friend shares has only windows to open.
-    let mac = side ?? (ycMac.paired || !ycFriendMac.paired ? ycMac : ycFriendMac);
+    let mac = side ?? (toFiles || ycMac.paired || !ycFriendMac.paired ? ycMac : ycFriendMac);
     const shared = () => mac === ycFriendMac;
     let list = null, recording = null, begun = false, says = "", query = "", asked = null, lone = null, cats = null, late = 0, again = 0;
     const picked = new Set(), opened = new Set();
@@ -181,7 +184,7 @@ globalThis.ycMacPlugins = (() => {
       else rows();
     }
     function pairing() {
-      s.body.innerHTML = `${note("Solo la primera vez: en la Mac abre YC Studio, toca Conectar a Discord y luego Usar desde el navegador. Si un amigo te comparte la suya, pídele su código. Escríbelo aquí.")}<form><input class="pn-in" placeholder="Código" maxlength="9" autocomplete="off" aria-label="Código"><p class="pn-dim err"></p><button class="pn-main">Unir con mi Mac</button></form>`;
+      s.body.innerHTML = `${note("Solo la primera vez: en la Mac abre YC Studio, toca Conectar mi cel y luego Mostrar un código. Si un amigo te comparte la suya, pídele su código. Escríbelo aquí.")}<form><input class="pn-in" placeholder="Código" maxlength="9" autocomplete="off" aria-label="Código"><p class="pn-dim err"></p><button class="pn-main">Unir con mi Mac</button></form>`;
       s.body.querySelector("form").addEventListener("submit", async (e) => {
         e.preventDefault();
         const go = s.body.querySelector("form button");
@@ -191,6 +194,10 @@ globalThis.ycMacPlugins = (() => {
           await mac.pair(s.body.querySelector("input").value);
           // The code says whose Mac it is of.
           if (!side) mac = ycMac.paired && !own ? ycMac : ycFriendMac.paired ? ycFriendMac : ycMac;
+          if (toFiles && ycMac.paired) {
+            s.close();
+            return ycMacFiles.open();
+          }
           connect();
         } catch (why) {
           s.body.querySelector(".err").textContent = why.message;
@@ -250,6 +257,7 @@ globalThis.ycMacPlugins = (() => {
   return {
     start(given) { tools = given; },
     open,
+    files,
     // In the Mac app: `send` gives it a message, and what it says comes back in `said`.
     inMac(send) {
       side = { paired: true, get here() { return !!hooks; }, send, open(to) { hooks = to; queueMicrotask(() => hooks?.here(true)); }, close() { hooks = null; } };

@@ -12,8 +12,8 @@ pub const PICTURE: u8 = 1;
 /// The rate (4 bytes) and 16-bit stereo.
 pub const SOUND: u8 = 2;
 const MOST: usize = 1 << 28;
-/// The relay takes no message over 64 KB.
-const PART: usize = 48 * 1024;
+/// The relay takes no message over 64 KB; smaller, so that a sound does not wait behind one.
+const PART: usize = 12 * 1024;
 
 /// A plugin to open: `format` as `os_host::Format::as_str` has it.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

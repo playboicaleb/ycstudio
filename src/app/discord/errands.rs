@@ -28,7 +28,7 @@ use crate::app::cloud::Ask;
 /// A part of a picture of the browser, beside the windows' kinds (`honeydew_stage::wire`) and the recording's.
 const PAGE: u8 = 4;
 /// The relay takes no message over 64 KB.
-const PART: usize = 48 * 1024;
+const PART: usize = 16 * 1024;
 /// A phone that looks says so more often.
 const LOOKS: Duration = Duration::from_secs(25);
 /// The browser with nobody to see it and nothing to bring.

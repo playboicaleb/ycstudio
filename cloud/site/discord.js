@@ -89,8 +89,8 @@
       input.addEventListener("keydown", (e) => e.key === "Enter" && go());
       return [
         line("El sonido pasa por tu Mac, que tiene el bot. Solo la primera vez:"),
-        line("1. En la Mac, abre YC Studio y toca Conectar a Discord."),
-        line("2. Toca Usar desde el navegador y escribe aquí el código que sale."),
+        line("1. En la Mac, abre YC Studio y toca Conectar mi cel."),
+        line("2. Toca Mostrar un código y escribe aquí el código que sale."),
         input,
         button("Unir con mi Mac", go, true),
       ];
@@ -113,7 +113,7 @@
       ycMac.forget();
       show();
     });
-    return [...(state.status === "failed" ? [line(state.text)] : []), button("Conectar a Discord", start, true), forget];
+    return [line(state.status === "failed" ? state.text : "Tus amigos oyen tu studio mientras trabajas, en un canal de voz de Discord."), button("Empezar en vivo", start, true), forget];
   }
 
   function show() {
@@ -123,7 +123,7 @@
     // Not under the user's fingers while they type the code.
     const typed = sheet.querySelector("input")?.value;
     const box = sheet.firstChild;
-    box.replaceChildren(Object.assign(document.createElement("h3"), { textContent: "Discord" }));
+    box.replaceChildren(Object.assign(document.createElement("h3"), { textContent: "En vivo con amigos" }));
     if (error) box.append(Object.assign(line(error), { className: "err" }));
     box.append(...content(), button("Cerrar", close));
     const input = sheet.querySelector("input");

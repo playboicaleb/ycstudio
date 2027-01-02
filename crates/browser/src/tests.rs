@@ -109,6 +109,14 @@ fn a_phone_opens_a_page_types_and_downloads() {
                 .is_some_and(|u| u.ends_with("/hola"))
         })
     });
+    // Light while a finger moves it, and sharp once it is still.
+    let size = |is: [u16; 2]| move |o: &Out| matches!(o, Out::Picture(_, size, _) if *size == is);
+    std::thread::sleep(Duration::from_millis(600));
+    phone.order(json!({ "touch": ["start", [300, 600, 0]] }));
+    phone.order(json!({ "touch": ["move", [300, 560, 0]] }));
+    until("a light picture", &size([400, 700]));
+    phone.order(json!({ "touch": ["end"] }));
+    until("a sharp picture", &size([800, 1400]));
     tap(50, 120);
     let Out::Downloaded(path, name) = until("the download", &|o| matches!(o, Out::Downloaded(..)))
     else {

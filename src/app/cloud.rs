@@ -2219,7 +2219,7 @@ impl HoneydewApp {
         }
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         if self.discord.live() {
-            title += " · En vivo en Discord";
+            title += " · En vivo";
         }
         if title != self.cloud.title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
