@@ -25,6 +25,8 @@ const MOST: usize = 64 * 1024 * 1024;
 
 /// A part of the recording that the page asked for, beside the window's own kinds of bytes (`honeydew_stage::wire`).
 const SAMPLE: u8 = 3;
+/// A part of a preset recorded for a friend (`app/cloud/bank.rs`, [`Lent`](crate::app::cloud::bank::Lent)).
+const LENT: u8 = 4;
 /// Between two of them, so that a window goes on beside.
 const PACE: Duration = Duration::from_millis(25);
 
@@ -201,6 +203,36 @@ impl Stage {
             };
             let _ = out.send(said(&json!({ "sound": told })));
         });
+    }
+
+    /// Starts on the presets of `uid` that `pick` takes, for the account of who is at the other end.
+    pub(super) fn lend(
+        &self,
+        ctx: &eframe::egui::Context,
+        uid: &str,
+        pick: crate::app::cloud::bank::Pick,
+    ) -> Result<crate::app::cloud::bank::Lent, String> {
+        use crate::app::cloud::bank::{Lent, Sent, packed};
+        if hot() {
+            return Err("Esa Mac está muy caliente ahora. Intenta en unos minutos.".into());
+        }
+        let out = self.out.clone();
+        Lent::start(ctx, uid, pick, move |sent| match sent {
+            Sent::Told(told) => out.send(told.to_string().into()).is_ok(),
+            Sent::Preset(id, folder) => {
+                let Some((what, bytes)) = packed(id, folder) else {
+                    return false;
+                };
+                for (i, part) in bytes.chunks(PART).enumerate() {
+                    let message = [&[LENT, u8::from(i == 0)], part].concat();
+                    if out.send(message.into()).is_err() {
+                        return false;
+                    }
+                    std::thread::sleep(PACE);
+                }
+                out.send(json!({ "lent": what }).to_string().into()).is_ok()
+            }
+        })
     }
 
     /// Whether a window is open.

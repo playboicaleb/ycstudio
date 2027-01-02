@@ -26,6 +26,8 @@ globalThis.ycMacPlugins = (() => {
     // Theirs first; the one a friend shares has only windows to open.
     let mac = side ?? (toFiles || ycMac.paired || !ycFriendMac.paired ? ycMac : ycFriendMac);
     const shared = () => mac === ycFriendMac;
+    // `lends`: a friend's Mac that records for this account. `lent`: the presets of it that came, by their number.
+    let lends = false, asking = null, parts = [], lent = new Map();
     let list = null, recording = null, begun = false, says = "", query = "", asked = null, lone = null, cats = null, late = 0, again = 0;
     const picked = new Set(), opened = new Set();
     const s = sheet("Plugins de tu Mac", { tall: true, closed() {
@@ -44,11 +46,13 @@ globalThis.ycMacPlugins = (() => {
     function said(m) {
       if (m.plugins) {
         list = m.plugins;
+        lends = shared() && !!m.records && !!tools.library;
+        if (shared() && m.owner) ycMacWindow.owner = m.owner;
         clearTimeout(late);
         const p = at && (list.find((x) => x.uid === at) ?? list.find((x) => plain(x.name) === plain(at)) ?? list.find((x) => plain(x.name).startsWith(plain(at))));
         if (at && !p) says = `No encontré «${at}» en tu Mac.`;
         at = null;
-        if (p && !recording) return one ? single(p) : look(p);
+        if (p && !recording) return one ? single(p) : shared() && !lends ? windowOf(p) : look(p);
       }
       // It is opening the plugin, which may read many files: asked again until it knows.
       if (m.looking && asked?.uid === m.looking) {
@@ -57,6 +61,7 @@ globalThis.ycMacPlugins = (() => {
         again = setTimeout(() => { if (asked?.uid === m.looking && !cats && s.root.isConnected) mac.send({ do: "categories", uid: m.looking }); }, 1200);
         return;
       }
+      if (m.lent) return void keep(m.lent);
       if (m.categories && asked?.uid === m.uid) {
         clearTimeout(late);
         cats = m.categories;
@@ -65,6 +70,11 @@ globalThis.ycMacPlugins = (() => {
         if (begun && recording && !m.recording) {
           // An app from before `sending` says that it ended before the last ones are uploaded.
           says = `Listo: ${num(recording.recorded)} ${recording.recorded === 1 ? "preset" : "presets"} de «${recording.name}». ${recording.sending ? "Ya están en Plugins." : "Salen en Plugins cuando la Mac termine de subirlos."}`;
+          if (shared()) {
+            says = `Listo: ${num(lent.size)} ${lent.size === 1 ? "preset" : "presets"} de «${recording.name}» en tu cuenta.`;
+            if (lent.size && asking) Promise.resolve(tools.reload?.()).then(((of, categories) => () => ycMacWindow.offer(of, { categories }, categories.length === 1 ? `Los presets de ${categories[0]}` : `Los presets de ${categories.length} categorías`))(asking.of, asking.categories));
+            [asking, lent] = [null, new Map()];
+          }
           tools.reload?.();
           if (!s.root.isConnected && !side) mac.close();
         }
@@ -79,6 +89,24 @@ globalThis.ycMacPlugins = (() => {
       }
       draw();
     }
+    // A preset that a friend's Mac recorded for this account. It sends the next one when it is told that this one is
+    // kept, and the same again when it is told nothing.
+    async function keep({ id, name, source, category, identity, files }) {
+      const all = new Uint8Array(parts.reduce((n, b) => n + b.length, 0));
+      parts.reduce((at, b) => (all.set(b, at), at + b.length), 0);
+      parts = [];
+      if (all.length !== files.reduce((n, [, size]) => n + size, 0)) return;
+      try {
+        if (!lent.has(id)) {
+          let at = 0;
+          const made = tools.library.put({ uid: identity.replace(" ", ":"), name: source }, { name, category, files: files.map(([path, size]) => ({ path, bytes: all.slice(at, (at += size)) })) });
+          lent.set(id, made);
+          made.catch(() => lent.delete(id));
+        }
+        await lent.get(id);
+        mac.send({ do: "got", id });
+      } catch (err) { says = `No se pudo guardar ${name}: ${err.message}`; draw(); }
+    }
     // One preset, picked in the plugin's window over the song.
     function single(p) {
       mac.send({ do: "one", uid: p.uid });
@@ -91,7 +119,7 @@ globalThis.ycMacPlugins = (() => {
     }
     const alone = (p) => (side && p && tools.one?.() ? `<button class="pn-side grow" data-do="single" data-uid="${esc(p.uid)}">Mapear un preset individual</button>` : "");
     // Its own window, on the phone (mac-window.js); in the Mac app it is a click away.
-    const windowed = (p) => (side ? "" : `<button class="pn-side grow" data-do="window" data-uid="${esc(p.uid)}">Abrir su ventana</button>`);
+    const windowed = (p) => (side ? "" : `${tools.library ? `<button class="pn-side grow" data-do="window" data-pick="1" data-uid="${esc(p.uid)}">Grabar un preset individual</button>` : ""}<button class="pn-side grow" data-do="window" data-uid="${esc(p.uid)}">Abrir su ventana</button>`);
     function look(p) {
       [asked, cats, says, query, lone] = [p, null, "", "", null];
       picked.clear();
@@ -104,6 +132,7 @@ globalThis.ycMacPlugins = (() => {
       mac.open({
         here(on) { if (on) { waits(15000); mac.send({ do: "plugins" }); } else list = null; draw(); },
         said,
+        bytes(b) { if (b[0] !== 4) return; if (b[1]) parts = []; parts.push(b.subarray(2)); },
         replaced() { s.close(); tools.toast("Se conectó desde otra pestaña u otro teléfono."); },
       });
       draw();
@@ -140,13 +169,13 @@ globalThis.ycMacPlugins = (() => {
       const { name, recorded, count, at: last, stopping, leftOut, failed, sending } = recording;
       if (sending) { s.body.innerHTML = `${told}<h3>Subiendo ${esc(name)}</h3>${note(`Ya se grabaron. ${sending === 1 ? "Falta subir 1 preset" : `Faltan por subir ${num(sending)} presets`} a tu cuenta.`)}`; return; }
       const share = count ? Math.min(100, (100 * (recorded + leftOut + failed)) / count) : 0;
-      s.body.innerHTML = `${told}<h3>Mapeando ${esc(name)}</h3><p class="pn-dim">${num(recorded)}${count > recorded ? ` de ${num(count)}` : ""} ${recorded === 1 ? "preset" : "presets"}${last ? ` · ${esc(last)}` : ""}</p><div class="mc-bar" role="progressbar" aria-valuenow="${Math.round(share)}"><div style="width:${share}%"></div></div>${note("Puedes cerrar esto: la Mac sigue sola y los va subiendo.")}`;
+      s.body.innerHTML = `${told}<h3>Mapeando ${esc(name)}</h3><p class="pn-dim">${num(recorded)}${count > recorded ? ` de ${num(count)}` : ""} ${recorded === 1 ? "preset" : "presets"}${last ? ` · ${esc(last)}` : ""}</p><div class="mc-bar" role="progressbar" aria-valuenow="${Math.round(share)}"><div style="width:${share}%"></div></div>${note(shared() ? "Se guardan en tu cuenta. Puedes cerrar este menú, pero deja la página abierta hasta que termine." : "Puedes cerrar esto: la Mac sigue sola y los va subiendo.")}`;
       s.foot(`<button class="pn-side grow" data-do="stop" ${stopping ? "disabled" : ""}>${stopping ? "Deteniendo…" : "Detener"}</button>`);
     }
 
     // The categories, each in the ones it is in.
     function categories() {
-      title(`${asked.name} en tu Mac`);
+      title(`${asked.name} en ${shared() ? "la Mac de tu amigo" : "tu Mac"}`);
       const has = tools.has?.(asked.name) ?? new Map();
       s.body.innerHTML = `${note("Marca las categorías que quieres. Se agregan al mismo plugin, y lo que ya tienes no se repite.")}${cats.length > 8 ? find("Buscar categoría") : ""}<div class="rows"></div>`;
       const box = s.body.querySelector(".rows");
@@ -221,11 +250,13 @@ globalThis.ycMacPlugins = (() => {
       }
       if (what === "look") {
         const p = list.find((x) => x.uid === b.dataset.uid);
-        return shared() ? windowOf(p) : look(p);
+        return shared() && !lends ? windowOf(p) : look(p);
       }
       if (what === "single") return single(list.find((p) => p.uid === b.dataset.uid));
       if (what === "window") {
-        return windowOf(list.find((x) => x.uid === b.dataset.uid));
+        windowOf(list.find((x) => x.uid === b.dataset.uid));
+        if (b.dataset.pick) tools.toast("Elige el preset en el plugin y toca Grabar este preset", 6000);
+        return;
       }
       if (what === "stop") return mac.send({ do: "stop-recording" });
       if (what === "record") {
@@ -234,7 +265,11 @@ globalThis.ycMacPlugins = (() => {
         cats = null;
         says = "";
         waits(60000);
-        mac.send({ do: "record", uid: p.uid, categories });
+        // A friend's Mac does not know what this account has; the relay takes no message over 64 KB.
+        const had = lends ? tools.library.had(p, categories) : [];
+        while (JSON.stringify(had).length > 40_000) had.length = Math.floor(had.length / 2);
+        if (lends) [asking, lent] = [{ of: p, categories }, new Map()];
+        mac.send({ do: "record", uid: p.uid, categories, had });
         return draw();
       }
       if (what === "open") opened.has(id) ? opened.delete(id) : opened.add(id);

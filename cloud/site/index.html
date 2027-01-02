@@ -866,7 +866,7 @@
   };
 
   ycMacPlugins.start({ toast, has: ycPlugins.has, one: pluginTools.one, reload: () => state.kind === "plugins" && load(), library: {
-    toast, has: ycPlugins.recorded, see: ycPlugins.see,
+    toast, has: ycPlugins.recorded, see: ycPlugins.see, put: ycPlugins.put, had: ycPlugins.had, giveBack: ycPlugins.giveBack,
     async save(plugin, preset, sound) {
       const kept = await ycPlugins.save(plugin, preset, sound);
       if (state.kind === "plugins") await load().catch(() => {});

@@ -8,12 +8,12 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 
 use super::api::Api;
-use super::{uploads_path, waiting};
+use super::{uploads_path, waiting, waiting_in};
 use crate::app::HoneydewApp;
 use crate::app::capture::Captured;
 use crate::plugins::mapping::bank::{
@@ -49,6 +49,8 @@ pub(in crate::app) enum Ask {
         uid: String,
     },
     Stop,
+    /// A preset that was recorded for a friend is in their account ([`lend`]).
+    Got(u64),
     /// Looks for the plugins that were just installed. Never the phone's own words.
     Scan,
 }
@@ -60,6 +62,8 @@ pub(in crate::app) struct Pick {
     pub categories: Vec<String>,
     /// Only a few of each.
     pub trial: Option<usize>,
+    /// The category and name of those a friend has: their account is not this Mac's to ask.
+    pub had: Vec<(String, String)>,
 }
 
 impl Ask {
@@ -74,11 +78,13 @@ impl Ask {
                     .collect();
                 // A page from before categories says whether it is a trial.
                 let trial = categories.is_empty() && said["trial"].as_bool().unwrap_or(true);
+                let had = serde_json::from_value(said["had"].clone()).unwrap_or_default();
                 Some(Self::Record {
                     uid: uid()?,
                     pick: Pick {
                         categories,
                         trial: trial.then_some(super::TRIAL),
+                        had,
                     },
                 })
             }
@@ -101,6 +107,7 @@ impl Ask {
             }
             "one" => Some(Self::One { uid: uid()? }),
             "stop-recording" => Some(Self::Stop),
+            "got" => Some(Self::Got(said["id"].as_u64()?)),
             _ => None,
         }
     }
@@ -226,6 +233,195 @@ impl Drop for Banking {
     }
 }
 
+/// How long a friend's page may take to keep a preset before it is sent again, and before the rest is given up.
+const AGAIN: Duration = Duration::from_secs(20);
+const GIVEN_UP: Duration = Duration::from_secs(300);
+
+/// Presets of this Mac recorded for a friend's own account, which their page puts them in as they come. Dropped, it is
+/// stopped.
+pub(in crate::app) struct Lent {
+    stop: Arc<AtomicBool>,
+    got: Sender<u64>,
+    thread: std::thread::JoinHandle<()>,
+}
+
+impl Drop for Lent {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// What a friend's page is sent: a recorded preset, or how far the recording is.
+pub(in crate::app) enum Sent<'a> {
+    Preset(u64, &'a Path),
+    Told(serde_json::Value),
+}
+
+impl Lent {
+    /// Starts on what `pick` takes of `uid`. `send` says whether there is somebody to send to at all.
+    pub(in crate::app) fn start(
+        ctx: &egui::Context,
+        uid: &str,
+        pick: Pick,
+        send: impl FnMut(Sent) -> bool + Send + 'static,
+    ) -> Result<Self, String> {
+        let installed = Installed::of(uid)?;
+        let (open, name) = (installed.opens[0].clone(), installed.name.clone());
+        Self::of(ctx, open, name, Presets::Of(installed), pick, send)
+    }
+
+    fn of(
+        ctx: &egui::Context,
+        open: Open,
+        name: String,
+        presets: Presets,
+        pick: Pick,
+        mut send: impl FnMut(Sent) -> bool + Send + 'static,
+    ) -> Result<Self, String> {
+        static NUMBER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let number = NUMBER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("yc-lent-{}-{number}", std::process::id()));
+        let program = std::env::current_exe().map_err(|e| e.to_string())?;
+        let (tell, told) = channel();
+        let (got, gets) = channel();
+        let progress = Arc::new(Mutex::new(Progress::default()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let work = Work {
+            program,
+            open,
+            name: name.clone(),
+            presets,
+            pick,
+            account: None,
+            list: dir.join("list.jsonl"),
+            uploads: dir.join("presets"),
+            progress: progress.clone(),
+            stop: stop.clone(),
+            tell,
+            ctx: ctx.clone(),
+        };
+        std::thread::Builder::new()
+            .name("lent bank".into())
+            .spawn(move || work.run())
+            .map_err(|e| e.to_string())?;
+        let stopped = stop.clone();
+        let thread = std::thread::spawn(move || {
+            let now = |sending: Option<usize>| {
+                let mut now = progress.lock().map(|p| p.told(&name)).unwrap_or_default();
+                now["stopping"] = stopped.load(Ordering::Relaxed).into();
+                if let Some(left) = sending {
+                    now["sending"] = left.into();
+                }
+                now
+            };
+            let mut lend = Lending::default();
+            let why = lend.run(&told, &gets, &mut send, &now, &stopped);
+            stopped.store(true, Ordering::Relaxed);
+            let mut last = serde_json::json!({ "recording": null });
+            if let Some(why) = why {
+                last["refused"] = why.into();
+            }
+            send(Sent::Told(last));
+            // The recorder writes in it until it has stopped.
+            while told.recv().is_ok() {}
+            let _ = std::fs::remove_dir_all(&dir);
+        });
+        Ok(Self { stop, got, thread })
+    }
+
+    pub(in crate::app) fn got(&self, id: u64) {
+        let _ = self.got.send(id);
+    }
+
+    pub(in crate::app) fn stop(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+
+    pub(in crate::app) fn ended(&self) -> bool {
+        self.thread.is_finished()
+    }
+}
+
+/// The presets recorded for a friend that are not in their account yet, the first one on its way.
+#[derive(Default)]
+struct Lending {
+    left: std::collections::VecDeque<(u64, PathBuf)>,
+    count: u64,
+    /// When the first was sent for the first time, and the last time.
+    sent: Option<(Instant, Instant)>,
+}
+
+impl Lending {
+    /// Until all of it is there; why not, if so.
+    fn run(
+        &mut self,
+        told: &Receiver<Told>,
+        gets: &Receiver<u64>,
+        send: &mut dyn FnMut(Sent) -> bool,
+        now: &dyn Fn(Option<usize>) -> serde_json::Value,
+        stop: &AtomicBool,
+    ) -> Option<String> {
+        let (mut ended, mut said) = (None, None);
+        loop {
+            while ended.is_none() {
+                match told.try_recv() {
+                    Ok(Told::Kept(folder)) => {
+                        self.count += 1;
+                        self.left.push_back((self.count, folder));
+                    }
+                    Ok(Told::Ended(how)) => ended = Some(how.err()),
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => ended = Some(Some("Se interrumpió".into())),
+                }
+            }
+            while let Ok(id) = gets.try_recv() {
+                if self.left.front().is_some_and(|(first, _)| *first == id) {
+                    let _ = std::fs::remove_dir_all(self.left.pop_front().unwrap().1);
+                    self.sent = None;
+                }
+            }
+            if let (Some(why), true) = (&ended, self.left.is_empty()) {
+                return why.clone();
+            }
+            let telling = now(ended.is_some().then_some(self.left.len()));
+            let late = self.sent.is_some_and(|(_, last)| last.elapsed() > AGAIN);
+            if (said.as_ref() != Some(&telling) || late)
+                && !send(Sent::Told(serde_json::json!({ "recording": telling })))
+            {
+                return Some("Se perdió la conexión".into());
+            }
+            said = Some(telling);
+            if let Some((id, folder)) = self.left.front()
+                && (self.sent.is_none() || late)
+            {
+                let first = self.sent.map_or_else(Instant::now, |(first, _)| first);
+                if first.elapsed() > GIVEN_UP || !send(Sent::Preset(*id, folder)) {
+                    stop.store(true, Ordering::Relaxed);
+                    return Some("Se perdió la conexión".into());
+                }
+                self.sent = Some((first, Instant::now()));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
+/// A preset that waits in `folder` as a friend's page takes it: what it is, and its files one after another.
+pub(in crate::app) fn packed(id: u64, folder: &Path) -> Option<(serde_json::Value, Vec<u8>)> {
+    let about = std::fs::read(folder.join(super::ABOUT)).ok()?;
+    let about: serde_json::Value = serde_json::from_slice(&about).ok()?;
+    let (mut all, mut files) = (Vec::new(), Vec::new());
+    for (i, name) in about[4].as_array()?.iter().enumerate() {
+        let bytes = std::fs::read(folder.join(i.to_string())).ok()?;
+        files.push(serde_json::json!([name, bytes.len()]));
+        all.extend(bytes);
+    }
+    let what = serde_json::json!({
+        "id": id, "name": about[0], "source": about[1], "category": about[5], "identity": about[7], "files": files,
+    });
+    Some((what, all))
+}
+
 /// The plugins of this Mac that a browser may open.
 pub(in crate::app) fn listed() -> serde_json::Value {
     serde_json::json!({ "plugins": instruments() })
@@ -267,7 +463,7 @@ impl HoneydewApp {
                 None
             }
             // The bridge's own (`app/discord/stage.rs`).
-            Ask::Sound(_) | Ask::Window { .. } | Ask::Scan => None,
+            Ask::Sound(_) | Ask::Window { .. } | Ask::Got(_) | Ask::Scan => None,
             Ask::Stop => {
                 self.stop_bank();
                 None
@@ -531,6 +727,13 @@ impl Work {
                             .map(|(c, n)| (cleaned_category(&c), cleaned(&n))),
                     )
                     .collect::<HashSet<_>>()
+            })
+            .or_else(|| {
+                let had = self.pick.had.iter();
+                (!self.pick.had.is_empty()).then(|| {
+                    had.map(|(c, n)| (cleaned_category(c), cleaned(n)))
+                        .collect()
+                })
             });
         let had = |p: &Named| has.as_ref().is_some_and(|has| has.contains(&key(p)));
         let done: Vec<Entry> = (list.values())
@@ -566,7 +769,7 @@ impl Work {
                 }
             }
             list.insert(entry.preset.clone(), entry);
-            while waiting().len() >= WAITING && !self.stopped() {
+            while waiting_in(&self.uploads).len() >= WAITING && !self.stopped() {
                 std::thread::sleep(Duration::from_millis(500));
             }
             !self.stopped()
@@ -709,6 +912,58 @@ mod tests {
         assert_eq!(read.len(), 2);
         let air = entry("Air", Status::Recorded);
         assert_eq!(read[&air.preset], air);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_friends_presets_are_sent_one_by_one_until_they_are_kept() {
+        let dir = std::env::temp_dir().join(format!("yc-lending-{}", std::process::id()));
+        let keep = |name: &str| {
+            let open = Open {
+                format: "vst2".into(),
+                path: PathBuf::new(),
+                id: "1".into(),
+                state: Vec::new(),
+                presets: Vec::new(),
+            };
+            let recorded = Recorded {
+                preset: entry(name, Status::Recorded).preset,
+                text: "sfz".into(),
+                sample: vec![1, 2],
+            };
+            captured("Purity", &open, recorded).keep(&dir).unwrap()
+        };
+        let (tell, told) = channel();
+        for name in ["Air", "Warm"] {
+            tell.send(Told::Kept(keep(name))).unwrap();
+        }
+        tell.send(Told::Ended(Ok(()))).unwrap();
+        let (got, gets) = channel();
+        let (mut names, mut left) = (Vec::new(), Vec::new());
+        let mut send = |sent: Sent| {
+            match sent {
+                Sent::Preset(id, folder) => {
+                    let (what, bytes) = packed(id, folder).unwrap();
+                    assert_eq!(bytes, b"sfz\x01\x02");
+                    assert_eq!(what["files"][0][1], 3);
+                    assert_eq!(what["category"], "Pads");
+                    assert_eq!(what["identity"], "vst2 1");
+                    names.push(what["name"].as_str().unwrap().to_owned());
+                    // One that comes late, of another, changes nothing.
+                    got.send(id + 7).unwrap();
+                    got.send(id).unwrap();
+                }
+                Sent::Told(told) => left.push(told["recording"]["sending"].as_u64()),
+            }
+            true
+        };
+        let now = |sending: Option<usize>| serde_json::json!({ "sending": sending });
+        let stop = AtomicBool::new(false);
+        let why = Lending::default().run(&told, &gets, &mut send, &now, &stop);
+        assert_eq!(why, None);
+        assert_eq!(names, ["Air", "Warm"]);
+        assert_eq!(left, [Some(2), Some(1)]);
+        assert_eq!(waiting_in(&dir), Vec::<PathBuf>::new());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

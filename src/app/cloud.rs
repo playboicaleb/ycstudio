@@ -287,7 +287,11 @@ fn opening() -> String {
 
 /// The folders that wait there, the oldest first.
 fn waiting() -> Vec<PathBuf> {
-    let list = uploads_path().and_then(|dir| std::fs::read_dir(dir).ok());
+    uploads_path().map_or_else(Vec::new, |dir| waiting_in(&dir))
+}
+
+fn waiting_in(dir: &Path) -> Vec<PathBuf> {
+    let list = std::fs::read_dir(dir).ok();
     let mut list: Vec<_> = (list.into_iter().flatten().flatten())
         .map(|entry| entry.path())
         .filter(|path| path.join(ABOUT).is_file())
@@ -765,6 +769,11 @@ impl Cloud {
     }
 
     /// Uploads what waits in `folder` ([`Captured::keep`]) in its turn.
+    /// Who is signed in.
+    pub(super) fn account(&self) -> &str {
+        &self.account
+    }
+
     fn upload_kept(&mut self, folder: PathBuf) {
         if !self.uploads.contains(&folder) {
             self.uploads.push_back(folder);

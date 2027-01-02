@@ -26,6 +26,7 @@ mod errands;
 mod friends;
 mod stage;
 use super::cloud::Ask;
+use super::cloud::bank::Lent;
 
 const DEVELOPERS: &str = "https://discord.com/developers/applications";
 /// View Channel, Connect and Speak.
@@ -727,17 +728,49 @@ impl HoneydewApp {
         }
     }
 
-    fn browser_asks(&mut self, ctx: &egui::Context) {
-        for bridge in self.discord.friends.bridges() {
+    fn friends_ask(&mut self, ctx: &egui::Context) {
+        let mut friends = std::mem::take(&mut self.discord.friends);
+        let mut recording = friends.recording() || self.bank_told().is_some();
+        for friend in friends.each() {
+            let bridge = &friend.bridge;
             for ask in bridge.asked() {
                 match ask {
                     Ask::Window { uid, song } => bridge.window(&uid, song),
                     Ask::Sound(song) => bridge.sound(&song),
-                    Ask::Plugins => bridge.answer(crate::app::cloud::bank::listed()),
+                    Ask::Plugins => {
+                        let mut listed = crate::app::cloud::bank::listed();
+                        // Whom they may share with what they record here.
+                        listed["owner"] = self.cloud.account().into();
+                        listed["records"] = true.into();
+                        bridge.answer(listed);
+                    }
+                    Ask::Categories { .. } => {
+                        if let Some(answer) = self.bank_asked(ctx, ask) {
+                            bridge.answer(answer);
+                        }
+                    }
+                    Ask::Record { .. } if recording => bridge.answer(serde_json::json!({
+                        "refused": "Esa Mac ya está grabando un plugin. Intenta cuando termine."
+                    })),
+                    Ask::Record { uid, pick } => match bridge.stage.lend(ctx, &uid, pick) {
+                        Ok(lent) => {
+                            friend.lent = Some(lent);
+                            recording = true;
+                        }
+                        Err(why) => bridge.answer(serde_json::json!({ "refused": why })),
+                    },
+                    Ask::Got(id) => friend.lent.iter().for_each(|l| l.got(id)),
+                    // Their own, never the user's.
+                    Ask::Stop => friend.lent.iter().for_each(Lent::stop),
                     _ => {}
                 }
             }
         }
+        self.discord.friends = friends;
+    }
+
+    fn browser_asks(&mut self, ctx: &egui::Context) {
+        self.friends_ask(ctx);
         let Some(bridge) = &self.discord.bridge else {
             return;
         };

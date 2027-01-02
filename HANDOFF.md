@@ -447,6 +447,12 @@ Biblioteca" when the account has it. The page asks the window for its state (`ke
 Hybrid; the user names any other), has the Mac record that state (`do: "sound"`) and keeps it with `ycPlugins.save`. "Grabar
 otra vez" makes a second one and never goes over the first. Not in the studio, where a song's plugin is recorded by itself.
 
+A friend's own recordings with this Mac (2027-01-02, asked by the user): a friend (`discord/friends.rs`) may pick categories and
+presets, which go to THEIR account and never to the Mac's. `Lent` (`app/cloud/bank.rs`) records to a temporary folder with no
+account; `Stage::lend` sends each preset (bytes of kind 4, then `lent`), their page keeps it (`keep` in mac.js) and answers
+`got`; without it the preset is sent again every 20 s, for 5 minutes. One recording at a time on a Mac. Then the page asks
+whether to share it with the Mac's owner (`ycMacWindow.offer`), who gets it in Solicitudes.
+
 Whole plugins shared, and presets twice on the list (2027-01-02). `plugin_shares`: a plugin (each of its `source` names), or an
 outermost category of it, for a friend who accepts once (`share_requests`, type `plugin`); what is recorded later is theirs
 too (`BY_PLUGIN` in the API). `share()` in plugins.js. The list leaves out a map's own sound under two names (the same PRMS,

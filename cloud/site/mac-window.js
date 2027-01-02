@@ -12,6 +12,7 @@ globalThis.ycMacWindow = (() => {
     #mw .view { flex: 1; min-height: 0; position: relative; overflow: hidden; background: #050608; display: grid; place-items: center; } #mw canvas { transform-origin: 0 0; position: absolute; left: 0; top: 0; }
     #mw .view p { color: #9aa3b2; padding: 24px; text-align: center; margin: 0; }
     #mw form { display: grid; gap: 12px; padding: 24px; width: min(340px, 100%); box-sizing: border-box; } #mw form p { padding: 0; } #mw form input { position: static; opacity: 1; width: 100%; height: 50px; box-sizing: border-box; border-radius: 12px; border: 1px solid #3a404c; background: #16181d; color: #fff; text-align: center; font: 600 20px/1 ui-monospace, monospace; letter-spacing: .12em; text-transform: uppercase; } #mw form button { background: #e0294a; height: 50px; }
+    #mw-ask { position: fixed; inset: 0; z-index: 90; background: rgba(0,0,0,.6); display: grid; place-items: center; padding: 24px; font: 16px/1.4 Inter, system-ui, sans-serif; color: #f2f4f7; } #mw-ask > div { background: #1a1d23; border-radius: 20px; padding: 22px; max-width: 340px; display: grid; gap: 10px; } #mw-ask h2 { margin: 0; font-size: 19px; } #mw-ask p { margin: 0 0 8px; color: #b6bdc9; font-size: 15px; } #mw-ask button { font: inherit; font-weight: 700; color: #fff; border: 0; border-radius: 24px; min-height: 48px; background: #e0294a; } #mw-ask button + button { background: #2a2f39; }
     #mw .rec { display: flex; align-items: center; gap: 12px; padding: 12px 14px 2px; } #mw .rec > div { flex: 1; min-width: 0; } #mw .rec b { font-size: 16px; } #mw .rec small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     #mw .rec button { flex: none; padding: 0 18px; background: #e0294a; font-weight: 700; font-size: 15px; white-space: nowrap; } #mw .rec button.there { background: #232730; } #mw .rec button:disabled { opacity: .55; } #mw .rec button.more { display: inline; height: auto; min-width: 0; padding: 2px 0; background: none; font-weight: 400; font-size: 13.5px; text-decoration: underline; color: #9aa3b2; }
     #mw .rec input { position: static; opacity: 1; flex: 1; min-width: 0; width: auto; height: 44px; box-sizing: border-box; border-radius: 12px; border: 1px solid #3a404c; background: #16181d; color: #fff; padding: 0 12px; font: inherit; }
@@ -20,6 +21,9 @@ globalThis.ycMacWindow = (() => {
     #mw [hidden] { display: none !important; }
     @media (orientation: landscape) and (max-height: 500px) { #mw { flex-direction: row; } #mw header { flex-direction: column; padding: 10px; } #mw header div { display: none; } #mw .keys { display: none; } #mw .rec { position: absolute; right: 12px; bottom: 12px; padding: 0; } #mw .rec > div { display: none; } }`;
   let root = null, close = () => {};
+  const OWNER = "yc-friend-mac-owner"; // whose the shared Mac is, as it says itself
+  const esc = (s) => String(s).replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
+  const styled = () => { if (!document.getElementById("mw-css")) document.head.append(Object.assign(document.createElement("style"), { id: "mw-css", textContent: CSS })); };
 
   // The Mac's sound: each block goes after the last, as far ahead as this network's hiccups ask for, so that they are not
   // heard. At the Mac's own rate: blocks turned into another one by one click where they meet.
@@ -159,6 +163,25 @@ globalThis.ycMacWindow = (() => {
     const name = HYBRID.includes(id) && /\d\d [ -.0-~]{1,45}\/(\d\d [ -.0-~]{1,60})\0/.exec(text)?.[1].trim();
     return name ? { name, category: null } : null;
   }
+  // A question over everything; true for yes.
+  const sure = (title, text, yes) => new Promise((ok) => {
+    styled();
+    const over = document.createElement("div");
+    over.id = "mw-ask";
+    over.innerHTML = `<div role="alertdialog" aria-modal="true" aria-label="${esc(title)}"><h2>${esc(title)}</h2><p>${esc(text)}</p><button>${esc(yes)}</button><button>Ahora no</button></div>`;
+    const [go, no] = over.querySelectorAll("button");
+    for (const b of [go, no]) b.addEventListener("click", () => { over.remove(); ok(b === go); });
+    document.body.append(over);
+  });
+  // What was recorded with a friend's Mac stays with who recorded it; the friend may be offered it too.
+  async function offer(of, what, called) {
+    const { library } = globalThis.ycMacPlugins, owner = localStorage.getItem(OWNER);
+    if (!owner || !(await sure(`¿Compartir con @${owner}?`, `${called} ya ${what.id ? "está" : "están"} en tu cuenta. Se grabó con su Mac, y si quieres también se lo mandas. Le llega a Solicitudes.`, "Compartir"))) return;
+    try {
+      const { waiting } = await library.giveBack(owner, of, what);
+      library.toast(waiting ? `Enviado ✓ Le llegó a @${owner} en Solicitudes` : `Listo ✓ @${owner} ya lo tiene`, 4000);
+    } catch (err) { library.toast(`No se pudo compartir: ${err.message}`, 5000); }
+  }
   // The preset that is being recorded for the library, in this window or one from before.
   let saving = null;
 
@@ -167,7 +190,7 @@ globalThis.ycMacWindow = (() => {
   // whose window `begin` asks the Mac for (mac-browser.js).
   function open(plugin, mac = null) {
     close();
-    if (!document.getElementById("mw-css")) document.head.append(Object.assign(document.createElement("style"), { id: "mw-css", textContent: CSS }));
+    styled();
     root = document.createElement("div");
     root.id = "mw";
     root.setAttribute("role", "dialog");
@@ -204,7 +227,6 @@ globalThis.ycMacWindow = (() => {
     const [format, ...rest] = (plugin.uid ?? "").split(":"), id = rest.join(":").toUpperCase();
     const box = $(".rec");
     let preset = null, there = null, looking = 0, answer = null;
-    const esc = (s) => String(s).replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
     // Its state, when nothing is held: taking it while it plays could be heard.
     const stateNow = () => new Promise((ok, no) => {
       const ask = () => {
@@ -259,6 +281,7 @@ globalThis.ycMacWindow = (() => {
         if (err) library.toast(`No se grabó ${saving}: ${err.message}`, 6000);
       }
       saving = null;
+      if (done && from === ycFriendMac) offer(plugin, { id: done.id }, done.name);
       if (ended) return globalThis.ycMacWindow.recorded?.();
       if (!names(id)) { there = done; bar(); } else look();
     }
@@ -557,5 +580,5 @@ globalThis.ycMacWindow = (() => {
     });
     $(".view p").replaceWith(form);
   }
-  return { open, sound, close: () => close(), get isOpen() { return !!root; } };
+  return { open, sound, offer, set owner(name) { localStorage.setItem(OWNER, name); }, close: () => close(), get isOpen() { return !!root; } };
 })();

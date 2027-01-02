@@ -3,6 +3,7 @@
 
 use super::bridge::{Bridge, room_key};
 use super::{Ask, Bot, load_secret, store_secret};
+use crate::app::cloud::bank::Lent;
 use eframe::egui;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -19,9 +20,11 @@ struct Known {
     key: String,
 }
 
-struct Friend {
+pub(super) struct Friend {
     known: Known,
-    bridge: Bridge,
+    pub(super) bridge: Bridge,
+    /// What is being recorded for them.
+    pub(super) lent: Option<Lent>,
 }
 
 #[derive(Default)]
@@ -36,7 +39,13 @@ pub(super) struct Friends {
 
 /// What a friend may ask of this Mac.
 pub(super) fn allowed(ask: &Ask) -> bool {
-    matches!(ask, Ask::Plugins | Ask::Window { .. } | Ask::Sound(_))
+    match ask {
+        Ask::Plugins | Ask::Window { .. } | Ask::Sound(_) => true,
+        // For their own account, and never a whole plugin without a word of which.
+        Ask::Categories { .. } | Ask::Stop | Ask::Got(_) => true,
+        Ask::Record { pick, .. } => !pick.categories.is_empty(),
+        _ => false,
+    }
 }
 
 impl Friends {
@@ -50,12 +59,23 @@ impl Friends {
             .map(|known| Friend {
                 bridge: Bridge::friend(ctx, bot, &known.key),
                 known,
+                lent: None,
             })
             .collect();
     }
 
+    #[cfg(target_os = "macos")]
     pub(super) fn bridges(&self) -> impl Iterator<Item = &Bridge> {
         self.list.iter().map(|f| &f.bridge)
+    }
+
+    pub(super) fn each(&mut self) -> std::slice::IterMut<'_, Friend> {
+        self.list.iter_mut()
+    }
+
+    /// Whether the Mac records for one of them.
+    pub(super) fn recording(&self) -> bool {
+        (self.list.iter()).any(|f| f.lent.as_ref().is_some_and(|l| !l.ended()))
     }
 
     pub(super) fn stop(&mut self) {
@@ -78,13 +98,14 @@ impl Friends {
         self.list.push(Friend {
             known: Known { name, key },
             bridge,
+            lent: None,
         });
         self.typed.clear();
         self.failed = (!self.keep()).then_some("No se pudo guardar en esta Mac.");
     }
 
     pub(super) fn sheet(&mut self, ui: &mut egui::Ui, bot: &Arc<Bot>) {
-        ui.label("Quien agregues aquí puede abrir las ventanas de tus plugins desde su YC Studio mientras esta Mac esté prendida. No puede usar el navegador, descargar, instalar ni ver tus archivos.");
+        ui.label("Quien agregues aquí puede abrir las ventanas de tus plugins y grabar sus presets en su propia cuenta, desde su YC Studio, mientras esta Mac esté prendida. No puede usar el navegador, descargar, instalar ni ver tus archivos.");
         ui.add_space(8.);
         let mut off = None;
         for (i, friend) in self.list.iter().enumerate() {
@@ -97,7 +118,9 @@ impl Friends {
                     if ui.button("Código").clicked() {
                         friend.bridge.offer(ui.ctx(), &friend.known.key);
                     }
-                    if friend.bridge.stage.used() {
+                    if friend.lent.as_ref().is_some_and(|l| !l.ended()) {
+                        ui.label("Grabando presets");
+                    } else if friend.bridge.stage.used() {
                         ui.label("Usando un plugin");
                     }
                 });
@@ -149,14 +172,11 @@ mod tests {
         let may = |ask| Ask::read(&ask).is_some_and(|ask| allowed(&ask));
         assert!(may(json!({ "do": "plugins" })));
         assert!(may(json!({ "do": "window", "uid": "vst3:1" })));
-        for order in [
-            "categories",
-            "record",
-            "one",
-            "stop-recording",
-            "start",
-            "join",
-        ] {
+        assert!(may(json!({ "do": "categories", "uid": "vst3:1" })));
+        let record = |list| may(json!({ "do": "record", "uid": "vst3:1", "categories": list }));
+        assert!(record(vec!["Piano"]));
+        assert!(!record(vec![]));
+        for order in ["one", "start", "join"] {
             let ask = json!({ "do": order, "uid": "vst3:1", "categories": ["a"], "room": "1" });
             assert!(!may(ask), "{order}");
         }

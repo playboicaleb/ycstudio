@@ -1325,11 +1325,26 @@ globalThis.ycPlugins = (() => {
     let called = name;
     // The same name in another category is another preset of the plugin's.
     if (recorded(of, { ...preset, name })) for (let n = 2; taken.has(plain(called)); n++) called = `${name} ${n}`;
-    const files = [{ path: `${called}.sfz`, bytes: new TextEncoder().encode(text.replaceAll(folder, called)) }, { path: `${called}/${sample}`, bytes }];
+    return put(of, { name: called, category: preset.category, files: [{ path: `${called}.sfz`, bytes: new TextEncoder().encode(text.replaceAll(folder, called)) }, { path: `${called}/${sample}`, bytes }] });
+  }
+  // `preset` ({ name, category, files: [{ path, bytes }] }) in the account: { id, name }.
+  async function put(of, { name, category, files }) {
     for (const f of files) f.hash = await ycLib.sha256(f.bytes);
     await ycLib.uploadBlobs(files, () => {});
-    const { plugin: made } = await tools.api("plugins", { method: "POST", json: { source: ofMac(of)?.source ?? of.name, name: called, category: preset.category, identity: of.uid.replace(":", " "), files: files.map(({ path, hash }) => ({ path, hash })) } });
-    return { id: made.id, name: called };
+    const { plugin: made } = await tools.api("plugins", { method: "POST", json: { source: ofMac(of)?.source ?? of.name, name, category, identity: of.uid.replace(":", " "), files: files.map(({ path, hash }) => ({ path, hash })) } });
+    return { id: made.id, name };
+  }
+  // What the account has of those `categories`, as the Mac of a friend is told it: [category, name] each.
+  const had = (of, categories) => (ofMac(of)?.all ?? []).filter((p) => p.category && !p.presetHash && p.owner_id === tools.user().id && categories.includes(p.category)).map((p) => [p.category, p.name]);
+  // What was recorded with the Mac of `username` offered to them, on top of what they have: one preset, or categories.
+  async function giveBack(username, of, { id, categories }) {
+    if (id) return tools.api("shares", { json: { type: "sound_folder", id, username } });
+    const g = ofMac(of);
+    const sources = g ? sourcesOf(g, (p) => p.owner_id === tools.user().id).filter((s) => g.all.some((p) => p.source === s && p.owner_id === tools.user().id)) : [of.name];
+    const { shares } = await tools.api(`plugins/shares?sources=${enc(JSON.stringify(sources))}`);
+    const has = shares.filter((s) => s.username === username);
+    if (has.some((s) => !s.categories.length)) return { waiting: has.some((s) => s.waiting) };
+    return tools.api("plugins/shares", { json: { sources, categories: [...new Set([...has.flatMap((s) => s.categories), ...categories.map((c) => c.split("/")[0])])], username } });
   }
   // Goes to a preset of the account's.
   function see({ id }) {
@@ -1340,7 +1355,7 @@ globalThis.ycPlugins = (() => {
     open(p.group, p);
   }
   return {
-    mount, recorded, save, see, stop, leave: () => view && leave(), regionsOf, about,
+    mount, recorded, save, put, had, giveBack, see, stop, leave: () => view && leave(), regionsOf, about,
     // How many presets the account has of each category of a plugin.
     has(name) {
       const of = new Map();
