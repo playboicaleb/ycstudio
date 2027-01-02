@@ -55,6 +55,35 @@ globalThis.ycMacWindow = (() => {
     };
   }
 
+  // The short way to the Mac, without the relay (crates/direct): { open, send(text), end() }. `bytes` gets what comes by it.
+  // A Mac app from before it says nothing of it, and all goes on through the relay.
+  function direct(mac, bytes) {
+    const line = { open: false, answered() {}, send() {}, end() {} };
+    if (!globalThis.RTCPeerConnection) return line;
+    const pc = new RTCPeerConnection({ iceServers: [{ urls: "stun:stun.cloudflare.com:3478" }] });
+    const sound = pc.createDataChannel("sound", { maxPacketLifeTime: 250 }), rest = pc.createDataChannel("rest");
+    const told = () => { line.open = sound.readyState === "open" && rest.readyState === "open" && pc.connectionState === "connected"; };
+    pc.addEventListener("connectionstatechange", told);
+    for (const channel of [sound, rest]) {
+      channel.binaryType = "arraybuffer";
+      channel.addEventListener("message", (e) => bytes(new Uint8Array(e.data)));
+      for (const type of ["open", "close"]) channel.addEventListener(type, told);
+    }
+    line.send = (what) => rest.send(JSON.stringify(what));
+    line.answered = (sdp) => pc.setRemoteDescription({ type: "answer", sdp }).catch(() => {});
+    line.end = () => { line.open = false; pc.close(); };
+    (async () => {
+      await pc.setLocalDescription();
+      // All its addresses at once; one that takes long is left out.
+      await Promise.race([
+        new Promise((ok) => { const look = () => pc.iceGatheringState === "complete" && ok(); pc.addEventListener("icegatheringstatechange", look); look(); }),
+        new Promise((ok) => setTimeout(ok, 1500)),
+      ]);
+      if (pc.signalingState !== "closed") mac.send({ direct: pc.localDescription.sdp });
+    })().catch(() => {});
+    return line;
+  }
+
   const PART = 40 * 1024; // the relay takes no message over 64 KB
   // How long it must be left alone before what was done in it goes to the song, and how long the Mac has to say it.
   const QUIET = 2500, KEEPING = 6000;
@@ -134,8 +163,13 @@ globalThis.ycMacWindow = (() => {
     let zoom = 1, left = 0, top = 0; // of the picture, over the size at which it fits
     const tell = (text, on = false) => { $("small").textContent = text; $("small").className = on ? "on" : ""; };
     const words = (text) => { const p = $(".view p"); if (p) p.textContent = text; tell(text); };
+    let line = null, short = false;
     const order = (...orders) => {
-      mac.send({ window: orders });
+      // Not in the middle of a touch or a note: its end could come before its beginning.
+      if (!line?.open) short = false;
+      else if (!pressed?.down && !sounding.size) short = true;
+      if (short) line.send({ window: orders });
+      else mac.send({ window: orders });
       if (!plugin.keep || !orders.some((o) => o.up || o.text || o.wheel)) return;
       touched = true;
       clearTimeout(quiet);
@@ -313,6 +347,7 @@ globalThis.ycMacWindow = (() => {
       clearTimeout(quiet);
       clearTimeout(closing);
       resized.disconnect();
+      line?.end();
       mac?.send({ do: "window-close" });
       // What is asked for then goes on in the same connection.
       if (kept) kept.then(() => plugin.left?.(state, mac)).finally(leave);
@@ -359,6 +394,8 @@ globalThis.ycMacWindow = (() => {
           long = "";
           return shown ? tell("Se perdió la conexión. Volviendo…") : undefined;
         }
+        line?.end();
+        if (mac !== ycFriendMac) line = direct(mac, hooks.bytes);
         const gone = away ? Date.now() - away : 0;
         away = 0;
         // Back from another network: the window is still there.
@@ -370,6 +407,7 @@ globalThis.ycMacWindow = (() => {
         else ask(mac, "window", plugin, state);
       },
       said(message) {
+        if (message.direct) return void line?.answered(message.direct);
         if (ended || !message.stage) return;
         clearTimeout(waiting);
         said(message.stage);

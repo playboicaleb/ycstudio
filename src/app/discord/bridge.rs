@@ -7,6 +7,7 @@ use super::{Ask, Bot, Room, Status, load_secret, store_secret};
 use eframe::egui;
 use futures_util::{SinkExt, StreamExt};
 use honeydew_audio::tap::BROWSER;
+use honeydew_direct::Direct;
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -248,6 +249,10 @@ async fn serve(
     let mut told = None;
     // What goes to the phone: its sound before anything else, however much there is of the rest.
     let (mut sounds, mut rest) = (VecDeque::new(), VecDeque::new());
+    // The short way to the phone, while there is one, for what a window shows and plays.
+    let mut direct: Option<Direct> = None;
+    let (found, mut finds) = tokio::sync::mpsc::unbounded_channel();
+    let (say, mut heard_direct) = tokio::sync::mpsc::unbounded_channel::<String>();
     let (mut pinged, mut heard) = (Instant::now(), Instant::now());
     loop {
         tokio::select! {
@@ -268,6 +273,19 @@ async fn serve(
                         }
                         if let Some(orders) = said["window"].as_array() {
                             stage.orders(orders);
+                        }
+                        // Not a friend's: each end learns the other's address.
+                        if let Some(offer) = said["direct"].as_str()
+                            && !guest.friend
+                        {
+                            let (offer, found, say) = (offer.to_owned(), found.clone(), say.clone());
+                            tokio::spawn(async move {
+                                let heard = move |text| drop(say.send(text));
+                                match honeydew_direct::answer(&offer, heard).await {
+                                    Ok(both) => drop(found.send(both)),
+                                    Err(why) => eprintln!("{why}"),
+                                }
+                            });
                         }
                         if let Some(part) = said["part"].as_str() {
                             stage.part(part, said["first"] == true);
@@ -307,6 +325,17 @@ async fn serve(
                     None => return Ok(false),
                 }
             }
+            Some((answer, line)) = finds.recv() => {
+                direct = Some(line);
+                send.send(json!({ "direct": answer }).to_string().into()).await?;
+            }
+            Some(text) = heard_direct.recv() => {
+                guest.away = None;
+                let said: Value = serde_json::from_str(&text).unwrap_or_default();
+                if let Some(orders) = said["window"].as_array() {
+                    stage.orders(orders);
+                }
+            }
             Some(shown) = out.recv() => {
                 line_up(shown, &mut sounds, &mut rest);
             }
@@ -318,7 +347,12 @@ async fn serve(
                     sounds.clear();
                     rest.clear();
                 } else if let Some(next) = sounds.pop_front().or_else(|| rest.pop_front()) {
-                    send.send(next).await?;
+                    match (direct.as_ref().filter(|d| d.open()), next) {
+                        (Some(direct), Message::Binary(b)) if of_a_window(&b) => {
+                            direct.send(b[0] == honeydew_stage::wire::SOUND, b.into());
+                        }
+                        (_, next) => send.send(next).await?,
+                    }
                 }
             }
             _ = tick.tick() => {
@@ -350,6 +384,12 @@ async fn serve(
             }
         }
     }
+}
+
+/// What a plugin's or an installer's window shows or plays.
+fn of_a_window(message: &[u8]) -> bool {
+    use honeydew_stage::wire::{PICTURE, SOUND};
+    matches!(message.first(), Some(&(PICTURE | SOUND)))
 }
 
 fn line_up(message: Message, sounds: &mut VecDeque<Message>, rest: &mut VecDeque<Message>) {
