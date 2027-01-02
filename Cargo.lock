@@ -2897,6 +2897,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "honeydew-browser"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "libc",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "honeydew-mapper"
 version = "0.1.0"
 dependencies = [
