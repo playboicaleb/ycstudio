@@ -82,7 +82,8 @@ if (found) {
   if (first?.stage.busy) { send({ shelf: { run: { name, at: found.at, anyway: true } } }); console.log(JSON.stringify(await wait("the installer's window", (m) => m.stage, 50))); }
   await later(2500);
   shot("installer-1", 1);
-  // The button at the lower right: Continue.
+  // The button at the lower right: Continue. What it changes shows in a new picture.
+  const still = pictures[1]?.count ?? 0;
   send({ window: [{ down: [0.89, 0.94] }] });
   await later(120);
   send({ window: [{ up: [0.89, 0.94] }] });
@@ -90,7 +91,7 @@ if (found) {
   console.log("pictures of it", pictures[1]?.count ?? 0);
   shot("installer-2", 1);
   const before = pictures[1]?.count ?? 0;
-  if (before < 3) { bad++; console.log("FAILED to press the installer's button"); }
+  if (before <= still) { bad++; console.log("FAILED to press the installer's button"); }
   // The parts' step, then Install, which asks for the password in a window of macOS's.
   for (const name of ["installer-3", "installer-4"]) {
     send({ window: [{ down: [0.89, 0.94] }] });
