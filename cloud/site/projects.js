@@ -694,7 +694,9 @@ globalThis.ycProjects = (() => {
   }
   // The songs that were left like that by this user, the last one first.
   const forgotten = (songs) => songs.filter((s) => s.edited && s.size && s.by === T.state.user.username && s.id !== closing && editable(s)).sort((a, b) => b.edited - a.edited);
-  // The notice over the library's list, for as long as nothing is picked.
+  // The songs someone has in the studio, as last asked: id → true. One open in another tab was not left.
+  const working = new Map();
+  // The notice over the library's list, for as long as nothing is picked. It waits to know that nobody is in the song.
   function waits(songs) {
     return forgotten(songs).map((s) => {
       const line = el("div", "pj-waits");
@@ -702,9 +704,11 @@ globalThis.ycProjects = (() => {
         const { song, versions } = await T.api(`songs/${enc(s.id)}/versions`);
         if (await askRecover(song, versions)) return;
         const here = await inside(song);
-        if (here.length) T.toast(`Está abierta en el studio: ${here.join(", ")}`, 4000);
+        if (here.length) { working.set(s.id, true); line.hidden = true; T.toast(`Está abierta en el studio: ${here.join(", ")}`, 4000); }
         else T.load();
       });
+      line.hidden = working.get(s.id) !== false;
+      inside(s).then((here) => { working.set(s.id, here.length > 0); line.hidden = here.length > 0; });
       const says = text(`«${s.name}» se cerró sin salir`, `Tus cambios están guardados, ${when(s.edited).replace(/^H/, "h").replace(/^A/, "a")}`);
       line.append(dress(el("span", "pj-cover"), s), says, el("button", "pj-pill", "Ver", go));
       return line;
@@ -762,7 +766,7 @@ globalThis.ycProjects = (() => {
   .pj-opening { position: fixed; z-index: 60; left: 50%; top: 42%; transform: translate(-50%, -50%); display: flex; align-items: center; gap: 14px; background: #232730; border-radius: 16px; padding: 18px 24px; box-shadow: 0 8px 30px rgba(0,0,0,.5); font-size: 17px; font-weight: 600; white-space: nowrap; pointer-events: none; } .pj-opening.hidden { display: none; }
   .pj-keys { display: flex; justify-content: center; align-items: center; gap: 36px; margin: 14px 0; } .pj-keys .pj-round { width: 56px; height: 56px; } .pj-keys .big { width: 76px; height: 76px; background: #f2f4f7; color: #0f1115; } .pj-keys .big svg { width: 30px; height: 30px; }
   .pj-wait { width: 20px; height: 20px; border-radius: 50%; border: 3px solid currentColor; border-right-color: transparent; animation: pj-turn .8s linear infinite; display: block; } @keyframes pj-turn { to { transform: rotate(1turn); } }
-  .pj-waits { display: flex; align-items: center; gap: 12px; background: #3a2028; border: 1px solid #e0294a; border-radius: 16px; padding: 10px 12px; margin: 8px 0 12px; } .pj-waits .pj-pill { border: 0; flex: none; } .pj-waits .pj-cover { width: 42px; height: 42px; } .pj-waits .pj-text b { white-space: normal; } .pj-acts .pj-link { min-height: 40px; }
+  .pj-waits:not([hidden]) { display: flex; align-items: center; gap: 12px; background: #3a2028; border: 1px solid #e0294a; border-radius: 16px; padding: 10px 12px; margin: 8px 0 12px; } .pj-waits .pj-pill { border: 0; flex: none; } .pj-waits .pj-cover { width: 42px; height: 42px; } .pj-waits .pj-text b { white-space: normal; } .pj-acts .pj-link { min-height: 40px; }
   .pj-mid { width: 72px; height: 72px; margin: 12px auto; font-size: 30px; border-radius: 14px; } .pj-acts { display: grid; gap: 10px; padding: 8px 18px; } .pj-acts button { border: 0; }
   .pj-who, .pj-set { display: flex; align-items: center; gap: 14px; width: 100%; background: none; text-align: left; padding: 8px 0; color: inherit; } .pj-who b { font-size: 20px; } .pj-set { background: var(--card); border-radius: 16px; padding: 14px; margin-top: 10px; } .pj-set i { color: var(--dim); display: grid; } .pj-out { margin-top: 22px; color: #ff6f88; }
   .sheet button.item svg { flex: none; } body.pj-plays { padding-bottom: calc(170px + env(safe-area-inset-bottom)); }

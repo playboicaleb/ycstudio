@@ -10,4 +10,5 @@
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSMicrophoneUsageDescription</key><string>YC Studio uses audio input to record your tracks.</string>
+  <key>NSLocalNetworkUsageDescription</key><string>Para que tu cel reciba tus plugins directo de esta Mac cuando están en el mismo Wi-Fi.</string>
 </dict></plist>
