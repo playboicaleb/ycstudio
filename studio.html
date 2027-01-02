@@ -3849,6 +3849,8 @@ globalThis.ycBar = (() => {
   more.addEventListener("click", () => {
     const body = openSheet(name.textContent || "Canción", "more");
     if (invite) body.append(wide("Copiar enlace para invitar", invite, false, "link"));
+    const ask = (what) => () => { closeSheet(); ycPanels.act({ do: what }).catch((err) => toast(err.message)); };
+    body.append(wide("Exportar", ask("export")), wide("Ajustes", ask("settings")));
     body.append(wide("Salir y ver las versiones", () => { closeSheet(); back.click(); }));
   });
 
@@ -6773,8 +6775,8 @@ globalThis.ycPanels = (() => {
     <!-- wasm-opt off here: tools/web-dist.sh runs `wasm-opt -O3` itself after Trunk, as OpenPlayground's build does. -->
     
 <script type="module">
-import init, * as bindings from './honeydew-6c505b07dd10ae6c.js';
-const wasm = await init({ module_or_path: './honeydew-6c505b07dd10ae6c_bg.wasm' });
+import init, * as bindings from './honeydew-61f67ecde4cde241.js';
+const wasm = await init({ module_or_path: './honeydew-61f67ecde4cde241_bg.wasm' });
 
 
 window.wasmBindings = bindings;
@@ -6897,7 +6899,7 @@ dispatchEvent(new CustomEvent("TrunkApplicationStarted", {detail: {wasm}}));
         display: none;
       }
     </style>
-  <link rel="modulepreload" href="./honeydew-6c505b07dd10ae6c.js" crossorigin="anonymous"><link rel="preload" href="./honeydew-6c505b07dd10ae6c_bg.wasm.gz" as="fetch" crossorigin="anonymous"></head>
+  <link rel="modulepreload" href="./honeydew-61f67ecde4cde241.js" crossorigin="anonymous"><link rel="preload" href="./honeydew-61f67ecde4cde241_bg.wasm.gz" as="fetch" crossorigin="anonymous"></head>
   <body>
     <canvas id="the_canvas_id"></canvas>
     <p id="unsupported">YC Studio needs a newer browser: Chrome 96, Firefox 113 or Safari 16.4, or later.</p>
