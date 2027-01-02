@@ -4,6 +4,8 @@
 #![cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
 
 #[cfg(target_os = "macos")]
+mod apart;
+#[cfg(target_os = "macos")]
 mod child;
 pub mod host;
 #[cfg(target_os = "macos")]

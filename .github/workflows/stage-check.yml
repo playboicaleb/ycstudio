@@ -45,8 +45,8 @@ jobs:
             xattr -cr "$p" 2>/dev/null || true
             OS_DEBUG=1 /usr/bin/time -l perl -e 'alarm 60; exec @ARGV' target/release/ycstage "$p" "shots/$n" "$@" > "shots/$n/log.txt" 2>&1 || true
           }
-          try surge 'Surge XT.vst3' 0.03 0.085 0.03 0.085 0.97 0.072 0.9 0.072 0.4 0.05 0.4 0.05 0.5 0.9 0.5 0.9
-          try dexed 'Dexed.vst3' 0.03 0.06 0.03 0.01 0.2 0.9 0.2 0.8
+          try surge 'Surge XT.vst3' 0.03 0.085 0.03 0.085 0.97 0.072 0.9 0.072 0.4 0.05 0.4 0.05 0.43 0.2 0.43 0.2 0.5 0.9 0.5 0.9 0.955 0.98 0.955 0.98 0.1 0.4 0.13 0.4
+          try dexed 'Dexed.vst3' 0.03 0.06 0.03 0.01 0.28 0.91 0.28 0.91 0.3 0.8 0.3 0.8 0.07 0.06 0.07 -0.3
           kill $wall
       - if: always()
         env: { GH_TOKEN: "${{ github.token }}" }

@@ -29,7 +29,7 @@ fn main() {
     let path = std::path::PathBuf::from(&args[0]);
     let format = os_host::Format::parse(&path.extension().unwrap().to_string_lossy()).unwrap();
     let main = quiet();
-    let stage = Stage::open(main, &path, format, "", &[], 48_000).expect("opens");
+    let stage = std::rc::Rc::new(Stage::open(main, &path, format, "", &[], 48_000).expect("opens"));
     let save = |name: &str, p: &Picture| {
         let jpeg = p.jpeg([0, 0, p.width, p.height], 80).unwrap();
         println!("{name}: {}x{}, {} KB", p.width, p.height, jpeg.len() / 1024);
@@ -74,6 +74,37 @@ fn main() {
             .args(["-x", &format!("{}/screen-{i}.png", args[1])])
             .status();
     }
+    // A menu of the system's own holds the thread: what the phone does goes on inside it.
+    stage.menu();
+    let (inside, folder, mut step) = (stage.clone(), args[1].clone(), 0);
+    honeydew_stage::mac::every(Duration::from_millis(500), move || {
+        step += 1;
+        let look = |name: &str| {
+            let Some(p) = inside.picture() else {
+                return;
+            };
+            let jpeg = p.jpeg([0, 0, p.width, p.height], 80).unwrap();
+            std::fs::write(format!("{folder}/{name}.jpg"), jpeg).unwrap();
+            println!("{name}: {}", inside.about_windows());
+        };
+        match step {
+            3 => {
+                look("menu-1");
+                let _ = std::process::Command::new("screencapture")
+                    .args(["-x", &format!("{folder}/screen-menu.png")])
+                    .status();
+            }
+            4 | 5 => {
+                let what = if step == 4 { Mouse::Down } else { Mouse::Up };
+                if let Some((x, y)) = inside.front() {
+                    inside.mouse(&what, x, y);
+                }
+            }
+            7 => look("menu-2"),
+            _ => {}
+        }
+    });
+    wait(5000);
     let start = Instant::now();
     let mut last = Picture::default();
     let mut bytes = 0;

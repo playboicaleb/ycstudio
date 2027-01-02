@@ -19,6 +19,7 @@ use objc2_app_kit::{
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 use os_host::{Format, SharedPlugin};
 
+use crate::apart::{finger, keep_apart, mouse};
 use crate::picture::Picture;
 
 #[link(name = "CoreGraphics", kind = "framework")]
@@ -124,6 +125,24 @@ unsafe extern "C-unwind" fn regardless(window: &AnyObject, sel: Sel) {
 unsafe extern "C-unwind" fn yes(_: &AnyObject, _: Sel) -> Bool {
     Bool::YES
 }
+/// The phone's finger is this process's mouse.
+unsafe extern "C-unwind" fn mouse_at(_: &AnyObject, _: Sel) -> NSPoint {
+    mouse().0
+}
+unsafe extern "C-unwind" fn mouse_in(window: &AnyObject, _: Sel) -> NSPoint {
+    let (at, frame): (_, NSRect) = (mouse().0, unsafe { msg_send![window, frame] });
+    NSPoint::new(at.x - frame.origin.x, at.y - frame.origin.y)
+}
+unsafe extern "C-unwind" fn buttons(_: &AnyObject, _: Sel) -> usize {
+    usize::from(mouse().1)
+}
+/// The system says none of a window off the screen, and plugins that ask take no press then.
+unsafe extern "C-unwind" fn window_at(_: &AnyObject, _: Sel, at: NSPoint, below: isize) -> isize {
+    let all = MainThreadMarker::new().map_or(Vec::new(), windows);
+    let from = all.iter().position(|w| w.windowNumber() == below);
+    let mut under = all.iter().skip(from.map_or(0, |i| i + 1));
+    (under.find(|w| has(w.frame(), at))).map_or(0, |w| w.windowNumber())
+}
 unsafe extern "C-unwind" fn nothing(_: &AnyObject, _: Sel) {}
 unsafe extern "C-unwind" fn nothing_with(_: &AnyObject, _: Sel, _: usize) {}
 /// NSModalResponseCancel: a file dialog is another program's window, which would come up on the Mac's screen.
@@ -192,6 +211,26 @@ fn keep_under() {
         imp!(nothing_with, Take),
     );
     replace(app, sel!(activate), imp!(nothing, Plain));
+    type Point = unsafe extern "C-unwind" fn(&AnyObject, Sel) -> NSPoint;
+    type Find = unsafe extern "C-unwind" fn(&AnyObject, Sel, NSPoint, isize) -> isize;
+    replace(
+        window,
+        sel!(mouseLocationOutsideOfEventStream),
+        imp!(mouse_in, Point),
+    );
+    // A key that nobody takes beeps.
+    replace(window, sel!(noResponderFor:), imp!(nothing_with, Take));
+    replace(
+        window.metaclass(),
+        sel!(windowNumberAtPoint:belowWindowWithWindowNumber:),
+        imp!(window_at, Find),
+    );
+    let event = NSEvent::class().metaclass();
+    replace(event, sel!(mouseLocation), imp!(mouse_at, Point));
+    replace(event, sel!(pressedMouseButtons), imp!(buttons, State));
+    let cursor = objc2::class!(NSCursor).metaclass();
+    replace(cursor, sel!(hide), imp!(nothing, Plain));
+    replace(cursor, sel!(unhide), imp!(nothing, Plain));
     for name in [c"NSSavePanel", c"NSOpenPanel"] {
         if let Some(panel) = AnyClass::get(name) {
             replace(panel, sel!(runModal), imp!(cancel, Number));
@@ -228,6 +267,7 @@ pub fn quiet() -> MainThreadMarker {
     let app = NSApplication::sharedApplication(main);
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
     keep_under();
+    keep_apart();
     app.finishLaunching();
     // NSActivityUserInitiatedAllowingIdleSystemSleep: the Mac may still go to sleep.
     unsafe {
@@ -247,6 +287,37 @@ pub enum Mouse {
     Wheel(f64, f64),
 }
 
+/// How far from the editor a window is still beside it, in points.
+const NEAR: f64 = 1000.;
+
+fn has(f: NSRect, at: NSPoint) -> bool {
+    at.x >= f.origin.x
+        && at.y >= f.origin.y
+        && at.x < f.origin.x + f.size.width
+        && at.y < f.origin.y + f.size.height
+}
+
+/// This process's visible windows, the front one first.
+fn windows(main: MainThreadMarker) -> Vec<Retained<NSWindow>> {
+    let app = NSApplication::sharedApplication(main);
+    let list = |all: Retained<AnyObject>| -> Vec<Retained<NSWindow>> {
+        let count: usize = unsafe { msg_send![&all, count] };
+        (0..count)
+            .map(|i| unsafe { msg_send![&all, objectAtIndex: i] })
+            .collect()
+    };
+    let all = list(unsafe { msg_send![&app, windows] });
+    let mut list = list(unsafe { msg_send![&app, orderedWindows] });
+    // Panels and menus are not among the ordered ones.
+    for w in all {
+        if !list.contains(&w) {
+            list.insert(0, w);
+        }
+    }
+    list.retain(|w| w.isVisible() && w.windowNumber() > 0);
+    list
+}
+
 pub struct Stage {
     main: MainThreadMarker,
     pub plugin: SharedPlugin,
@@ -257,6 +328,8 @@ pub struct Stage {
     /// The window a press began in has the whole of it.
     held: RefCell<Option<Retained<NSWindow>>>,
     pressed: Cell<(f64, NSPoint, isize)>,
+    /// How far the windows that went to a screen are shown from where they are.
+    brought: Cell<Option<(f64, f64)>>,
 }
 
 fn now() -> f64 {
@@ -309,6 +382,7 @@ impl Stage {
             shown: Cell::new(NSRect::ZERO),
             held: RefCell::new(None),
             pressed: Cell::new((0., NSPoint::ZERO, 0)),
+            brought: Cell::new(None),
         };
         {
             let mut p = stage.plugin.lock().map_err(|_| "se cerró")?;
@@ -377,39 +451,56 @@ impl Stage {
         });
     }
 
-    /// This process's visible windows, the front one first.
-    fn windows(&self) -> Vec<Retained<NSWindow>> {
-        let app = NSApplication::sharedApplication(self.main);
-        let list = |all: Retained<AnyObject>| -> Vec<Retained<NSWindow>> {
-            let count: usize = unsafe { msg_send![&all, count] };
-            (0..count)
-                .map(|i| unsafe { msg_send![&all, objectAtIndex: i] })
-                .collect()
+    /// The visible windows, the front one first, and where each is shown. A menu goes to the nearest screen, far from the
+    /// editor, which is on none: it is shown where the finger pressed, and whatever it opens beside it as on the screen.
+    fn shown_windows(&self) -> Vec<(Retained<NSWindow>, NSRect)> {
+        let (all, home) = (windows(self.main), self.window.frame());
+        let far = |f: NSRect| {
+            f.origin.x > home.origin.x + home.size.width + NEAR
+                || f.origin.x + f.size.width < home.origin.x - NEAR
         };
-        let all = list(unsafe { msg_send![&app, windows] });
-        let mut list = list(unsafe { msg_send![&app, orderedWindows] });
-        // Panels and menus are not among the ordered ones.
-        for w in all {
-            if !list.contains(&w) {
-                list.insert(0, w);
+        match all.iter().rev().map(|w| w.frame()).find(|f| far(*f)) {
+            None => self.brought.set(None),
+            Some(first) if self.brought.get().is_none() => {
+                let press = self.pressed.get().1;
+                // Its top left at the finger, or as near as it all fits over the editor.
+                let fit = |at: f64, size: f64, from: f64, room: f64| match size < room {
+                    true => at.clamp(from, from + room - size),
+                    false => from + (room - size) / 2.,
+                };
+                let (o, size) = (home.origin, first.size);
+                let x = fit(press.x, size.width, o.x, home.size.width);
+                let y = fit(press.y - size.height, size.height, o.y, home.size.height);
+                self.brought
+                    .set(Some((x - first.origin.x, y - first.origin.y)));
             }
+            Some(_) => {}
         }
-        list.retain(|w| w.isVisible() && w.windowNumber() > 0);
-        list
+        let by = self.brought.get().unwrap_or_default();
+        let place = |w: Retained<NSWindow>| {
+            let mut f = w.frame();
+            if far(f) {
+                f.origin = NSPoint::new(f.origin.x + by.0, f.origin.y + by.1);
+            }
+            (w, f)
+        };
+        all.into_iter().map(place).collect()
     }
 
     pub fn about_windows(&self) -> String {
-        let all = self.windows();
-        let lines = all.iter().map(|w| {
+        let all = self.shown_windows();
+        let lines = all.iter().map(|(w, shown)| {
             let (f, class) = (w.frame(), w.class());
             format!(
-                "{} level {} {}x{} at {},{}",
+                "{} level {} {}x{} at {},{} shown at {},{}",
                 class.name().to_string_lossy(),
                 w.level(),
                 f.size.width,
                 f.size.height,
                 f.origin.x,
-                f.origin.y
+                f.origin.y,
+                shown.origin.x,
+                shown.origin.y
             )
         });
         format!(
@@ -421,10 +512,9 @@ impl Stage {
 
     /// The editor with whatever it opened over it.
     pub fn picture(&self) -> Option<Picture> {
-        let windows = self.windows();
+        let windows = self.shown_windows();
         let mut area = self.window.frame();
-        for w in &windows {
-            let f = w.frame();
+        for (_, f) in &windows {
             let (left, bottom) = (area.origin.x.min(f.origin.x), area.origin.y.min(f.origin.y));
             let right = (area.origin.x + area.size.width).max(f.origin.x + f.size.width);
             let top = (area.origin.y + area.size.height).max(f.origin.y + f.size.height);
@@ -446,12 +536,11 @@ impl Stage {
         // Each by itself, which is all of it wherever it is, and put together here: a picture of a place of the screen has
         // only what the screen has.
         let mut any = false;
-        for w in windows.iter().rev() {
+        for (w, f) in windows.iter().rev() {
             let Some(one) = alone(w) else {
                 continue;
             };
             any = true;
-            let f = w.frame();
             let left = pixels(f.origin.x - area.origin.x);
             let top = pixels(area.origin.y + area.size.height - f.origin.y - f.size.height);
             whole.put(&one, left, top);
@@ -461,7 +550,7 @@ impl Stage {
 
     /// Types `text` into the window in front.
     pub fn write(&self, text: &str) {
-        let windows = self.windows();
+        let windows = windows(self.main);
         let Some(window) = windows.first() else {
             return;
         };
@@ -506,25 +595,33 @@ impl Stage {
             area.origin.x + x * area.size.width,
             area.origin.y + (1. - y) * area.size.height,
         );
-        let inside = |w: &Retained<NSWindow>| {
-            let f = w.frame();
-            at.x >= f.origin.x
-                && at.y >= f.origin.y
-                && at.x < f.origin.x + f.size.width
-                && at.y < f.origin.y + f.size.height
-        };
         let mut held = self.held.borrow_mut();
-        let Some(window) = (held
-            .clone()
-            .filter(|_| !matches!(what, Mouse::Down | Mouse::Wheel(..))))
-        .or_else(|| self.windows().into_iter().find(inside)) else {
+        let all = self.shown_windows();
+        let keeps = held.as_ref().filter(|_| !matches!(what, Mouse::Down));
+        let Some((window, shown)) = (keeps.and_then(|h| all.iter().find(|(w, _)| w == h)))
+            .or_else(|| all.iter().find(|(_, f)| has(*f, at)))
+            .cloned()
+        else {
+            // The window it pressed is gone, as a menu's is: nothing is pressed.
+            *held = None;
+            finger(at, true, false);
             return;
         };
-        let origin = window.frame().origin;
-        let place = NSPoint::new(at.x - origin.x, at.y - origin.y);
+        // Where that is for the system, and where the plugin has the mouse.
+        let real = window.frame().origin;
+        let on = NSPoint::new(
+            at.x - shown.origin.x + real.x,
+            at.y - shown.origin.y + real.y,
+        );
+        let on = finger(
+            on,
+            matches!(what, Mouse::Down | Mouse::Wheel(..)),
+            matches!(what, Mouse::Down | Mouse::Drag),
+        );
+        let place = NSPoint::new(on.x - real.x, on.y - real.y);
         if let Mouse::Wheel(down, right) = what {
             drop(held);
-            return wheel(&window, at, *down, *right);
+            return wheel(&window, on, *down, *right);
         }
         let (when, last, count) = self.pressed.get();
         let kind = match what {
@@ -545,33 +642,71 @@ impl Stage {
         drop(held);
         let count = self.pressed.get().2;
         let none = std::ptr::null_mut::<AnyObject>();
-        let event: Option<Retained<NSEvent>> = unsafe {
-            msg_send![
-                NSEvent::class(),
-                mouseEventWithType: kind,
-                location: place,
-                modifierFlags: NSEventModifierFlags::empty(),
-                timestamp: now(),
-                windowNumber: window.windowNumber(),
-                context: none,
-                eventNumber: 0isize,
-                clickCount: count,
-                pressure: 1f32
-            ]
-        };
         if std::env::var_os("OS_DEBUG").is_some() {
             let under = window.contentView().and_then(|v| v.hitTest(place));
             let under = under.map(|v| v.class().name().to_string_lossy().into_owned());
             eprintln!(
-                "mouse {kind:?} at {place:?} of {}: {under:?}, event {}",
-                window.windowNumber(),
-                event.is_some()
+                "mouse {kind:?} at {place:?} of {}: {under:?}",
+                window.windowNumber()
             );
         }
-        if let Some(event) = event {
-            // Queued, not sent: a knob that follows the finger reads the queue itself.
-            NSApplication::sharedApplication(self.main).postEvent_atStart(&event, false);
+        let post = |kind: NSEventType, count: isize, pressure: f32| {
+            let event: Option<Retained<NSEvent>> = unsafe {
+                msg_send![
+                    NSEvent::class(),
+                    mouseEventWithType: kind,
+                    location: place,
+                    modifierFlags: NSEventModifierFlags::empty(),
+                    timestamp: now(),
+                    windowNumber: window.windowNumber(),
+                    context: none,
+                    eventNumber: 0isize,
+                    clickCount: count,
+                    pressure: pressure
+                ]
+            };
+            if let Some(event) = event {
+                // Queued, not sent: a knob that follows the finger reads the queue itself.
+                NSApplication::sharedApplication(self.main).postEvent_atStart(&event, false);
+            }
+        };
+        // A mouse gets there before it presses: what lights up under it is what takes the press.
+        if matches!(what, Mouse::Down) {
+            post(NSEventType::MouseMoved, 0, 0.);
         }
+        post(kind, count, if matches!(what, Mouse::Up) { 0. } else { 1. });
+    }
+
+    /// For the tries: the middle of the window in front, as [`Self::mouse`] takes it.
+    pub fn front(&self) -> Option<(f64, f64)> {
+        let (_, f) = self.shown_windows().into_iter().next()?;
+        let area = self.shown.get();
+        let x = f.origin.x + f.size.width / 2. - area.origin.x;
+        let y = f.origin.y + f.size.height / 2. - area.origin.y;
+        Some((x / area.size.width, 1. - y / area.size.height))
+    }
+
+    /// For the tries: a menu of the system's own, as some plugins have, opened in a moment.
+    pub fn menu(&self) {
+        let view = self.view.clone();
+        let mut once = false;
+        every(Duration::from_millis(300), move || {
+            if std::mem::replace(&mut once, true) {
+                return;
+            }
+            unsafe {
+                let menu: Retained<AnyObject> = msg_send![objc2::class!(NSMenu), new];
+                let _: () = msg_send![&menu, setAutoenablesItems: false];
+                let none = NSString::from_str("");
+                for i in 1..9 {
+                    let title = NSString::from_str(&format!("Preset {i}"));
+                    let _: *mut AnyObject = msg_send![&menu, addItemWithTitle: &*title, action: sel!(copy:), keyEquivalent: &*none];
+                }
+                let nothing = std::ptr::null_mut::<AnyObject>();
+                let picked: Bool = msg_send![&menu, popUpMenuPositioningItem: nothing, atLocation: NSPoint::new(200., 300.), inView: &*view];
+                println!("menu: picked {}", picked.as_bool());
+            }
+        });
     }
 }
 
