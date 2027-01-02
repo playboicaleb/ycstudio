@@ -414,7 +414,7 @@ settings alone, on the web and the desktop. Web: no button, `Exportar` and `Ajus
 `settings`). Mac: a `⋯` where the logo was, with Salir, Exportar, Ajustes and Discord (`studio_options`). The base's own
 "new version" notice no longer shows.
 
-The Mac from the phone, first part (branch `mac-desde-el-celular`, NOT PUBLISHED: it waits for the owner's yes):
+The Mac from the phone, first part (published 2027-01-02 with the owner's yes):
    - `crates/stage`: a plugin in a process of its own, its window under the desktop picture (nothing on the screen), the
      picture of what changed and its sound sent out, fingers, wheel, text and notes taken in. `apart.rs` and `mac.rs` keep
      it from the Mac's pointer, Finder, browser, file dialogs and alerts.
@@ -436,7 +436,8 @@ The Mac from the phone, first part (branch `mac-desde-el-celular`, NOT PUBLISHED
      a short clip under it does not take its touches (`row.beside`: egui prefers thin widgets).
    - To see a phone in Chromium at two pixels a point: `--force-device-scale-factor=2 --window-size=390,844` and no
      viewport of Playwright's, whose `deviceScaleFactor: 2` draws the canvas wrong and misplaces every tap.
-The Mac from the phone, second part (same branch, NOT PUBLISHED): downloads and installs, for the user's own phone only.
+The Mac from the phone, second part (published with it): downloads and installs, for the user's own phone only.
+- No free-space check yet: a full disk fails the download with the raw error. The owner left it for the NEXT update; begun and untested on branch `espacio-en-la-mac`.
    - `crates/browser`: the user's Chrome, hidden (`--headless=new`), with a profile of its own, over DevTools' pipe.
      Extensions of the store are fetched, unpacked and loaded (Chrome's own "add" does nothing there).
    - `crates/downloads`: torrents (librqbit; they do NOT go through the browser's VPN extension, and the page says so), what a
