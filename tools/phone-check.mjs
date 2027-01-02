@@ -54,7 +54,8 @@ console.log(`state ${state.length}, params ${params.length}`);
 if (step === "hold") await new Promise((ok) => setTimeout(ok, 40_000));
 send({ do: "window-close" });
 for (let i = 0; i < state.length; i += 40960) send({ part: state.slice(i, i + 40960), first: i === 0 });
-send({ do: "sound", format: plugin.format, id: plugin.uid.slice(plugin.uid.indexOf(":") + 1), name });
+const colon = plugin.uid.indexOf(":");
+send({ do: "sound", format: plugin.uid.slice(0, colon), id: plugin.uid.slice(colon + 1), name });
 let size = 0;
 const told = await wait("its recording", (m) => {
   if (m instanceof Uint8Array && m[0] === 3 && !m.taken) { m.taken = true; size += m.length - 2; }

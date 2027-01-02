@@ -432,15 +432,19 @@ impl Run {
     fn front(&self, at: NSPoint) -> bool {
         let ours = || {
             let all = windows();
-            let top = all.iter().find(|w| w.layer < 2000 && has(&w.at, at));
-            top.is_some_and(|w| self.is_mine(w.pid))
+            let top = all.iter().find(|w| w.layer < 2000 && has(&w.at, at))?;
+            self.is_mine(top.pid).then_some(top.pid)
         };
-        if ours() {
-            return true;
+        let Some(pid) = ours() else {
+            let _ = Command::new("/usr/bin/open").arg(&self.bundle).status();
+            std::thread::sleep(Duration::from_millis(400));
+            return ours().is_some();
+        };
+        // A program that is not the one in use takes a first click as "come here" and no more.
+        if activate(pid) {
+            std::thread::sleep(Duration::from_millis(300));
         }
-        let _ = Command::new("/usr/bin/open").arg(&self.bundle).status();
-        std::thread::sleep(Duration::from_millis(400));
-        ours()
+        true
     }
 
     fn has_keyboard(&self) -> bool {
@@ -468,6 +472,20 @@ impl Run {
             });
         }
     }
+}
+
+/// Makes `pid` the program in use; whether it was not and could be.
+fn activate(pid: i32) -> bool {
+    autoreleasepool(|_| unsafe {
+        let app: *mut AnyObject =
+            msg_send![class!(NSRunningApplication), runningApplicationWithProcessIdentifier: pid];
+        if app.is_null() {
+            return false;
+        }
+        let active: bool = msg_send![app, isActive];
+        // NSApplicationActivateIgnoringOtherApps
+        !active && msg_send![app, activateWithOptions: 2usize]
+    })
 }
 
 /// `kind`, a CGEventType: 1 the button goes down, 2 up, 5 the mouse moves, 6 with the button held.

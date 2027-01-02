@@ -52,6 +52,8 @@ await wait("a page", (m) => m.browse?.tabs?.some((t) => t.url.includes("kvraudio
 await later(3000);
 console.log("pictures", pictures[4]?.count ?? 0);
 shot("browser");
+await later(12000);
+shot("browser-later");
 send({ browse: { add: "https://chromewebstore.google.com/detail/ublock-origin-lite/ddkjiahejlhfcafbddmgiahcphecmpfh" } });
 console.log(JSON.stringify((await wait("an extension of the store", (m) => m.browse?.added || m.browse?.refused))?.browse));
 const all = await wait("the extensions", (m) => m.browse?.extensions);
@@ -87,6 +89,8 @@ if (found) {
   await later(3000);
   console.log("pictures of it", pictures[1]?.count ?? 0);
   shot("installer-2", 1);
+  const before = pictures[1]?.count ?? 0;
+  if (before < 3) { bad++; console.log("FAILED to press the installer's button"); }
   send({ do: "window-close" });
   await later(2500);
 
