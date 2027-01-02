@@ -158,7 +158,7 @@ globalThis.ycMacWindow = (() => {
     const view = $(".view"), canvas = document.createElement("canvas"), pen = canvas.getContext("2d");
     $("b").textContent = plugin.name;
     const sound = player();
-    let waiting = 0, asked = false, ended = false, shown = 0, partly = null, away = 0;
+    let waiting = 0, asked = false, ended = false, shown = 0, away = 0;
     let state = plugin.state ?? "", long = "", touched = false, quiet = 0, closing = 0, kept = null, leave = () => {};
     let zoom = 1, left = 0, top = 0; // of the picture, over the size at which it fits
     const tell = (text, on = false) => { $("small").textContent = text; $("small").className = on ? "on" : ""; };
@@ -192,15 +192,18 @@ globalThis.ycMacWindow = (() => {
 
     // One picture at a time, in their order: each is a part of the window over the last.
     let drawing = Promise.resolve();
+    const partly = new Map();
     function picture(bytes) {
       const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
       const [number, part, of] = [v.getUint32(0, true), v.getUint8(4), v.getUint8(5)];
-      if (partly?.number !== number) partly = { number, parts: [] };
-      partly.parts[part] = bytes.subarray(18);
-      if (partly.parts.filter(Boolean).length < of) return;
+      // More than one may be on its way: by the relay, and by the short way once it is there.
+      if (!partly.has(number)) partly.set(number, []);
+      const parts = partly.get(number);
+      parts[part] = bytes.subarray(18);
+      if (parts.filter(Boolean).length < of) return;
+      for (const n of [...partly.keys()]) if (n === number || n < number - 8) partly.delete(n);
       const [x, y, wide, tall, w, h] = [0, 1, 2, 3, 4, 5].map((i) => v.getUint16(6 + i * 2, true));
-      const jpeg = new Blob(partly.parts, { type: "image/jpeg" });
-      partly = null;
+      const jpeg = new Blob(parts, { type: "image/jpeg" });
       drawing = drawing.then(async () => {
         try {
           const image = await createImageBitmap(jpeg);
