@@ -31,8 +31,15 @@ const PACE: Duration = Duration::from_millis(25);
 /// What goes to the phone.
 pub(super) type Out = UnboundedReceiver<Message>;
 
+/// What the phone looks at.
+enum Shown {
+    Plugin(Window),
+    #[cfg(target_os = "macos")]
+    Installer(honeydew_stage::outside::Installer),
+}
+
 pub(super) struct Stage {
-    window: Mutex<Option<Window>>,
+    window: Mutex<Option<Shown>>,
     out: UnboundedSender<Message>,
     /// The state of a song's plugin, in base64, as it comes ([`PART`]).
     parts: Mutex<String>,
@@ -55,6 +62,21 @@ fn spoken(bytes: &[u8]) -> Vec<Message> {
     let part = |p: &[char]| said(&json!({ "part": p.iter().collect::<String>() }));
     let parts = all.chunks(PART).map(part);
     parts.chain([said(&json!({ "whole": true }))]).collect()
+}
+
+/// What a window shows and says, on its way to the phone.
+fn through(out: UnboundedSender<Message>) -> impl FnMut(u8, Vec<u8>) -> bool + Send + 'static {
+    move |kind, bytes| {
+        let messages = match kind {
+            wire::JSON => spoken(&bytes),
+            _ => {
+                let mut message = vec![kind];
+                message.extend(bytes);
+                vec![message.into()]
+            }
+        };
+        messages.into_iter().all(|m| out.send(m).is_ok())
+    }
 }
 
 /// Whether the Mac already slows itself down for its heat: whoever is at it has enough with that.
@@ -104,17 +126,7 @@ impl Stage {
                     id: open.id,
                     state: open.state,
                 };
-                Window::open(&program, &open, move |kind, bytes| {
-                    let messages = match kind {
-                        wire::JSON => spoken(&bytes),
-                        _ => {
-                            let mut message = vec![kind];
-                            message.extend(bytes);
-                            vec![message.into()]
-                        }
-                    };
-                    messages.into_iter().all(|m| out.send(m).is_ok())
-                })
+                Window::open(&program, &open, through(out)).map(Shown::Plugin)
             });
             match opened {
                 Ok(window) => *lock(&stage.window) = Some(window),
@@ -123,6 +135,38 @@ impl Stage {
                 }
             }
         });
+    }
+
+    /// Opens an installer on the Mac's screen, shown on the phone as a plugin's window is. Somebody at the Mac is not
+    /// interrupted, unless `anyway`.
+    #[cfg(target_os = "macos")]
+    pub(super) fn install(self: &Arc<Self>, path: std::path::PathBuf, anyway: bool) {
+        use honeydew_stage::outside::{self, Installer};
+        self.close();
+        let stage = self.clone();
+        std::thread::spawn(move || {
+            let opened = match outside::missing() {
+                Some(why) => Err(json!(Said::Failed(why))),
+                None if !anyway && outside::somebody() => Err(json!({ "busy": true })),
+                None => Installer::open(&path, through(stage.out.clone()))
+                    .map_err(|why| json!(Said::Failed(why))),
+            };
+            match opened {
+                Ok(window) => *lock(&stage.window) = Some(Shown::Installer(window)),
+                Err(why) => drop(stage.out.send(said(&why))),
+            }
+        });
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub(super) fn install(&self, _: std::path::PathBuf, _: bool) {
+        let why = Said::Failed("Por ahora solo en la Mac".into());
+        let _ = self.out.send(said(&json!(why)));
+    }
+
+    /// Where else what goes to the phone goes.
+    pub(super) fn line(&self) -> UnboundedSender<Message> {
+        self.out.clone()
     }
 
     /// Records the sound the plugin is in, in another process and as light as a bank's preset, and sends it: the page
@@ -182,9 +226,14 @@ impl Stage {
     }
 
     pub(super) fn orders(&self, orders: &[Value]) {
-        if let Some(window) = &*lock(&self.window) {
-            for order in orders {
-                window.order(order.to_string().into_bytes());
+        let window = lock(&self.window);
+        for order in orders {
+            let order = order.to_string().into_bytes();
+            match &*window {
+                Some(Shown::Plugin(window)) => window.order(order),
+                #[cfg(target_os = "macos")]
+                Some(Shown::Installer(window)) => window.order(&order),
+                None => {}
             }
         }
     }

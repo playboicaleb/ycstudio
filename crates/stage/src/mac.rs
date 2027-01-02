@@ -755,11 +755,15 @@ impl Stage {
 
 /// All of a window and nothing else, without its shadow, in the screen's own pixels.
 fn alone(window: &NSWindow) -> Option<Picture> {
+    window_picture(window.windowNumber() as u32)
+}
+
+/// The same of any program's window, by its number.
+pub(crate) fn window_picture(window: u32) -> Option<Picture> {
     // CGRectNull: as big as it is.
     let bounds = NSRect::new(NSPoint::new(f64::INFINITY, f64::INFINITY), NSSize::ZERO);
     unsafe {
-        let image =
-            CGWindowListCreateImage(bounds, 1 << 3, window.windowNumber() as u32, 1 | 1 << 3);
+        let image = CGWindowListCreateImage(bounds, 1 << 3, window, 1 | 1 << 3);
         if image.is_null() {
             return None;
         }
@@ -835,7 +839,7 @@ fn wheel(window: &NSWindow, at: NSPoint, down: f64, right: f64) {
             a: i32,
             b: i32,
             c: i32,
-        ) -> *const c_void;
+        ) -> *mut c_void;
     }
     unsafe {
         let made =
@@ -843,8 +847,7 @@ fn wheel(window: &NSWindow, at: NSPoint, down: f64, right: f64) {
         if made.is_null() {
             return;
         }
-        let event: Option<Retained<NSEvent>> =
-            msg_send![NSEvent::class(), eventWithCGEvent: made as *mut c_void];
+        let event: Option<Retained<NSEvent>> = msg_send![NSEvent::class(), eventWithCGEvent: made];
         let origin = window.frame().origin;
         let view = window
             .contentView()

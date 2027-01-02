@@ -10,6 +10,8 @@ mod child;
 pub mod host;
 #[cfg(target_os = "macos")]
 pub mod mac;
+#[cfg(target_os = "macos")]
+pub mod outside;
 pub mod picture;
 pub mod wire;
 

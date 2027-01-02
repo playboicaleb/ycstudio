@@ -49,6 +49,8 @@ pub(in crate::app) enum Ask {
         uid: String,
     },
     Stop,
+    /// Looks for the plugins that were just installed. Never the phone's own words.
+    Scan,
 }
 
 /// Which of a bank to record.
@@ -265,7 +267,7 @@ impl HoneydewApp {
                 None
             }
             // The bridge's own (`app/discord/stage.rs`).
-            Ask::Sound(_) | Ask::Window { .. } => None,
+            Ask::Sound(_) | Ask::Window { .. } | Ask::Scan => None,
             Ask::Stop => {
                 self.stop_bank();
                 None

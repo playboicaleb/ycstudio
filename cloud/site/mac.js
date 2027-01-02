@@ -120,8 +120,8 @@ globalThis.ycMacPlugins = (() => {
       if (recording) return under(told);
       if (asked) return cats ? categories() : void (s.body.innerHTML = note(`Abriendo «${asked.name}» en la Mac para ver sus categorías…`), s.foot(windowed(asked)));
       if (!list) { s.body.innerHTML = told + note("Pidiendo la lista…"); return; }
-      if (!list.length) { s.body.innerHTML = told + note("Tu Mac no tiene instrumentos, o todavía los está buscando."); return; }
-      s.body.innerHTML = `${told}${lone ? `<p>${alone(lone)}</p>` : ""}${side ? "" : `<p><button class="pn-side grow" data-do="other">${shared() ? (ycMac.paired ? "Ver los de mi Mac" : "Unir con mi Mac") : ycFriendMac.paired ? "Ver los de la Mac de mi amigo" : "Tengo el código de un amigo"}</button></p>`}${find("Buscar plugin")}<div class="rows"></div>`;
+      if (!list.length) { s.body.innerHTML = told + note("Tu Mac no tiene instrumentos, o todavía los está buscando.") + (side || shared() ? "" : '<p><button class="pn-side grow" data-do="files">Descargar e instalar en tu Mac</button></p>'); return; }
+      s.body.innerHTML = `${told}${lone ? `<p>${alone(lone)}</p>` : ""}${side || shared() ? "" : '<p><button class="pn-side grow" data-do="files">Descargar e instalar en tu Mac</button></p>'}${side ? "" : `<p><button class="pn-side grow" data-do="other">${shared() ? (ycMac.paired ? "Ver los de mi Mac" : "Unir con mi Mac") : ycFriendMac.paired ? "Ver los de la Mac de mi amigo" : "Tengo el código de un amigo"}</button></p>`}${find("Buscar plugin")}<div class="rows"></div>`;
       typed(() => {
         const hits = list.filter((p) => plain(`${p.name} ${p.vendor}`).includes(plain(query)));
         s.body.querySelector(".rows").innerHTML = hits.map((p) => `<button class="pn-row" data-do="look" data-uid="${esc(p.uid)}">${ICON.instrument}${say(p.name, [p.vendor, p.format].filter(Boolean).join(" · "))}${ICON.on}</button>`).join("") || note("Ninguno se llama así.");
@@ -207,6 +207,10 @@ globalThis.ycMacPlugins = (() => {
         [list, recording, asked, cats, says, query] = [null, null, null, null, "", ""];
         mac = shared() ? ycMac : ycFriendMac;
         return mac.paired ? connect() : draw();
+      }
+      if (what === "files") {
+        s.close();
+        return ycMacFiles.open();
       }
       if (what === "look") {
         const p = list.find((x) => x.uid === b.dataset.uid);

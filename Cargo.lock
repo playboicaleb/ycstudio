@@ -3178,6 +3178,8 @@ dependencies = [
  "futures-util",
  "getrandom 0.3.4",
  "honeydew-audio",
+ "honeydew-browser",
+ "honeydew-downloads",
  "honeydew-mapper",
  "honeydew-stage",
  "honeydew-webpane",

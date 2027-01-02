@@ -618,6 +618,12 @@ impl Run {
                 self.film(&session, true);
             }
         }
+        // Nobody looks: no pictures are made until a size comes again.
+        if order["away"] == true
+            && let Some(session) = self.shown().map(|t| t.session.clone())
+        {
+            self.film(&session, false);
+        }
         // A phone that came back: it has nothing of what it was told before.
         if order["hello"] == true {
             self.told = Value::Null;

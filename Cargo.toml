@@ -111,6 +111,9 @@ os-vst2 = { path = "vendor/lemon-studio/os-vst2" }
 honeydew-mapper = { path = "crates/mapper" }
 # A plugin's own window on the phone, from a process of its own (`app/discord/stage.rs`).
 honeydew-stage = { path = "crates/stage" }
+# The user's Chrome and their downloads, from their phone (`app/discord/errands.rs`).
+honeydew-browser = { path = "crates/browser" }
+honeydew-downloads = { path = "crates/downloads" }
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd", target_os = "macos", target_os = "windows"))'.dependencies]
 getrandom = "0.3.4"

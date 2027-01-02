@@ -619,16 +619,17 @@ impl MainScreen {
         let lead = app.audio.playhead_lead();
         let follow = (audio.filter(|_| playing))
             .map(|s| s.transport_tick.saturating_add_signed(lead) as f64 / f64::from(PPQ));
-        // Reserve the ruler's cells for the delete, slice and zoom taps; the grid below keeps its full width.
+        // Reserve the two ruler cells for zoom taps; the grid below keeps its full width.
         let right = ruler_area.right().min(match page_bar() {
             true => f32::INFINITY,
             false => app.regions.screen.right() - m.u(2.1),
         });
-        // Narrower than tall: four of them leave a phone most of its ruler, and a thumb still finds each.
-        let button_w = (ruler_area.height() * 0.66).min((right - grid.left()).max(0.0) / 7.0);
+        let button_w = ruler_area
+            .height()
+            .min((right - grid.left()).max(0.0) / 3.0);
         let marks = ruler_area
             .with_min_x(grid.left())
-            .with_max_x(right - 4.0 * button_w);
+            .with_max_x(right - 2.0 * button_w);
         let scroll = self.scroll(ui, marks, track_area, content, (follow, !app.covered), m);
         let row_h = self.row_h(m);
         let axis = self.axis(grid.left(), m);
@@ -814,21 +815,20 @@ impl MainScreen {
             top_of(content.rows as f32),
             m,
         );
-        let outer_clip = ui.clip_rect();
-        ui.set_clip_rect(outer_clip.intersect(track_area));
-        let add = filled_circle_button(
-            ui,
-            Id::new("add_channel_button"),
-            add_center,
-            m.u(ADD_D),
-            text,
-        );
-        for bar in plus_bars(add_center, m) {
-            ui.painter().rect_filled(bar, 0.0, c.menu_fill.to_color32());
+        // Not through the clips' bar, which goes under the last row too.
+        let add_rect = Rect::from_center_size(add_center, Vec2::splat(m.u(ADD_D)));
+        if !self.clips.row.over(add_rect) {
+            let outer_clip = ui.clip_rect();
+            ui.set_clip_rect(outer_clip.intersect(track_area));
+            let id = Id::new("add_channel_button");
+            let add = filled_circle_button(ui, id, add_center, m.u(ADD_D), text);
+            for bar in plus_bars(add_center, m) {
+                ui.painter().rect_filled(bar, 0.0, c.menu_fill.to_color32());
+            }
+            ui.set_clip_rect(outer_clip);
+            // While the popup is open its backdrop takes every click, so this is only ever a click that opens it.
+            self.add_channel_open |= add.clicked() && !crate::app::panels::new_track(None);
         }
-        ui.set_clip_rect(outer_clip);
-        // While the popup is open its backdrop takes every click, so this is only ever a click that opens it.
-        self.add_channel_open |= add.clicked() && !crate::app::panels::new_track(None);
         let screen = ui.max_rect();
         actions.add = self.add_channel_popup(ui.ctx(), add_center, screen, &cx);
         actions.track = self.track_menu(ui.ctx(), app.song, screen, &cx);
@@ -852,20 +852,9 @@ impl MainScreen {
             }
             None => {}
         }
-        let cell = |index: usize| {
-            let left = marks.right() + index as f32 * button_w;
-            ruler_area.with_min_x(left).with_max_x(left + button_w)
-        };
-        let some = self.clips.selection();
-        if timeline::edit_button(ui, cell(0), timeline::Edit::Delete, some, &cx) && !app.covered {
-            self.clips.delete_selection(app);
-        }
-        let some = !self.clips.under_playhead(app).is_empty();
-        if timeline::edit_button(ui, cell(1), timeline::Edit::Slice, some, &cx) && !app.covered {
-            self.clips.slice_at_playhead(app);
-        }
         for (index, zoom_in) in [false, true].into_iter().enumerate() {
-            let rect = cell(2 + index);
+            let left = marks.right() + index as f32 * button_w;
+            let rect = ruler_area.with_min_x(left).with_max_x(left + button_w);
             if timeline::zoom_button(ui, rect, zoom_in, &cx) && !app.covered {
                 let mut axes = self.axes(track_area, content, m);
                 let was = axes;
@@ -4752,30 +4741,31 @@ mod tests {
     }
 
     #[test]
-    fn a_shown_rows_circles_pop_in() {
-        // From nothing on the frame the row shows.
+    fn the_clips_bar_pops_in() {
+        // From nothing on the frame it shows: the bar, and its last button in a circle of its own.
         let mut rig = Rig::new(song_with_a_clip());
-        // The light bubbles: `text` discs with no handle's rim.
-        let radii = |f: &Frame| -> Vec<f32> {
-            (grid_discs(f).into_iter())
-                .filter(|c| !c.2)
-                .map(|c| c.1)
+        let fill = theme_colors().menu_fill.to_color32();
+        let heights = |f: &Frame| -> Vec<f32> {
+            (f.shapes.iter())
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Rect(r) if r.fill == fill && r.corner_radius.nw > 0 => {
+                        Some(r.rect)
+                    }
+                    _ => None,
+                })
+                .filter(|r| r.left() >= GRID_X && r.top() >= TOP && r.height() < 60.0)
+                .map(|r| r.height())
                 .collect()
         };
         rig.frame(vec![egui::Event::PointerMoved(CLIP)]);
         rig.frame(vec![button(CLIP, true)]);
-        let shown = rig.frame(vec![button(CLIP, false)]);
-        let first = radii(&shown);
-        assert_eq!(first.len(), 6, "{first:?}");
-        assert!(first.iter().all(|&r| r < 1.0), "{first:?}");
-        // 0.1 s on (6 frames at 60 Hz): past full size; then radius 22.4 points (diameter 1.4 U).
-        let next = radii(&rig.frame(vec![]));
-        assert!(next.iter().all(|&r| r > 22.4), "{next:?}");
-        let settled = radii(&rig.frame(vec![]));
-        assert!(
-            settled.iter().all(|&r| (r - 22.4).abs() < 1e-3),
-            "{settled:?}"
-        );
+        rig.frame(vec![button(CLIP, false)]);
+        // 0.1 s on (6 frames at 60 Hz): past full size; then 1.45 U.
+        let next = heights(&rig.frame(vec![]));
+        assert_eq!(next.len(), 2, "{next:?}");
+        assert!(next.iter().all(|&h| h > 46.4), "{next:?}");
+        let settled = heights(&rig.frame(vec![]));
+        assert!(settled.iter().all(|&h| (h - 46.4).abs() < 1e-3));
     }
 
     #[test]
@@ -4991,7 +4981,9 @@ mod tests {
         use egui::TouchPhase::{End, Start};
         let mut rig = Rig::new(two_rows());
         // The drum clip selected; the second finger lands while the first holds the synth clip.
+        // Away from where its bar goes, which would take the finger.
         rig.long_press(pos2(CLIP.x, 144.0));
+        rig.screen.clips.row.hide();
         assert_eq!(rig.screen.clips.selected, Some(DRUM_CLIP));
         let other = CLIP + vec2(300.0, 0.0);
         rig.frame(vec![egui::Event::PointerMoved(CLIP)]);
@@ -6441,38 +6433,37 @@ mod tests {
     }
 
     #[test]
-    fn a_and_the_scissors_cut_at_the_playhead_and_the_bin_and_backspace_delete() {
-        use crate::ui::timeline::Edit;
+    fn a_and_the_bar_cut_at_the_playhead_and_the_bin_and_backspace_delete() {
         use egui::{Key, Modifiers};
-        let button = |edit: Edit| Id::new(("playlist edit", edit));
+        let button = |i: usize| Id::new(("clip_button", i));
+        let (delete, slice, paste) = (button(2), button(6), button(7));
         let mut rig = Rig::new(song_with_a_clip());
         rig.click(CLIP);
+        rig.frame(vec![]);
+        // Below the clip, and nothing to paste yet.
+        assert!(rig.rect_of(slice).unwrap().top() > CLIP.y);
+        assert_eq!(rig.rect_of(paste), None);
         // The playhead is at the start, before the clip: there is nothing to cut.
+        assert_eq!(rig.click_id(slice).0, None);
         assert_eq!(rig.key(Key::A, Modifiers::NONE), None);
-        assert_eq!(rig.click_id(button(Edit::Slice)).0, None);
         let end = |rig: &Rig| rig.clips(2)[0].visible_ticks() as u32;
         let (start, long) = (512, end(&rig));
         FOLLOW.set(Some(u64::from(start + long / 4)));
         assert_eq!(rig.key(Key::A, Modifiers::NONE), Some(SongEdit::Final));
         assert_eq!(rig.starts(2), [(1, start), (2, start + long / 4)]);
-        // The button, on what is selected: what follows the cut.
-        FOLLOW.set(Some(u64::from(start + long / 2)));
-        let edit = rig.click_id(button(Edit::Slice)).0;
-        assert_eq!(edit, Some(SongEdit::Final));
-        assert_eq!(rig.clips(2).len(), 3);
         assert_eq!(
             rig.key(Key::Backspace, Modifiers::NONE),
             Some(SongEdit::Final)
         );
+        assert_eq!(rig.starts(2), [(1, start)]);
+        // The bar's, and it pastes where the playhead is.
+        FOLLOW.set(Some(u64::from(start + long / 8)));
+        rig.frame(vec![]);
+        rig.click(pos2(210.0, CLIP.y));
+        rig.frame(vec![]);
+        assert_eq!(rig.click_id(slice).0, Some(SongEdit::Final));
         assert_eq!(rig.clips(2).len(), 2);
-        // Nothing is selected now.
-        assert_eq!(rig.click_id(button(Edit::Delete)).0, None);
         FOLLOW.set(None);
-        rig.click(CLIP);
-        assert!(rig.screen.clips.selection());
-        let edit = rig.click_id(button(Edit::Delete)).0;
-        assert_eq!(edit, Some(SongEdit::Final));
-        assert_eq!(rig.clips(2).len(), 1);
     }
 
     #[test]
@@ -6663,8 +6654,8 @@ mod tests {
             Rect::from_min_max(pos2(0.0, 0.0), pos2(1170.0, TOP)),
             c.background.to_color32()
         )));
-        // It ends where the four buttons start, kept 2.1 U clear of the screen's right edge.
-        let marks_right = 1170.0 - 2.1 * 32.0 - 4.0 * 0.66 * TOP;
+        // It ends where the two zoom buttons start, kept 2.1 U clear of the screen's right edge.
+        let marks_right = 1170.0 - 2.1 * 32.0 - 2.0 * TOP;
         assert!(rects.contains(&(
             Rect::from_min_max(pos2(50.0, 0.0), pos2(marks_right, TOP)),
             c.background.to_color32()

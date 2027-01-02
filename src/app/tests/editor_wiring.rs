@@ -3724,6 +3724,8 @@ mod editors {
         for (row, view) in [(0, View::AutomationEditor(0)), (1, View::AudioEditor(1))] {
             let mut rig = two_clips();
             rig.click(clip(row));
+            // The handles are there a frame later, and the bar goes under them.
+            rig.frame(vec![]);
             rig.frame(vec![]);
             rig.click_id(egui::Id::new(("clip_button", 4_usize)));
             rig.frame(vec![]);

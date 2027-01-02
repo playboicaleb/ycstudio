@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
 mod bridge;
+mod errands;
 mod friends;
 mod stage;
 use super::cloud::Ask;
@@ -151,6 +152,8 @@ pub(super) struct Discord {
     friends: friends::Friends,
     /// How far a recording was when the browser was last told.
     told: Option<Option<serde_json::Value>>,
+    /// The plugins there were when the phone installed some, until the new ones are found.
+    scan: Option<std::collections::HashSet<String>>,
     pub(super) open: bool,
     /// The token field, cleared once stored.
     typed: String,
@@ -747,7 +750,26 @@ impl HoneydewApp {
                 }
                 // The plugin's window is on the Mac, not where the browser is.
                 (Ask::One { .. }, _) => {}
+                (Ask::Scan, _) => {
+                    let there = crate::plugins::available().into_iter().map(|p| p.uid);
+                    self.discord.scan = Some(there.collect());
+                    crate::plugins::rescan_folders(&self.settings.plugin_folders, false);
+                }
                 (ask, _) => answers.extend(self.bank_asked(ctx, ask)),
+            }
+        }
+        if self.discord.scan.is_some() {
+            if crate::plugins::scanning() {
+                ctx.request_repaint_after(Duration::from_millis(500));
+            } else if let Some(before) = self.discord.scan.take() {
+                let new: Vec<_> = (crate::plugins::available().into_iter())
+                    .filter(|p| !before.contains(&p.uid))
+                    .map(|p| {
+                        serde_json::json!({ "uid": p.uid, "name": p.name, "format": p.format,
+                        "instrument": p.kind == crate::plugins::PluginKind::Instrument })
+                    })
+                    .collect();
+                answers.push(serde_json::json!({ "shelf": { "ready": new } }));
             }
         }
         let now = self.bank_told();

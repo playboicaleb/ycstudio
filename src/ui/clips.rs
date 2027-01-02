@@ -194,6 +194,9 @@ pub(crate) const BUTTON_D: f32 = 1.4;
 const ROW_B: f32 = 1.5;
 const ROW_SLOT: f32 = 1.6;
 const ROW_M: f32 = 0.2;
+/// The playlist's bar of icons: its height, and how wide a button may be.
+const BAR_H: f32 = 1.45;
+const BAR_SLOT: f32 = 1.5;
 /// Labels shrink until each fits this share of a button's diameter.
 const LABEL_FIT: f32 = 0.85;
 // The clip drawing.
@@ -471,25 +474,49 @@ impl Drag {
     }
 }
 
-/// The floating buttons, left to right.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ClipOp {
-    Copy,
-    Duplicate,
-    Delete,
-    Snap,
-    Edit,
-    More,
+/// The bar's buttons; the number is the button's id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum ClipOp {
+    Copy = 0,
+    Duplicate = 1,
+    Delete = 2,
+    Snap = 3,
+    Edit = 4,
+    More = 5,
+    /// At the playhead.
+    Slice = 6,
+    Paste = 7,
 }
 
-const OPS: [(ClipOp, &str); 6] = [
-    (ClipOp::Copy, "Copy"),
-    (ClipOp::Duplicate, "Duplicate"),
-    (ClipOp::Delete, "Delete"),
-    (ClipOp::Snap, "Snap"),
-    (ClipOp::Edit, "Edit"),
-    (ClipOp::More, "More..."),
-];
+impl ClipOp {
+    /// Left to right; `More` is apart, at the end. Without a clip to paste there is no `Paste`.
+    const ALL: [Self; 8] = [
+        Self::Delete,
+        Self::Copy,
+        Self::Paste,
+        Self::Slice,
+        Self::Duplicate,
+        Self::Snap,
+        Self::Edit,
+        Self::More,
+    ];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Copy => "Copiar",
+            Self::Duplicate => "Duplicar",
+            Self::Delete => "Borrar",
+            Self::Snap => "Ajustar a la cuadrícula",
+            Self::Edit => "Editar",
+            Self::More => "Más",
+            Self::Slice => "Cortar donde está el cursor",
+            Self::Paste => "Pegar donde está el cursor",
+        }
+    }
+}
+
+/// What `Slice` says when the playhead is not over the clip.
+const NOT_OVER: &str = "Pon el cursor sobre el clip para cortarlo ahí";
 
 impl Clips {
     /// Draws and edits the clips of the visible track rows. `rows` gives each row's channel, lane and lane rect; `grid`
@@ -942,12 +969,15 @@ impl Clips {
                 one_row,
                 handles: &handles,
             });
-        let labels = OPS.map(|(_, label)| label);
         self.row.covered = app.covered;
-        let clicked = self
-            .row
-            .show(ui, "clip_button", sel, view, &labels, &app.cx);
-        let button = clicked.and_then(|(i, center)| self.act(app, i, center, snap));
+        // Dimmed where there is nothing to cut; pressed all the same, it says why.
+        let sliced = sel.is_some() && !self.under_playhead(app).is_empty();
+        let ops: Vec<_> = (ClipOp::ALL.into_iter())
+            .filter(|&op| op != ClipOp::Paste || !self.clipboard.is_empty())
+            .map(|op| (op, op != ClipOp::Slice || sliced))
+            .collect();
+        let clicked = self.row.show_bar(ui, sel, view, &ops, &app.cx);
+        let button = clicked.and_then(|(op, center)| self.act(app, op, center, snap));
         self.follow_drag(ui, app, axis, drag_unit, rows);
         self.follow_fade(ui, app, axis);
         // A handle let go wobbles from the growth it had.
@@ -1165,13 +1195,7 @@ impl Clips {
             EditKey::Cut | EditKey::Delete => {}
             EditKey::Slice => self.slice_at_playhead(app),
             EditKey::Paste => {
-                let show = app.settings.show_hidden_tracks;
-                let clips = self.to_paste(app.song, (channel, lane), show);
-                let pasted = paste_clips(app.song, &clips, tick, (channel, lane), snap, show);
-                if !pasted.is_empty() {
-                    self.set_selection(pasted);
-                    app.song_edited(true);
-                }
+                self.paste(app, tick, (channel, lane), snap);
             }
             EditKey::Open => {
                 let bar = app.song.time_sig.bar_beats();
@@ -1201,12 +1225,23 @@ impl Clips {
         }
     }
 
-    pub(crate) fn selection(&self) -> bool {
+    /// The clipboard's clips from `tick` on `track`, which are selected then.
+    fn paste(&mut self, app: &mut AppCtx, tick: f64, track: (usize, usize), snap: f64) {
+        let show = app.settings.show_hidden_tracks;
+        let clips = self.to_paste(app.song, track, show);
+        let pasted = paste_clips(app.song, &clips, tick, track, snap, show);
+        if !pasted.is_empty() {
+            self.set_selection(pasted);
+            app.song_edited(true);
+        }
+    }
+
+    fn selection(&self) -> bool {
         self.selected.is_some() || !self.group.is_empty()
     }
 
     /// The selected clips under the playhead, or with none selected the current track's.
-    pub(crate) fn under_playhead(&self, app: &AppCtx) -> Vec<ClipRef> {
+    fn under_playhead(&self, app: &AppCtx) -> Vec<ClipRef> {
         let at = app.snapshot.map_or(0, |s| s.transport_tick);
         let mut all = self.targets();
         if all.is_empty() {
@@ -1223,7 +1258,7 @@ impl Clips {
     }
 
     /// Cuts [`Self::under_playhead`] there. What follows the cut stays selected, if anything was.
-    pub(crate) fn slice_at_playhead(&mut self, app: &mut AppCtx) {
+    fn slice_at_playhead(&mut self, app: &mut AppCtx) {
         let at = app.snapshot.map_or(0, |s| s.transport_tick);
         let mut after = Vec::new();
         for r in self.under_playhead(app) {
@@ -1241,15 +1276,6 @@ impl Clips {
             self.set_selection(after);
         }
         app.song_edited(true);
-    }
-
-    /// Takes out what is selected.
-    pub(crate) fn delete_selection(&mut self, app: &mut AppCtx) {
-        self.row.hide();
-        let targets = self.targets();
-        if !targets.is_empty() {
-            self.delete(app, &targets);
-        }
     }
 
     /// A tap on clip `r` (module docs): it becomes current and selected, or deselected when it was both already; on
@@ -1430,13 +1456,7 @@ impl Clips {
                 }
             }
             Some(Tap::Button(_)) => {
-                let show = app.settings.show_hidden_tracks;
-                let clips = self.to_paste(app.song, (channel, lane), show);
-                let pasted = paste_clips(app.song, &clips, tick, (channel, lane), snap, show);
-                if !pasted.is_empty() {
-                    self.set_selection(pasted);
-                    app.song_edited(true);
-                }
+                self.paste(app, tick, (channel, lane), snap);
             }
             Some(Tap::Away) | None => {}
         }
@@ -1732,11 +1752,11 @@ impl Clips {
             .collect();
     }
 
-    /// Floating button `i`, at `center`, clicked over the selected clip or the group.
-    fn act(&mut self, app: &mut AppCtx, i: usize, center: Pos2, snap: f64) -> Option<Nav> {
+    /// The bar's `op`, its button at `center`, clicked for the selected clip or the group.
+    fn act(&mut self, app: &mut AppCtx, op: ClipOp, center: Pos2, snap: f64) -> Option<Nav> {
         let targets = self.targets();
         let &first = targets.first()?;
-        match OPS[i].0 {
+        match op {
             ClipOp::Copy => {
                 self.copy_selection(app.song);
                 self.deselect();
@@ -1748,6 +1768,12 @@ impl Clips {
                 app.song_edited(true);
             }
             ClipOp::Delete => self.delete(app, &targets),
+            ClipOp::Slice if self.under_playhead(app).is_empty() => app.files.flash(NOT_OVER),
+            ClipOp::Slice => self.slice_at_playhead(app),
+            ClipOp::Paste => {
+                let at = app.snapshot.map_or(0, |s| s.transport_tick) as f64;
+                self.paste(app, cell(at, snap), (first.channel, first.lane), snap);
+            }
             ClipOp::Snap => {
                 let mut changed = false;
                 for r in targets {
@@ -3530,6 +3556,11 @@ impl FloatingRow {
         self.drawn
     }
 
+    /// Whether it covers any of `rect`, which is not to be touched through it.
+    pub(crate) fn over(&self, rect: Rect) -> bool {
+        self.drawn.is_some_and(|row| row.intersects(rect))
+    }
+
     /// The row showed in its last frame.
     pub(crate) fn showing(&self) -> bool {
         self.drawn.is_some()
@@ -3575,38 +3606,10 @@ impl FloatingRow {
         labels: &[&str],
         cx: &UiCtx,
     ) -> Option<(usize, Pos2)> {
-        let (press, release) = ui.input(|i| {
-            let at = |down: bool| {
-                i.events.iter().find_map(|e| match *e {
-                    egui::Event::PointerButton { pos, pressed, .. } if pressed == down => Some(pos),
-                    _ => None,
-                })
-            };
-            (at(true), at(false))
-        });
-        // On the grid, and not under a popup or an overlay.
-        let press = press.filter(|&p| {
-            !self.covered && view.grid.contains(p) && ui.ctx().layer_id_at(p) == Some(ui.layer_id())
-        });
-        self.track(view, sel.as_ref().map(|s| s.rect), press, release);
         let (c, m) = (&cx.theme.colors, cx.m);
         let size = vec2(m.u(ROW_SLOT) * labels.len() as f32, m.u(ROW_B));
-        let px = 1.0 / m.ppp();
-        let was = self.drawn.is_some();
-        self.drawn = (self.anchor.zip(sel))
-            .and_then(|(finger, sel)| place_row(&sel, finger, view.grid, size, m.u(ROW_M), px));
-        let row = self.drawn?;
-        // The pop-in: shown from hidden, every circle's radius is scaled by 1.0515·sin(1.885·(1 − a)), a ← 0.6·a per
-        // frame (per 60 Hz frame of input time, as the editors' pops), 0 below 0.01. Input never waits for it.
-        let now = ui.input(|i| i.time);
-        if !was {
-            self.shown_at = now;
-        }
-        let a = pop_in(ROW_POP, now - self.shown_at);
-        if a > 0.0 {
-            ui.ctx().request_repaint();
-        }
-        let (d, scale) = (m.u(BUTTON_D), row_pop_scale(a));
+        let (row, scale) = self.place(ui, sel, view, (size, false), m)?;
+        let d = m.u(BUTTON_D);
         let font = label_font(ui.ctx(), m, d, labels);
         let mut clicked = None;
         for (i, &label) in labels.iter().enumerate() {
@@ -3622,6 +3625,107 @@ impl FloatingRow {
             }
         }
         clicked
+    }
+
+    /// The playlist's row: a dark bar of icons under the selection (over it where there is no room), the last of `ops`
+    /// in a circle of its own. One that is off is dimmed. The id of `op`'s is `("clip_button", op)`, by its number.
+    fn show_bar(
+        &mut self,
+        ui: &mut egui::Ui,
+        sel: Option<Selection>,
+        view: GridView,
+        ops: &[(ClipOp, bool)],
+        cx: &UiCtx,
+    ) -> Option<(ClipOp, Pos2)> {
+        let (c, m) = (&cx.theme.colors, cx.m);
+        let (high, gap) = (m.u(BAR_H), m.u(ROW_M));
+        // As wide as a thumb likes, or what a phone has.
+        let room = view.grid.width() - 2.0 * gap - high - gap - 1.0 / m.ppp();
+        let many = ops.len().saturating_sub(1) as f32;
+        let slot = m.u(BAR_SLOT).min(room / many);
+        let size = vec2(slot * many + gap + high, high);
+        let (row, scale) = self.place(ui, sel, view, (size, true), m)?;
+        let shown = Rect::from_center_size(row.center(), row.size() * scale);
+        let bar = shown.with_max_x(shown.left() + slot * many * scale);
+        let rest = shown.with_min_x(shown.right() - high * scale);
+        let fill = c.menu_fill.to_color32();
+        for part in [bar, rest] {
+            ui.painter().rect_filled(part, part.height() / 2.0, fill);
+        }
+        let mut clicked = None;
+        for (i, &(op, on)) in ops.iter().enumerate() {
+            let rect = match op {
+                ClipOp::More => row.with_min_x(row.right() - high),
+                _ => Rect::from_min_size(
+                    row.left_top() + vec2(i as f32 * slot, 0.0),
+                    vec2(slot, high),
+                ),
+            };
+            let response = ui.interact(
+                rect,
+                Id::new(("clip_button", op as usize)),
+                egui::Sense::click_and_drag(),
+            );
+            let strong = match (on, response.is_pointer_button_down_on()) {
+                (false, _) => 0.35,
+                (true, true) => 0.6,
+                (true, false) => 1.0,
+            };
+            let ink = c.text.to_color32().gamma_multiply(strong);
+            super::timeline::clip_icon(ui.painter(), rect.center(), high * 0.52 * scale, op, ink);
+            response
+                .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, on, op.name()));
+            if response.on_hover_text(op.name()).clicked() {
+                clicked = Some((op, rect.center()));
+            }
+        }
+        clicked
+    }
+
+    /// One frame of a row of `size`, under the selection where it may with `below`: where it is, while shown, and its
+    /// pop-in scale.
+    fn place(
+        &mut self,
+        ui: &egui::Ui,
+        sel: Option<Selection>,
+        view: GridView,
+        (size, below): (Vec2, bool),
+        m: &Metrics,
+    ) -> Option<(Rect, f32)> {
+        let (press, release) = ui.input(|i| {
+            let at = |down: bool| {
+                i.events.iter().find_map(|e| match *e {
+                    egui::Event::PointerButton { pos, pressed, .. } if pressed == down => Some(pos),
+                    _ => None,
+                })
+            };
+            (at(true), at(false))
+        });
+        // On the grid, and not under a popup or an overlay.
+        let press = press.filter(|&p| {
+            !self.covered && view.grid.contains(p) && ui.ctx().layer_id_at(p) == Some(ui.layer_id())
+        });
+        self.track(view, sel.as_ref().map(|s| s.rect), press, release);
+        let px = 1.0 / m.ppp();
+        let was = self.drawn.is_some();
+        self.drawn = (self.anchor.zip(sel)).and_then(|(mut finger, mut sel)| {
+            if below {
+                (finger.y, sel.one_row) = (sel.rect.bottom(), false);
+            }
+            place_row(&sel, finger, view.grid, size, m.u(ROW_M), px)
+        });
+        let row = self.drawn?;
+        // The pop-in: shown from hidden, every circle's radius is scaled by 1.0515·sin(1.885·(1 − a)), a ← 0.6·a per
+        // frame (per 60 Hz frame of input time, as the editors' pops), 0 below 0.01. Input never waits for it.
+        let now = ui.input(|i| i.time);
+        if !was {
+            self.shown_at = now;
+        }
+        let a = pop_in(ROW_POP, now - self.shown_at);
+        if a > 0.0 {
+            ui.ctx().request_repaint();
+        }
+        Some((row, row_pop_scale(a)))
     }
 }
 

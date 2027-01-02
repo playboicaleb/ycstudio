@@ -1,6 +1,7 @@
 //! The studio in a browser to this Mac's bot. A browser can't join Discord's voice, so its page sends the sound here
 //! through a relay (cloud/discord-relay), and the bot plays it. While the app is open and was ever paired, a thread
 //! keeps a connection to the relay's room of the two; it asks nothing of the window, which may be hidden.
+use super::errands::Errands;
 use super::stage::{Out, Stage};
 use super::{Ask, Bot, Room, Status, load_secret, store_secret};
 use eframe::egui;
@@ -69,6 +70,8 @@ impl Bridge {
         };
         let (stage, mut out) = Stage::new();
         let shown = stage.clone();
+        // A friend has none of it.
+        let errands = (!friend).then(|| Errands::new(desk.clone(), stage.clone(), ctx.clone()));
         std::thread::spawn(move || {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -76,7 +79,7 @@ impl Bridge {
             let Ok(runtime) = runtime else { return };
             runtime.block_on(async {
                 tokio::select! {
-                    () = keep(&url, &ctx, &bot, &window, (&shown, &mut out), &mut guest) => {}
+                    () = keep(&url, &ctx, &bot, &window, (&shown, &mut out), &mut guest, errands.as_ref()) => {}
                     _ = &mut ended => {}
                 }
             });
@@ -181,12 +184,13 @@ async fn keep(
     desk: &Mutex<Desk>,
     (stage, out): (&Stage, &mut Out),
     guest: &mut Guest,
+    errands: Option<&Errands>,
 ) {
     let mut wait = 2;
     loop {
         let start = Instant::now();
         let replaced = matches!(
-            serve(url, ctx, bot, desk, (stage, &mut *out), guest).await,
+            serve(url, ctx, bot, desk, (stage, &mut *out), guest, errands).await,
             Ok(true)
         );
         guest.away.get_or_insert_with(Instant::now);
@@ -233,6 +237,7 @@ async fn serve(
     desk: &Mutex<Desk>,
     (stage, out): (&Stage, &mut Out),
     guest: &mut Guest,
+    errands: Option<&Errands>,
 ) -> Result<bool, Error> {
     let (socket, _) = tokio_tungstenite::connect_async(url).await?;
     let (mut send, mut receive) = socket.split();
@@ -261,6 +266,12 @@ async fn serve(
                         }
                         if let Some(part) = said["part"].as_str() {
                             stage.part(part, said["first"] == true);
+                        }
+                        if let Some(errands) = errands
+                            && !(said["browse"].is_null() && said["shelf"].is_null())
+                        {
+                            guest.away = None;
+                            errands.order(&said);
                         }
                         if let Some(order) = said["do"].as_str() {
                             guest.away = None;
@@ -421,6 +432,17 @@ mod tests {
         assert_eq!(decode(&data), Some((44_100, vec![0.0, 0.5, -1.0, 0.0])));
         assert_eq!(decode(&[1, 2]), None);
         assert_eq!(decode(&[0; 8]), None, "no such rate");
+    }
+
+    /// The user's own phone at a relay on this computer, for trying cloud/site/mac-browser.js.
+    #[test]
+    #[ignore = "stands for the Mac as long as YC_STAY says, in seconds"]
+    fn the_mac_for_a_page() {
+        let env = |name| std::env::var(name).unwrap();
+        let bot = Arc::new(Bot::default());
+        let ctx = egui::Context::default();
+        let _bridge = Bridge::open(&ctx, &bot, env("YC_RELAY_ROOM"), false);
+        std::thread::sleep(Duration::from_secs(env("YC_STAY").parse().unwrap()));
     }
 
     /// Against the relay on this computer, with cloud/discord-relay/test.mjs as the browser.

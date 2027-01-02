@@ -14,6 +14,7 @@ globalThis.ycMacWindow = (() => {
     #mw form { display: grid; gap: 12px; padding: 24px; width: min(340px, 100%); box-sizing: border-box; } #mw form p { padding: 0; } #mw form input { position: static; opacity: 1; width: 100%; height: 50px; box-sizing: border-box; border-radius: 12px; border: 1px solid #3a404c; background: #16181d; color: #fff; text-align: center; font: 600 20px/1 ui-monospace, monospace; letter-spacing: .12em; text-transform: uppercase; } #mw form button { background: #e0294a; height: 50px; }
     #mw .keys { height: 120px; display: flex; position: relative; margin: 10px 14px 12px; } #mw .keys i { flex: 1; margin: 0 1px; background: #f2f4f7; border-radius: 0 0 6px 6px; } #mw .keys i.black { position: absolute; top: 0; height: 62%; background: #16181d; margin: 0; } #mw .keys i.on { background: #ff8da0; }
     #mw input { position: absolute; opacity: 0; left: 0; top: 0; width: 1px; height: 1px; font-size: 16px; }
+    #mw [hidden] { display: none !important; }
     @media (orientation: landscape) and (max-height: 500px) { #mw { flex-direction: row; } #mw header { flex-direction: column; padding: 10px; } #mw header div { display: none; } #mw .keys { display: none; } }`;
   let root = null, close = () => {};
 
@@ -102,7 +103,8 @@ globalThis.ycMacWindow = (() => {
   }
 
   // `plugin`: { uid, name }, or one of a song: { format, id, name, state, keep({ state, params }) }, its state in base64,
-  // `keep` is told what it is left at, and `left` at last, with the Mac.
+  // `keep` is told what it is left at, and `left` at last, with the Mac. Or an installer: { name, begin(anyway), ended },
+  // whose window `begin` asks the Mac for (mac-browser.js).
   function open(plugin, mac = null) {
     close();
     if (!document.getElementById("mw-css")) document.head.append(Object.assign(document.createElement("style"), { id: "mw-css", textContent: CSS }));
@@ -317,6 +319,20 @@ globalThis.ycMacWindow = (() => {
         state = stage.kept.state;
         kept = Promise.resolve(plugin.keep?.(stage.kept));
         if (closing) close();
+      } else if (stage.busy) {
+        // An installer shows on the Mac's own screen.
+        const box = document.createElement("form");
+        box.innerHTML = `<p>Alguien está usando la Mac ahora, y esta ventana se abre en su pantalla. Puedes esperar a que termine.</p><button>Abrirla de todos modos</button>`;
+        box.addEventListener("submit", (e) => {
+          e.preventDefault();
+          box.replaceWith(document.createElement("p"));
+          words(`Abriendo ${plugin.name} en tu Mac…`);
+          plugin.begin(true);
+        });
+        $(".view p").replaceWith(box);
+      } else if (stage.ended) {
+        close();
+        plugin.ended?.();
       } else if (stage.failed != null) {
         if (closing) return close();
         shown = 0;
@@ -340,7 +356,8 @@ globalThis.ycMacWindow = (() => {
         asked = true;
         words(`Abriendo ${plugin.name} en tu Mac…`);
         late(25_000, "Está tardando mucho. Actualiza YC Studio en la Mac y prueba otra vez.");
-        ask(mac, "window", plugin, state);
+        if (plugin.begin) plugin.begin(false);
+        else ask(mac, "window", plugin, state);
       },
       said(message) {
         if (ended || !message.stage) return;

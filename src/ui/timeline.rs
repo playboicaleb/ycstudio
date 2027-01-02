@@ -92,7 +92,7 @@ pub(super) fn zoom_button(ui: &egui::Ui, rect: Rect, zoom_in: bool, cx: &UiCtx) 
     let painter = ui.painter_at(rect);
     let colors = &cx.theme.colors;
     painter.rect_filled(rect, 0.0, colors.background.to_color32());
-    let size = (rect.width() * 1.2).min(rect.height());
+    let size = rect.width().min(rect.height());
     let lens = rect.center() - vec2(0.055, 0.055) * size;
     let stroke = egui::Stroke::new((size * 0.045).max(1.0), colors.text.to_color32());
     if response.hovered() {
@@ -121,64 +121,117 @@ pub(super) fn zoom_button(ui: &egui::Ui, rect: Rect, zoom_in: bool, cx: &UiCtx) 
         .clicked()
 }
 
-/// What the other buttons by the zoom's do to the clips.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) enum Edit {
-    Slice,
-    Delete,
-}
-
-/// A button as [`zoom_button`]'s, dimmed and dead while it has nothing to do (`on` false).
-pub(super) fn edit_button(ui: &egui::Ui, rect: Rect, edit: Edit, on: bool, cx: &UiCtx) -> bool {
-    let sense = if on { Sense::click() } else { Sense::hover() };
-    let response = ui.interact(rect, Id::new(("playlist edit", edit)), sense);
-    let painter = ui.painter_at(rect);
-    let colors = &cx.theme.colors;
-    painter.rect_filled(rect, 0.0, colors.background.to_color32());
-    if on && response.hovered() {
-        let fill = colors.menu_fill.to_color32();
-        painter.rect_filled(rect.shrink(cx.m.t()), cx.m.t(), fill);
-    }
-    let size = (rect.width() * 1.2).min(rect.height());
-    let ink = (colors.text.to_color32()).gamma_multiply(if on { 1.0 } else { 0.3 });
-    let stroke = egui::Stroke::new((size * 0.045).max(1.0), ink);
-    let at = |x: f32, y: f32| rect.center() + vec2(x, y) * size;
-    match edit {
-        // Scissors, pointing up.
-        Edit::Slice => {
-            for side in [-1.0, 1.0] {
-                painter.circle_stroke(at(0.14 * side, 0.18), size * 0.085, stroke);
-                painter.line_segment([at(0.09 * side, 0.11), at(-0.14 * side, -0.27)], stroke);
-            }
-        }
-        // A bin.
-        Edit::Delete => {
-            painter.line_segment([at(-0.23, -0.16), at(0.23, -0.16)], stroke);
-            let lid = [
-                at(-0.08, -0.16),
-                at(-0.08, -0.25),
-                at(0.08, -0.25),
-                at(0.08, -0.16),
-            ];
-            painter.add(egui::Shape::line(lid.into(), stroke));
-            let bin = [
-                at(-0.17, -0.16),
-                at(-0.14, 0.26),
-                at(0.14, 0.26),
-                at(0.17, -0.16),
-            ];
-            painter.add(egui::Shape::line(bin.into(), stroke));
-            for x in [-0.055, 0.055] {
-                painter.line_segment([at(x, -0.05), at(x, 0.15)], stroke);
-            }
-        }
-    }
-    let (name, tip) = match edit {
-        Edit::Slice => ("Cortar", "Cortar donde está el cursor (A)"),
-        Edit::Delete => ("Borrar", "Borrar lo seleccionado (Delete)"),
+/// The icon of a clip's `op`, `size` across.
+pub(super) fn clip_icon(
+    painter: &egui::Painter,
+    center: Pos2,
+    size: f32,
+    op: super::clips::ClipOp,
+    ink: egui::Color32,
+) {
+    use super::clips::ClipOp;
+    let stroke = egui::Stroke::new((size * 0.075).max(1.0), ink);
+    let at = |x: f32, y: f32| center + vec2(x, y) * size;
+    let line = |points: &[(f32, f32)]| {
+        let points = points.iter().map(|&(x, y)| at(x, y)).collect();
+        painter.add(egui::Shape::line(points, stroke));
     };
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, on, name));
-    response.on_hover_text(tip).clicked()
+    // Its corners cut, which at this size look round.
+    let frame = |left: f32, top: f32, right: f32, bottom: f32| {
+        let cut = 0.09;
+        line(&[
+            (left + cut, top),
+            (right - cut, top),
+            (right, top + cut),
+            (right, bottom - cut),
+            (right - cut, bottom),
+            (left + cut, bottom),
+            (left, bottom - cut),
+            (left, top + cut),
+            (left + cut, top),
+        ]);
+    };
+    match op {
+        // A bin.
+        ClipOp::Delete => {
+            line(&[(-0.42, -0.3), (0.42, -0.3)]);
+            line(&[(-0.14, -0.3), (-0.14, -0.45), (0.14, -0.45), (0.14, -0.3)]);
+            line(&[(-0.32, -0.3), (-0.27, 0.45), (0.27, 0.45), (0.32, -0.3)]);
+            for x in [-0.1, 0.1] {
+                line(&[(x, -0.1), (x, 0.25)]);
+            }
+        }
+        // A sheet before another.
+        ClipOp::Copy => {
+            frame(-0.18, -0.18, 0.44, 0.44);
+            line(&[
+                (-0.2, 0.18),
+                (-0.44, 0.18),
+                (-0.44, -0.44),
+                (0.18, -0.44),
+                (0.18, -0.2),
+            ]);
+        }
+        // A clipboard.
+        ClipOp::Paste => {
+            frame(-0.34, -0.34, 0.34, 0.46);
+            let clip = Rect::from_min_max(at(-0.16, -0.48), at(0.16, -0.22));
+            painter.rect_filled(clip, size * 0.06, ink);
+        }
+        // Its two halves, apart at a dashed line.
+        ClipOp::Slice => {
+            for side in [-1.0, 1.0] {
+                line(&[
+                    (0.48 * side, -0.4),
+                    (0.2 * side, -0.4),
+                    (0.2 * side, 0.4),
+                    (0.48 * side, 0.4),
+                ]);
+            }
+            for y in [-0.44, -0.12, 0.2] {
+                line(&[(0.0, y), (0.0, y + 0.22)]);
+            }
+        }
+        // The same once more, after it.
+        ClipOp::Duplicate => {
+            frame(-0.48, -0.3, -0.06, 0.3);
+            frame(0.06, -0.3, 0.48, 0.3);
+            line(&[(0.27, -0.13), (0.27, 0.13)]);
+            line(&[(0.14, 0.0), (0.4, 0.0)]);
+        }
+        // A magnet.
+        ClipOp::Snap => {
+            let arc = |radius: f32| {
+                let turn = (0..=12).map(|i| std::f32::consts::PI * i as f32 / 12.0);
+                let round = turn.map(|a| (radius * a.cos(), 0.05 + radius * a.sin()));
+                let ends = ([(radius, -0.44)].into_iter()).chain(round);
+                ends.chain([(-radius, -0.44)]).collect::<Vec<_>>()
+            };
+            line(&arc(0.4));
+            line(&arc(0.16));
+            for side in [-1.0, 1.0] {
+                line(&[(0.16 * side, -0.44), (0.4 * side, -0.44)]);
+                line(&[(0.16 * side, -0.2), (0.4 * side, -0.2)]);
+            }
+        }
+        // A pencil.
+        ClipOp::Edit => {
+            line(&[
+                (-0.44, 0.44),
+                (-0.36, 0.14),
+                (0.24, -0.46),
+                (0.46, -0.24),
+                (-0.14, 0.36),
+                (-0.44, 0.44),
+            ]);
+            line(&[(0.1, -0.32), (0.32, -0.1)]);
+        }
+        ClipOp::More => {
+            for x in [-0.34, 0.0, 0.34] {
+                painter.circle_filled(at(x, 0.0), size * 0.08, ink);
+            }
+        }
+    }
 }
 
 /// The ruler hairline q = ceil(0.0375·U) px, in points.

@@ -185,6 +185,7 @@ fn item(path: &Path, inside: &str) -> Value {
         let (signed, by) = signature(path, kind);
         item["signed"] = signed.into();
         item["by"] = by.into();
+        item["checked"] = (signed && checked(path, kind)).into();
     }
     item
 }
@@ -213,6 +214,18 @@ fn signature(path: &Path, kind: &str) -> (bool, String) {
         .arg(path));
     let by = line(&said, "Authority=Developer ID Application: ");
     (whole && by.is_some(), by.unwrap_or_default())
+}
+
+/// Whether Apple looked at it too, and has not taken its word back since.
+fn checked(path: &Path, kind: &str) -> bool {
+    let as_what = match kind {
+        "pkg" => "install",
+        "app" => "execute",
+        // macOS only tells this of what opens by itself.
+        _ => return true,
+    };
+    let mut ask = Command::new("/usr/sbin/spctl");
+    run(ask.args(["--assess", "--type", as_what]).arg(path)).0
 }
 
 /// Attached for reading only, and not shown in Finder.
@@ -289,15 +302,25 @@ fn unpack(archive: &Path, at: &Path, password: &str) -> Result<(), String> {
         return Ok(());
     }
     let said = said.to_lowercase();
-    Err(
-        match ["password", "passphrase", "encrypt"]
-            .iter()
-            .any(|w| said.contains(w))
-        {
-            true => LOCKED.into(),
-            false => "Ese archivo está dañado o incompleto".into(),
-        },
-    )
+    let asks = ["password", "passphrase", "encrypt"]
+        .iter()
+        .any(|w| said.contains(w));
+    Err(match asks || zip && locked(archive) {
+        true => LOCKED.into(),
+        false => "Ese archivo está dañado o incompleto".into(),
+    })
+}
+
+/// Whether anything in the .zip is under a password: its list, at its end, says so of each file.
+fn locked(zip: &Path) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut end = Vec::new();
+    let read = std::fs::File::open(zip).and_then(|mut file| {
+        let size = file.metadata()?.len();
+        file.seek(SeekFrom::Start(size.saturating_sub(4 << 20)))?;
+        file.read_to_end(&mut end)
+    });
+    read.is_ok() && (end.windows(10)).any(|w| w.starts_with(b"PK\x01\x02") && w[8] & 1 == 1)
 }
 
 /// A text that came with it, as a phone shows it.

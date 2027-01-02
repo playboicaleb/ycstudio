@@ -54,6 +54,8 @@ pub enum Said {
         instrument: bool,
     },
     Failed(String),
+    /// An installer that closed its windows.
+    Ended,
     /// Its state, in base64, and what each of its params stands at, by the plugin's own id.
     Kept {
         state: String,
