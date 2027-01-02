@@ -775,7 +775,6 @@ impl PianoRoll {
         // The playhead line's slot: over the notes, under their handles, the marquee and the floating row.
         let line_slot = grid_painter.add(egui::Shape::Noop);
         self.paint_selection(&grid_painter, &g, events, cx);
-        #[cfg(any(target_arch = "wasm32", test))]
         crate::app::live::piano_roll(
             ui,
             cx,
@@ -912,8 +911,9 @@ impl PianoRoll {
         // The playhead knob over them all: above the Snap button, which it overhangs at beat 0, and takes the touches
         // there while it shows, as the playlist's.
         self.knob.armed = opts.armed;
-        let shown = timeline::knob_shown(opts.playing, self.row.showing());
-        match (self.knob).show(ui, id.with("knob"), bars, x, shown, cx) {
+        self.knob.playing = opts.playing;
+        self.knob.row = self.row.showing();
+        match (self.knob).show(ui, id.with("knob"), bars, x, true, cx) {
             Some(KnobGesture::Tap) => actions.push(PianoRollAction::Play),
             Some(KnobGesture::Drop(x)) => {
                 let tick = self.knob.drop_tick(ui, &at, loop_ticks - 1.0, x) as u32;
@@ -936,7 +936,6 @@ impl PianoRoll {
 
     /// Another person's change came into the song: the selection follows its notes ([`crate::app::live::follow`]), and
     /// the change is no outside change that drops it.
-    #[cfg(any(target_arch = "wasm32", test))]
     pub(crate) fn follow(&mut self, song: &Song) {
         let events = self.clip(song).map_or(&[][..], |c| &c.events);
         self.selected = crate::app::live::follow(&self.seen, &self.selected, events, Event::pos);
@@ -1652,6 +1651,7 @@ impl PianoRoll {
         let min_len = snap.map_or(1.0, |unit| unit / 8.0);
         match key {
             EditKey::Close => self.selected.fill(false),
+            EditKey::Slice => {}
             EditKey::Open => {
                 let snap = self
                     .snap

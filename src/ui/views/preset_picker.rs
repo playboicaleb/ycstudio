@@ -141,6 +141,8 @@ pub struct State {
     /// A rack preset load removing modules automation lanes target, held back ([`hold_removal`]) with what it skipped:
     /// the app asks `Delete automation?` first, and shows the skipped modules once it is made.
     pub(crate) ask_remove: Option<Held>,
+    /// The web: a pick still on its way from the cloud library, which loads once it is here.
+    coming: Option<PathBuf>,
     /// A pick loading on a worker.
     loading: Option<Loading>,
     /// The picker was closed while its pick loads: it stays, drawing nothing and taking every click, until the pick
@@ -464,7 +466,7 @@ pub fn show(
     };
     let pass = ui.ctx().cumulative_pass_nr();
     if state.pass + 1 != pass {
-        state.picker = None;
+        (state.picker, state.coming) = (None, None);
         state.loading = None;
         state.closing = false;
         state.grand_download = None;
@@ -621,10 +623,34 @@ pub fn show(
         app.files.path_moved(app.song, &from, to.as_deref());
     }
     sound(picker, app.audio, channel);
-    let Some((action, bytes)) = shown else {
+    // What was picked before it was here, now that it is; another pick takes its place.
+    let came = (shown.is_none())
+        .then(|| (state.coming).take_if(|path| !app.files.fetch(path)))
+        .flatten()
+        .map(|path| {
+            let bytes = app.files.preset_library(exts).read(&path);
+            (PickerAction::Pick(path), Some(bytes))
+        });
+    let Some((action, bytes)) = shown.or(came) else {
         sample_picker::preview(picker, app.audio);
         return None;
     };
+    state.coming = None;
+    // A cloud sound comes first, and then loads by itself: a player's whatever is open, another's in its picker.
+    if let PickerAction::Pick(path) = &action
+        && app.files.fetch(path)
+    {
+        match target {
+            PresetTarget::Module(id) if module_type == Some(SOUNDFONT_PLAYER) => {
+                wait_soundfont(app, channel, id, path);
+            }
+            _ => {
+                app.files.flash(crate::project_files::coming(path));
+                state.coming = Some(path.clone());
+            }
+        }
+        return None;
+    }
     if action == PickerAction::Import {
         if let Some(dir) = module_type.and_then(|t| import_dir(app.files, t)) {
             match module_type {
@@ -1152,10 +1178,22 @@ fn step_soundfont(app: &mut AppCtx, channel: usize, id: i32, by: i32) {
     let Some(next) = next else {
         return;
     };
+    if app.files.fetch(&next) {
+        return wait_soundfont(app, channel, id, &next);
+    }
     // A new pick tries the SoundFonts missing before again.
     app.audio.samples.forget_missing();
     if load_module(app, channel, id, Some((next.as_path(), &[])), None).is_err() {
         app.files.flash(PRESET_FAILED);
+    }
+}
+
+/// The web: the recorded plugin at `path`, still in the cloud library, goes in the SoundFont Player `id` once all of it
+/// is here.
+pub(super) fn wait_soundfont(app: &mut AppCtx, channel: usize, id: i32, path: &Path) {
+    app.files.flash(crate::project_files::coming(path));
+    if let Some(channel) = app.song.channels.get(channel) {
+        crate::plugins::cloud::wait(channel.id, id, path.to_owned());
     }
 }
 
@@ -1205,7 +1243,7 @@ fn close(state: &mut State, app: &mut AppCtx, channel: usize) {
         sound(picker, app.audio, channel);
         sample_picker::preview(picker, app.audio);
     }
-    (state.picker, state.grand_download) = (None, None);
+    (state.picker, state.grand_download, state.coming) = (None, None, None);
 }
 
 /// Starts loading the pick `path` (its `bytes` already read) into module `id` of type `type_id` on the channel with id

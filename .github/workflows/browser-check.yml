@@ -1,0 +1,37 @@
+# Whether the Mac's own Chrome works hidden, with extensions (tools/browser-check.mjs). Its pictures go to browser-shots.
+name: Browser check
+on:
+  push:
+    branches: [mac-desde-el-celular]
+    paths: [".github/workflows/browser-check.yml", "tools/browser-check.mjs"]
+permissions:
+  contents: write
+jobs:
+  check:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - shell: bash
+        run: |
+          set -x +e
+          chrome="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+          sudo mkdir -p "/Library/Managed Preferences"
+          sudo defaults write "/Library/Managed Preferences/com.google.Chrome" ExtensionInstallForcelist -array "ddkjiahejlhfcafbddmgiahcphecmpfh;https://clients2.google.com/service/update2/crx"
+          sudo chmod 644 "/Library/Managed Preferences/com.google.Chrome.plist"
+          mkdir out
+          node tools/browser-check.mjs "$chrome" "$PWD/out" & check=$!
+          sleep 7; screencapture -x out/0-screen.png
+          osascript -e 'tell application "System Events" to get name of every process whose background only is false'
+          ps -axo pcpu,rss,command | grep -i '[G]oogle Chrome' | awk '{c+=$1; m+=$2; n++} END {print "processes", n, "cpu", c, "MB", m/1024}'
+          wait $check
+      - if: always()
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          mkdir shots; cp out/*.png shots/; cd shots
+          for f in *.png; do sips -Z 1400 -s format jpeg "$f" --out "${f%.png}.jpg" >/dev/null; rm "$f"; done
+          git init -q -b browser-shots && git add -A
+          git -c user.name=ci -c user.email=ci@localhost commit -qm "${{ github.sha }}"
+          git push -qf "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY" browser-shots

@@ -17,6 +17,9 @@ use crate::ui::views::{Nav, Overlay, SongEdit};
 /// The message tag of the plugins' notices.
 const NOTICE_TAG: &str = "plugin notice";
 
+/// How long a missing plugin's notice waits for the user's copy of it, in seconds.
+const COPIES_WAIT: f64 = 15.0;
+
 impl HoneydewApp {
     /// At the start: the cached scan, and a background scan of new and changed plugin files.
     pub(super) fn start_plugins(&mut self, ctx: &egui::Context) {
@@ -77,7 +80,13 @@ impl HoneydewApp {
             }
         }
         let message = |o: &Overlay| matches!(o, Overlay::Message { .. });
-        if !self.nav.overlays.iter().any(message) {
+        // The cloud library, listed after the song, may hold the copy a plugin plays by.
+        let now = ctx.input(|i| i.time);
+        let wait = cfg!(target_arch = "wasm32") && plugins::noticed() && {
+            now - *self.noticed_at.get_or_insert(now) < COPIES_WAIT
+        };
+        if !wait && !self.nav.overlays.iter().any(message) {
+            self.noticed_at = None;
             let lines = plugins::take_notices();
             if !lines.is_empty() {
                 self.navigate(Nav::Open(Overlay::Message {

@@ -1522,10 +1522,9 @@ fn the_rolls_playhead_is_the_transports_and_its_line_shows_stopped_and_playing()
     assert_eq!(rig.playhead(roll("grid")), (folded, true));
 }
 
-/// Every editor's play box fades as the drum editor's (`timeline::knob_shown`): out while playing, so that only the
-/// line shows, and back in once stopped.
+/// Every editor's play box stays while the transport plays.
 #[test]
-fn while_playing_the_playlists_and_the_rolls_play_boxes_fade_out_and_only_their_lines_show() {
+fn while_playing_the_playlists_and_the_rolls_play_boxes_stay_on_their_lines() {
     let mut rig = Rig::with_synth();
     rig.app.song.channels[1].lanes[0].add_clip(0, 8.0);
     rig.rec.0.borrow_mut().tick = 300;
@@ -1535,11 +1534,8 @@ fn while_playing_the_playlists_and_the_rolls_play_boxes_fade_out_and_only_their_
     let x = r3(1.5 * U + 2.0 + 300.0 / 128.0 * 1.2 * U);
     assert_eq!(playlist_playhead(&rig), (Some((x, 255)), true));
     rig.click(PLAY);
-    rig.frame(vec![]);
-    let (disc, line) = playlist_playhead(&rig);
-    assert!(disc.is_some_and(|(_, a)| a < 255) && line, "{disc:?}");
     settle(&mut rig);
-    assert_eq!(playlist_playhead(&rig), (None, true));
+    assert_eq!(playlist_playhead(&rig), (Some((x, 255)), true));
     rig.click(PLAY);
     settle(&mut rig);
     assert_eq!(playlist_playhead(&rig), (Some((x, 255)), true));
@@ -1550,14 +1546,8 @@ fn while_playing_the_playlists_and_the_rolls_play_boxes_fade_out_and_only_their_
     let x = rig.rect_of(grid).left() + 300.0 / 128.0 * 2.0 * U;
     assert_eq!(rig.editor_playhead(grid), (Some((x, 255)), Some(x)));
     rig.click(PLAY);
-    rig.frame(vec![]);
-    let (disc, line) = rig.editor_playhead(grid);
-    assert!(
-        disc.is_some_and(|(_, a)| a < 255) && line == Some(x),
-        "{disc:?}"
-    );
     settle(&mut rig);
-    assert_eq!(rig.editor_playhead(grid), (None, Some(x)));
+    assert_eq!(rig.editor_playhead(grid), (Some((x, 255)), Some(x)));
     rig.click(PLAY);
     settle(&mut rig);
     assert_eq!(rig.editor_playhead(grid), (Some((x, 255)), Some(x)));
@@ -1591,7 +1581,7 @@ fn the_playlists_playhead_shows_only_over_the_grid_and_fades_in_there() {
         }
         playlist_playhead(rig)
     };
-    // On the grid, from its left edge to near its right one (1170 points).
+    // On the grid, from its left edge to near the ruler's zoom buttons (the disc), and to its right edge (the line).
     let shown = |x: f32| Some((r3(x), 255));
     assert_eq!(at(&mut rig, 0, 0.0), (shown(grid_left), true));
     assert_eq!(
@@ -1599,9 +1589,11 @@ fn the_playlists_playhead_shows_only_over_the_grid_and_fades_in_there() {
         (shown(grid_left + 9.0 * beat), true)
     );
     assert_eq!(
-        at(&mut rig, 29 * 128, 0.0),
-        (shown(grid_left + 29.0 * beat), true)
+        at(&mut rig, 22 * 128, 0.0),
+        (shown(grid_left + 22.0 * beat), true)
     );
+    // Under the zoom buttons the disc hides; the line still shows over the tracks.
+    assert_eq!(at(&mut rig, 29 * 128, 0.0), (None, true));
     assert_eq!(at(&mut rig, 4 * 128, 4.0), (shown(grid_left), true));
     // Past the right edge, or scrolled off left over the headers: no line and no disc, which tracks the live playhead
     // and is not drawn off the ruler; it fades out meanwhile (`timeline::PlayheadKnob`).
@@ -3672,14 +3664,14 @@ mod samples {
             rig.kit().slots[1].file.path,
             user("My Samples/Kick 01 (1).wav")
         );
-        // The desktop's picker has no `Import`.
+        // Desktop offers the native Import dialog too.
         rig.app.files =
             ProjectFiles::on_disk(&std::env::temp_dir().join("honeydew-u09-no-such-folder"));
         // It opens at the pad's sample's folder, which this user folder lacks.
         row_item(&mut rig, STEPS, 1, (0, 0));
         rig.frame(vec![]);
         rig.frame(vec![]);
-        assert!(rig.color_of("Search").is_some() && rig.color_of("Import").is_none());
+        assert!(rig.color_of("Search").is_some() && rig.color_of("Import").is_some());
     }
 }
 
@@ -3732,6 +3724,8 @@ mod editors {
         for (row, view) in [(0, View::AutomationEditor(0)), (1, View::AudioEditor(1))] {
             let mut rig = two_clips();
             rig.click(clip(row));
+            // The handles are there a frame later, and the bar goes under them.
+            rig.frame(vec![]);
             rig.frame(vec![]);
             rig.click_id(egui::Id::new(("clip_button", 4_usize)));
             rig.frame(vec![]);

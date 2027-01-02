@@ -1,0 +1,60 @@
+# Whether a plugin's window can be seen and touched from elsewhere with nothing of it on the Mac's screen
+# (crates/stage), with open-source plugins. It publishes nothing but its pictures, on the branch stage-shots.
+name: Stage check
+on:
+  push:
+    branches: [mac-desde-el-celular]
+    paths: ["crates/stage/**", ".github/workflows/stage-check.yml"]
+permissions:
+  contents: write
+concurrency:
+  group: stage-check
+  cancel-in-progress: true
+jobs:
+  check:
+    strategy: { fail-fast: false, matrix: { os: [macos-26, macos-15] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: { cache-on-failure: true }
+      - run: cargo build --release -p honeydew-stage --bin ycstage
+      - name: Plugins
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          mkdir -p plugins && cd plugins
+          gh release download -R asb2m10/dexed -p '*mac*' -p '*macos*' -p '*osx*' --clobber || true
+          gh release download -R surge-synthesizer/releases-xt -p '*macos*pluginsonly*.zip' --clobber || gh release view -R surge-synthesizer/releases-xt --json assets --jq '.assets[].name' || true
+          ls -la
+          for z in *.zip; do [ -f "$z" ] && ditto -x -k "$z" "x-${z%.zip}"; done
+          for d in *.dmg; do [ -f "$d" ] && hdiutil attach -nobrowse -readonly -mountpoint "m-${d%.dmg}" "$d" || true; done
+          find . -name '*.pkg' -maxdepth 4 -exec sh -c 'pkgutil --expand-full "$1" "p-$(basename "$1")"' _ {} \;
+          find . \( -name '*.vst3' -o -name '*.clap' \) -prune -print
+      - name: Windows
+        shell: bash
+        run: |
+          mkdir -p shots
+          screencapture -x shots/0-before.png
+          target/release/ycstage --wall & wall=$!
+          sleep 2; screencapture -x shots/0-wall.png
+          # Of each, where a finger presses and lets go.
+          try() {
+            n=$1; p=$(find plugins -name "$2" -prune -print | sort | head -1); shift 2; mkdir -p "shots/$n"
+            xattr -cr "$p" 2>/dev/null || true
+            OS_DEBUG=1 /usr/bin/time -l perl -e 'alarm 60; exec @ARGV' target/release/ycstage "$p" "shots/$n" "$@" > "shots/$n/log.txt" 2>&1 || true
+          }
+          try surge 'Surge XT.vst3' 0.03 0.085 0.03 0.085 0.97 0.072 0.9 0.072 0.4 0.05 0.4 0.05 0.43 0.2 0.43 0.2 0.5 0.9 0.5 0.9 0.955 0.98 0.955 0.98 0.1 0.4 0.13 0.4
+          try dexed 'Dexed.vst3' 0.03 0.06 0.03 0.01 0.25 0.83 0.25 0.83 0.3 0.7 0.3 0.7 0.07 0.06 0.07 -0.3
+          export YCSTAGE_EDGE=1
+          try dexed-edge 'Dexed.vst3' 0.03 0.06 0.03 0.01 0.07 0.06 0.07 -0.3 0.25 0.83 0.25 0.83
+          kill $wall
+      - if: always()
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          cd shots
+          for f in $(find . -name '*.png'); do sips -Z 1400 -s format jpeg "$f" --out "${f%.png}.jpg" >/dev/null; rm "$f"; done
+          git init -q -b "stage-shots-${{ matrix.os }}" && git add -A
+          git -c user.name=ci -c user.email=ci@localhost commit -qm "${{ github.sha }}"
+          git push -qf "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY" "stage-shots-${{ matrix.os }}"

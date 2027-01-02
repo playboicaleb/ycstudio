@@ -20,7 +20,8 @@ const SOUNDS_TAG: &str = "update_sounds";
 impl HoneydewApp {
     pub(super) fn updates_at_start(&mut self) {
         update::allow_mobile_data(self.settings.sounds_mobile_data);
-        if self.settings.check_updates {
+        // The Mac build updates itself from YC Studio's own release (`app/mac_update.rs`), never from upstream's.
+        if self.settings.check_updates && !cfg!(target_os = "macos") {
             update::check(true);
         }
         let bundle = self.files.factory.bundle.as_deref();
@@ -99,6 +100,8 @@ impl HoneydewApp {
             Some(Err(why)) if missing => {
                 vec!["The sound library could not be downloaded.".into(), why]
             }
+            // YC Studio updates itself (`mac_update.rs`): the base's releases are another app.
+            _ if crate::ui::main_menu::settings_only() => return,
             _ => match self.settings.check_updates.then(update::announce).flatten() {
                 Some(version) => {
                     let line = format!("{} {version} is available.", crate::APP_NAME);

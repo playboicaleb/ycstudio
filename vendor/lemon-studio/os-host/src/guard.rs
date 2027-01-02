@@ -8,7 +8,8 @@
 //! structured exception handling (`guard.c`): an access violation or another exception the plugin raises and does not
 //! handle itself comes back as `Err(code)` instead of ending the process. The plugin's [`Module`] is then marked
 //! crashed: every instance of it stops ([`crate::Guarded`]) and its windows no longer reach its code
-//! ([`watch_windows`]). Elsewhere calls are made directly and nothing is contained.
+//! ([`watch_windows`]). On macOS and Linux (`guard.cpp`) only the C++ and Objective-C exceptions a plugin throws are
+//! contained, not a bad memory access. Elsewhere calls are made directly and nothing is contained.
 //!
 //! What cannot be contained: errors the system ends a process for at once (heap corruption, stack buffer overruns, a
 //! stack overflow) and crashes on threads a plugin started itself.
@@ -139,6 +140,13 @@ unsafe extern "C-unwind" {
     fn os_host_guarded_call(f: extern "C-unwind" fn(*mut c_void), ctx: *mut c_void, fault: *mut Fault) -> i32;
 }
 
+/// Tells `guard.cpp` a panic of ours from what a plugin threw.
+#[cfg(all(unix, plugin_guard))]
+#[unsafe(no_mangle)]
+extern "C" fn os_host_panicking() -> i32 {
+    std::thread::panicking().into()
+}
+
 /// Runs the closure in `catch`'s slot. Rust code between the guard and the plugin unwinds like a panic would.
 #[cfg(plugin_guard)]
 extern "C-unwind" fn trampoline<R, F: FnOnce() -> R>(ctx: *mut c_void) {
@@ -177,6 +185,14 @@ pub fn exit(code: i32) -> ! {
         use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
         // SAFETY: ends this process.
         unsafe { TerminateProcess(GetCurrentProcess(), code as u32) };
+    }
+    #[cfg(all(unix, plugin_guard))]
+    if tripped() {
+        use std::io::Write as _;
+        let _ = std::io::stdout().flush();
+        let _ = std::io::stderr().flush();
+        // SAFETY: ends this process.
+        unsafe { libc::_exit(code) };
     }
     std::process::exit(code)
 }
@@ -224,7 +240,7 @@ fn own_base() -> usize {
 }
 
 /// The guarded plugin file whose code is at `addr`, if any.
-#[cfg(plugin_guard)]
+#[cfg(all(windows, plugin_guard))]
 fn guarded_at(addr: *const c_void) -> Option<Arc<Module>> {
     let base = base_of(addr);
     if base == 0 {
@@ -237,13 +253,13 @@ fn guarded_at(addr: *const c_void) -> Option<Arc<Module>> {
 /// procedure is a guarded plugin file's gets its messages through [`call`]; once that file crashed, its windows only
 /// get the system's default handling. Looks at most every 250 ms unless `now` (after an editor opened).
 pub fn watch_windows(now: bool) {
-    #[cfg(plugin_guard)]
+    #[cfg(all(windows, plugin_guard))]
     windows::watch(now);
-    #[cfg(not(plugin_guard))]
+    #[cfg(not(all(windows, plugin_guard)))]
     let _ = now;
 }
 
-#[cfg(plugin_guard)]
+#[cfg(all(windows, plugin_guard))]
 mod windows {
     use super::*;
     use std::cell::Cell;
@@ -403,14 +419,14 @@ mod tests {
     }
 
     /// Reads memory at `addr`, as a plugin with a bad pointer does.
-    #[cfg(plugin_guard)]
+    #[cfg(all(windows, plugin_guard))]
     #[inline(never)]
     extern "C-unwind" fn read_at(addr: usize) -> usize {
         // SAFETY: deliberately not: the read faults and the guard catches it.
         unsafe { std::ptr::read_volatile(addr as *const usize) }
     }
 
-    #[cfg(plugin_guard)]
+    #[cfg(all(windows, plugin_guard))]
     #[test]
     fn a_memory_error_stops_the_module_and_comes_back_as_its_code() {
         let m = Module::default();
@@ -425,7 +441,7 @@ mod tests {
     }
 
     /// A runtime error's object: class pointer, then the message as a counted UTF-16 string.
-    #[cfg(plugin_guard)]
+    #[cfg(all(windows, plugin_guard))]
     #[test]
     fn a_runtime_error_gives_its_message() {
         #[link(name = "kernel32")]
@@ -446,6 +462,36 @@ mod tests {
         assert_eq!(describe(RUNTIME_ERROR), "a plugin error");
     }
 
+    /// What a plugin throws and does not catch.
+    #[cfg(all(unix, plugin_guard))]
+    #[test]
+    fn a_cpp_exception_stops_the_module_and_the_app_goes_on() {
+        unsafe extern "C-unwind" {
+            fn __cxa_allocate_exception(size: usize) -> *mut c_void;
+            fn __cxa_throw(object: *mut c_void, kind: *const c_void, drop: *const c_void) -> !;
+            /// The type of an `int`.
+            #[link_name = "_ZTIi"]
+            static INT: c_void;
+        }
+        /// Rust's own frames between the plugin and the guard are cleaned up.
+        struct Dropped<'a>(&'a mut bool);
+        impl Drop for Dropped<'_> {
+            fn drop(&mut self) {
+                *self.0 = true;
+            }
+        }
+        let (m, mut dropped) = (Module::default(), false);
+        let r = call(&m, || {
+            let _kept = Dropped(&mut dropped);
+            // SAFETY: `throw 0`.
+            unsafe { __cxa_throw(__cxa_allocate_exception(4), &INT, std::ptr::null()) }
+        });
+        assert_eq!(r, Err::<(), _>(0xE06D_7363));
+        assert!(dropped);
+        assert_eq!(m.crashed(), Some(0xE06D_7363));
+        assert_eq!(call(&m, || ()), Err(0xE06D_7363));
+    }
+
     /// A panic in Lemon Studio's own code under the guard is still a panic.
     #[cfg(plugin_guard)]
     #[test]
@@ -464,7 +510,7 @@ mod tests {
     }
 
     /// A crash in a guarded window procedure stops its module; the window then gets the default handling.
-    #[cfg(plugin_guard)]
+    #[cfg(all(windows, plugin_guard))]
     #[test]
     fn a_crash_in_a_window_procedure_stops_its_module() {
         use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};

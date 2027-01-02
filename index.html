@@ -2,13 +2,15 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Honeydew</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+    <title>YC Studio</title>
     <!-- Copied as they are, not through Trunk's `rel="icon"`, which drops `sizes`. -->
-    <link data-trunk rel="copy-file" href="assets/branding/honeydew-16.png" />
-    <link data-trunk rel="copy-file" href="assets/branding/honeydew-32.png" />
-    <link rel="icon" type="image/png" sizes="16x16" href="honeydew-16.png" />
-    <link rel="icon" type="image/png" sizes="32x32" href="honeydew-32.png" />
+    <link data-trunk rel="copy-file" href="assets/branding/yc-logo-16.png" />
+    <link data-trunk rel="copy-file" href="assets/branding/yc-logo-32.png" />
+    <link data-trunk rel="copy-file" href="assets/branding/yc-logo-180.png" />
+    <link rel="apple-touch-icon" href="yc-logo-180.png" />
+    <link rel="icon" type="image/png" sizes="16x16" href="yc-logo-16.png" />
+    <link rel="icon" type="image/png" sizes="32x32" href="yc-logo-32.png" />
     <!-- wasm-opt off here: tools/web-dist.sh runs `wasm-opt -O3` itself after Trunk, as OpenPlayground's build does. -->
     <link data-trunk rel="rust" data-target-name="honeydew" data-cargo-profile-release="web" data-wasm-opt="0" />
     <!-- The bundled content's index, fetched while the wasm downloads. -->
@@ -31,11 +33,55 @@
         // the plain .wasm. A host page that wrapped fetch first (OpenPlayground's page-prelude.js) does this itself.
         const fetchPlain = window.fetch;
         if (!/\[native code\]/.test(fetchPlain)) return;
+        // The body of `url`, which goes on where it was when the connection drops: the file's name has its hash, so what
+        // comes again is the same.
+        const TRIES = 6;
+        const steady = async (url, init) => {
+          let [at, tries] = [0, 0];
+          const again = async (err) => {
+            if (++tries >= TRIES) throw err;
+            await new Promise((r) => setTimeout(r, 500 * 2 ** tries));
+          };
+          const open = async () => {
+            for (;;) {
+              try {
+                return await fetchPlain(url, init);
+              } catch (err) {
+                await again(err);
+              }
+            }
+          };
+          const res = await open();
+          if (!res.ok || !res.body) return res;
+          let reader = res.body.getReader();
+          let skip = 0;
+          const body = new ReadableStream({
+            async pull(to) {
+              for (;;) {
+                try {
+                  const { done, value } = await reader.read();
+                  if (done) return to.close();
+                  const left = value.subarray(Math.min(skip, value.length));
+                  skip -= value.length - left.length;
+                  if (!left.length) continue;
+                  at += left.length;
+                  return to.enqueue(left);
+                } catch (err) {
+                  await again(err);
+                  const more = await open();
+                  if (!more.ok) throw err;
+                  [reader, skip] = [more.body.getReader(), at];
+                }
+              }
+            },
+          });
+          return new Response(body, { status: res.status, headers: res.headers });
+        };
         window.fetch = async (input, init) => {
           const url = new URL(input instanceof Request ? input.url : input, location.href);
           if (!url.pathname.endsWith(".wasm")) return fetchPlain(input, init);
           url.pathname += ".gz";
-          const res = await fetchPlain(url, init);
+          const res = await steady(url, init);
           if (!res.ok || /html/.test(res.headers.get("content-type"))) return fetchPlain(input, init);
           const gunzipped = /gzip/.test(res.headers.get("content-encoding"));
           const body = gunzipped ? res.body : res.body.pipeThrough(new DecompressionStream("gzip"));
@@ -84,6 +130,6 @@
   </head>
   <body>
     <canvas id="the_canvas_id"></canvas>
-    <p id="unsupported">Honeydew needs a newer browser: Chrome 96, Firefox 113 or Safari 16.4, or later.</p>
+    <p id="unsupported">YC Studio needs a newer browser: Chrome 96, Firefox 113 or Safari 16.4, or later.</p>
   </body>
 </html>

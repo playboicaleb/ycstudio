@@ -1,5 +1,10 @@
 # Branding
 
+YC Studio's logo is the strawberry Caleb supplied (2027-01-02, transparent background): `yc-logo-{16,32}.png` the web
+icons, `yc-logo-180.png` the iPhone's home screen (opaque `#0f1115`), `yc-logo-256.png` the window icon,
+`yc-glyph-*.png` the logo inside the app and `../macos/AppIcon.icns` the Mac app's icon. What follows is the logo of
+Honeydew, the app it is based on, which only the unpublished Linux, Android and iOS packages still use.
+
 Logo supplied by the owner (2026-10-14) as two source files: `honeydew (1).svg` (the coloured melon) and
 `honeydew-mono.svg` (its one-colour silhouette, one `currentColor` path). Both derive from "Melon" by afitrose,
 licensed as Free for commercial use WITH ATTRIBUTION, credited in the README and in the app.

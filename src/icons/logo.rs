@@ -1,28 +1,22 @@
-//! Our logo glyph (`assets/branding/honeydew-mono.svg`), which [`IconId::AppLogo`](super::IconId::AppLogo) draws as a
-//! tinted image: the one-colour silhouette of the coloured app icon (`honeydew.svg`). Each egui context loads a
+//! Our logo, the strawberry Caleb gave (`assets/branding/yc-glyph-*.png`), which
+//! [`IconId::AppLogo`](super::IconId::AppLogo) draws in its own colours: the tint only fades it. Each egui context loads a
 //! rasterisation once, the first time it draws the logo at that size.
 
 use eframe::egui::{
     Color32, ColorImage, Context, Id, Rect, Shape, TextureHandle, TextureOptions, pos2,
 };
 
-/// The silhouette's rasterisations (white on transparency) by edge in pixels, smallest first.
+/// The logo's rasterisations (on transparency) by edge in pixels, smallest first.
 const PNGS: [(usize, &[u8]); 4] = [
-    (
-        48,
-        include_bytes!("../../assets/branding/honeydew-mono-48.png"),
-    ),
-    (
-        64,
-        include_bytes!("../../assets/branding/honeydew-mono-64.png"),
-    ),
+    (48, include_bytes!("../../assets/branding/yc-glyph-48.png")),
+    (64, include_bytes!("../../assets/branding/yc-glyph-64.png")),
     (
         128,
-        include_bytes!("../../assets/branding/honeydew-mono-128.png"),
+        include_bytes!("../../assets/branding/yc-glyph-128.png"),
     ),
     (
         256,
-        include_bytes!("../../assets/branding/honeydew-mono-256.png"),
+        include_bytes!("../../assets/branding/yc-glyph-256.png"),
     ),
 ];
 
@@ -53,7 +47,7 @@ fn decode_rgba(png: &[u8], size: [usize; 2]) -> Option<ColorImage> {
     Some(ColorImage::from_rgba_unmultiplied(size, &pixels))
 }
 
-/// The logo on `square` in `ctx`, tinted `color`.
+/// The logo on `square` in `ctx`, in its own colours, as opaque as `color`.
 pub(super) fn logo_shape(ctx: &Context, square: Rect, color: Color32) -> Shape {
     let (n, png) = source_for(square.width() * ctx.pixels_per_point());
     let id = Id::new(("honeydew_logo", n));
@@ -66,7 +60,8 @@ pub(super) fn logo_shape(ctx: &Context, square: Rect, color: Color32) -> Shape {
             handle
         });
     let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-    Shape::image(texture.id(), square, uv, color)
+    let fade = Color32::from_white_alpha(color.a());
+    Shape::image(texture.id(), square, uv, fade)
 }
 
 #[cfg(test)]
@@ -79,31 +74,7 @@ mod tests {
     fn every_rasterisation_decodes_at_its_size() {
         for (n, png) in PNGS {
             let image = decode_rgba(png, [n, n]);
-            assert!(image.is_some(), "honeydew-mono-{n}.png");
-        }
-    }
-
-    #[test]
-    fn every_rasterisation_is_a_white_mask_of_the_silhouette() {
-        // The in-app logo is the one-colour silhouette (`honeydew-mono.svg`), white on transparency so that the draw's
-        // tint is its colour; the coloured melon has no white pixel.
-        for (n, png) in PNGS {
-            let image = decode_rgba(png, [n, n]).unwrap();
-            let px = &image.pixels;
-            let white = px.iter().all(|c| {
-                let [r, g, b, a] = c.to_srgba_unmultiplied();
-                [r, g, b] == [255; 3] || a == 0
-            });
-            assert!(white, "honeydew-mono-{n}.png");
-            let opaque = px.iter().filter(|c| c.a() == 255).count();
-            assert!(
-                opaque > px.len() / 4,
-                "honeydew-mono-{n}.png: {opaque} opaque"
-            );
-            assert!(
-                opaque < px.len() * 3 / 4,
-                "honeydew-mono-{n}.png: {opaque} opaque"
-            );
+            assert!(image.is_some(), "yc-glyph-{n}.png");
         }
     }
 
@@ -124,7 +95,7 @@ mod tests {
     }
 
     #[test]
-    fn the_app_logo_paints_the_silhouette_tinted_once_loaded() {
+    fn the_app_logo_keeps_its_colours_and_fades() {
         let ctx = Context::default();
         let square = Rect::from_min_size(pos2(10.0, 10.0), vec2(42.0, 42.0));
         let mesh = |color| match &painted_shapes(&ctx, IconId::AppLogo, square, color)[..] {
@@ -134,12 +105,8 @@ mod tests {
         let (a, b) = (mesh(Color32::RED), mesh(Color32::from_black_alpha(128)));
         assert_eq!(a.texture_id, b.texture_id, "loaded once");
         assert_eq!(a.calc_bounds(), square);
-        // The tint is the glyph's colour, a translucent one fades it.
-        assert!(a.vertices.iter().all(|v| v.color == Color32::RED));
-        assert!(
-            b.vertices
-                .iter()
-                .all(|v| v.color == Color32::from_black_alpha(128))
-        );
+        assert!(a.vertices.iter().all(|v| v.color == Color32::WHITE));
+        let faded = Color32::from_white_alpha(128);
+        assert!(b.vertices.iter().all(|v| v.color == faded));
     }
 }

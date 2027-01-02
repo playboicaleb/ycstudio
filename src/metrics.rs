@@ -74,6 +74,17 @@ impl FontSize {
     }
 }
 
+/// The width the transport bar's widest row takes, in U: six 1.75 U slots.
+#[cfg(any(target_arch = "wasm32", test))]
+const BAR_W: f32 = 10.5;
+
+/// The desktop estimate, lowered on a surface `surface_w_px` wide on which `U` would leave less than [`BAR_W`].
+#[cfg(any(target_arch = "wasm32", test))]
+fn narrow_dpi(ppp: f32, surface_w_px: f32) -> f32 {
+    let fits = (surface_w_px / BAR_W).floor() * 6.0;
+    (BASE_DPI * ppp * DESKTOP_DPI_BOOST).min(fits)
+}
+
 /// The UI unit and pixel density for one frame. The fields are private so that `U` stays a whole number of
 /// device pixels: read them through the accessors.
 #[derive(Clone, Copy, Debug)]
@@ -110,7 +121,11 @@ impl Metrics {
         // iPhones and iPads have about 163 points an inch (iPad Pro 132); UIKit gives no physical density.
         #[cfg(target_os = "ios")]
         let display_dpi = Some(163.0 * ppp);
-        #[cfg(not(mobile))]
+        // A phone's browser gives no density either, and the desktop estimate is too big for its narrow page: the
+        // transport bar's buttons overlapped and ran off the edges.
+        #[cfg(target_arch = "wasm32")]
+        let display_dpi = Some(narrow_dpi(ppp, surface_w_px));
+        #[cfg(not(any(mobile, target_arch = "wasm32")))]
         let display_dpi = None;
         Self::from_display_dpi(ppp, percent, surface_w_px, display_dpi)
     }
@@ -193,6 +208,15 @@ mod tests {
 
     /// A surface wide enough that the maximum never binds.
     const WIDE: f32 = 100_000.0;
+
+    #[test]
+    fn a_phones_page_fits_the_transport_bars_widest_row() {
+        // 390 points at 2.25 a point: `U` would be 72 px, 8 to the width.
+        let (u, _) = ui_unit_px(narrow_dpi(2.25, 585.0), 100, 585.0);
+        assert!(u * BAR_W <= 585.0 && u > 50.0, "{u}");
+        // A computer's window keeps its size.
+        assert_eq!(narrow_dpi(2.0, 2880.0), 384.0);
+    }
 
     #[test]
     fn a_narrow_window_never_reduces_100_percent_and_caps_larger_scales_at_5_percent_of_its_width()

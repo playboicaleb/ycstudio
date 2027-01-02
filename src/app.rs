@@ -43,23 +43,44 @@ pub(crate) mod automation;
 #[cfg(all(not(target_arch = "wasm32"), not(mobile)))]
 mod control;
 mod demo_restore;
+// The Discord bot that plays the studio's sound live in a voice channel.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod discord;
 mod export;
 mod input;
 mod keys;
+#[cfg(target_arch = "wasm32")]
+mod live_sound;
 mod midi;
 pub(crate) mod note_record;
 mod panel;
+pub(crate) mod panels;
 mod plugins;
 mod tracks;
 mod typed;
 mod versions;
 // A song load on the web waits for its bundled sounds.
 mod bundle_wait;
-// Live editing in a Playground session (web only).
-#[cfg(any(target_arch = "wasm32", test))]
+#[cfg(desktop)]
+mod cloud;
+// YC Studio's own updates on the Mac, from the `mac-latest` release.
+#[cfg(target_os = "macos")]
+pub mod background;
+#[cfg(target_os = "macos")]
+mod mac_update;
+// Live editing: a Playground session's (web only), and the studios that have one cloud song open.
 pub(crate) mod live;
 // Audio files dropped on the app.
 mod file_drop;
+// YC Studio: the track menu's freeze and instrument recording.
+mod beats;
+pub(crate) mod capture;
+mod freeze;
+#[cfg(desktop)]
+mod imitate;
+mod lost_samples;
+mod map_presets;
+mod song_audio;
 // The desktop's sound library: its install and the notice at start.
 #[cfg(all(not(target_arch = "wasm32"), not(mobile)))]
 mod sounds;
@@ -129,6 +150,9 @@ pub(crate) const TAP_GATE: f64 = 0.05;
 /// user gesture only on the release, but eframe runs a frame on the press too (egui cannot tell a touch from a
 /// mouse there), and a start on that press "succeeds" with a suspended audio context that never resumes.
 const START_ON_RELEASE: bool = cfg!(target_arch = "wasm32");
+/// Each frame starts as the theme's background already ([`eframe::App::clear_color`]) and is not filled with it again:
+/// on the web, where filling a phone's whole screen a second and a third time took half of its drawing.
+pub(crate) const CLEARED: bool = cfg!(target_arch = "wasm32");
 
 /// This frame has the click that may start or reopen the audio: its release when `on_release`, else its press.
 /// One attempt per click.
@@ -195,9 +219,19 @@ pub struct HoneydewApp {
     #[cfg(debug_assertions)]
     show_icon_sheet: bool,
     /// Open / save: the song's file and the requests to the platform's file dialogs.
+    #[cfg(desktop)]
+    cloud: cloud::Cloud,
+    #[cfg(target_os = "macos")]
+    mac_update: mac_update::MacUpdate,
+    #[cfg(target_os = "macos")]
+    background: background::Background,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    discord: discord::Discord,
     files: ProjectFiles,
     /// Undo / redo: the song after each completed edit.
     history: History,
+    /// The others with this song open.
+    session: live::session::Session,
     /// A param edit's undo step is open until no pointer is down.
     param_gesture: bool,
     /// A sample-row slider's ongoing edit waits for its release, or the pointer's lift once its row went.
@@ -294,6 +328,32 @@ pub struct HoneydewApp {
     gated: Vec<(f64, usize, u8)>,
     /// Audio files dropped on the app, decoding (`app/file_drop.rs`).
     importing: Option<file_drop::Importing>,
+    /// A track menu freeze under way.
+    freezing: Option<freeze::Freezing>,
+    /// An instrument being recorded key by key, in the background.
+    recording: Option<capture::Recording>,
+    /// The plugins being mapped ([`crate::plugins::mapping`]).
+    #[cfg(desktop)]
+    mappings: Vec<imitate::MappingOf>,
+    /// When the song's plugins last looked for their maps ([`crate::plugins::maps::link`]).
+    /// The beat being tried on the song (`app/beats.rs`).
+    trial: Option<beats::Trial>,
+    /// The rack the library's preset picked goes in ([`panels`]); a new track without one.
+    plugin_into: Option<panels::Place>,
+    /// Beats for the song that the page is still opening.
+    beats_held: Vec<Vec<u8>>,
+    listen: Option<beats::Listen>,
+    maps_looked: f64,
+    /// When a plugin was first missing, while its notice waits for the cloud library's copies.
+    noticed_at: Option<f64>,
+    /// The window of the samples an `.flp` misses.
+    lost: lost_samples::Window,
+    /// The mapped plugins' presets on disk are listed.
+    presets_listed: bool,
+    preview_preset: Option<(f64, i32, i32)>,
+    /// What of the song's plugins was recorded by itself.
+    #[cfg(desktop)]
+    auto_capture: capture::Auto,
     #[cfg(all(not(target_arch = "wasm32"), not(mobile)))]
     control: Option<control::Bridge>,
     /// `Install sound library…` running (`app/sounds.rs`).
@@ -330,8 +390,30 @@ impl Default for HoneydewApp {
             back_escape: None,
             #[cfg(debug_assertions)]
             show_icon_sheet: false,
+            #[cfg(desktop)]
+            cloud: Default::default(),
+            #[cfg(desktop)]
+            mappings: Vec::new(),
+            trial: None,
+            plugin_into: None,
+            beats_held: Vec::new(),
+            listen: None,
+            maps_looked: f64::NEG_INFINITY,
+            noticed_at: None,
+            lost: Default::default(),
+            presets_listed: false,
+            preview_preset: None,
+            #[cfg(desktop)]
+            auto_capture: Default::default(),
+            #[cfg(target_os = "macos")]
+            mac_update: Default::default(),
+            #[cfg(target_os = "macos")]
+            background: background::Background::new(),
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            discord: Default::default(),
             files: ProjectFiles::default(),
             history: History::new(&Song::default()),
+            session: Default::default(),
             shown: View::Playlist,
             param_gesture: false,
             row_drag: false,
@@ -381,6 +463,8 @@ impl Default for HoneydewApp {
             fresh: Vec::new(),
             gated: Vec::new(),
             importing: None,
+            freezing: None,
+            recording: None,
             #[cfg(all(not(target_arch = "wasm32"), not(mobile)))]
             control: None,
             #[cfg(all(not(target_arch = "wasm32"), not(mobile)))]
@@ -756,6 +840,8 @@ impl HoneydewApp {
             }
             SongEdit::Restored => self.restore_version(tick),
             SongEdit::Replaced => {
+                #[cfg(desktop)]
+                self.cloud.detached();
                 // A new song counts from its own first action, and no slider drag of the old one goes on.
                 (self.last_action, self.row_drag) = (None, false);
                 // Its view zooms per U, for its history and engine too.
@@ -837,7 +923,9 @@ impl HoneydewApp {
     /// (no edit), and the audio gets it as an edit's. An active drag is cancelled, or its next frame would apply its
     /// edit again. It sets the song-changed flag.
     fn step(&mut self, ctx: &egui::Context, step: Step, tick: u64) {
-        #[cfg(any(target_arch = "wasm32", test))]
+        if self.session_step(matches!(step, Step::Redo)) {
+            return;
+        }
         if live::undo(matches!(step, Step::Redo)) {
             return;
         }
@@ -857,6 +945,7 @@ impl HoneydewApp {
         };
         // The title, play loop, save stamp and view state are no edits: the current ones stay.
         song.keep_unedited(&self.song);
+        crate::song::freeze::carry_mutes(&self.song, &mut song);
         // Channels and tracks the step brought back or took away move what is kept for the others.
         let shifts = tracks::lane_shifts(&self.song, &song);
         // Each track's current clip is view state: it stays, wherever the step moved the track.
@@ -918,6 +1007,8 @@ impl HoneydewApp {
         if solo.is_none() {
             self.preview = None;
         }
+        // What the Beats page has it play of the song goes before Preview.
+        let solo = (self.listen.as_ref().map(|l| l.song(&self.song))).or(solo);
         // A take's clip stays out of playback while it records.
         let song = solo.or_else(|| self.note_record.without_take(&self.song));
         let song = song.as_ref().unwrap_or(&self.song);
@@ -1002,10 +1093,10 @@ impl HoneydewApp {
             }
             View::AutomationEditor(_) => slots.automation_editor.editor.end_touch(),
             View::AudioEditor(_) => slots.audio_editor.editor.end_touch(),
-            View::Playlist | View::Mixer | View::DrumEditor(_) => {}
+            View::Playlist | View::Mixer | View::ChannelRack | View::DrumEditor(_) => {}
         }
         let clips = &mut self.main_screen.clips;
-        if self.nav.view == View::Mixer
+        if matches!(self.nav.view, View::Mixer | View::ChannelRack)
             && clips.end_drag(&mut self.song, &mut self.audio.samples, &self.files)
         {
             edit = edit.max(Some(SongEdit::Final));
@@ -1023,7 +1114,7 @@ impl HoneydewApp {
             View::DrumEditor(channel)
             | View::AutomationEditor(channel)
             | View::AudioEditor(channel) => Some((channel, false)),
-            View::Playlist | View::Mixer => {
+            View::Playlist | View::Mixer | View::ChannelRack => {
                 let channel = self.selected_channel;
                 let current = self.current_track().filter(|&(c, _)| c == channel);
                 let lanes = self.song.channels.get(channel).map(|c| &c.lanes);
@@ -1039,6 +1130,9 @@ impl HoneydewApp {
 
     /// The loop the engine plays: Preview's ([`preview::engine_loop`]) while it is on, else the song's play loop.
     fn engine_loop(&self) -> Option<(u32, u32)> {
+        if let Some(listen) = &self.listen {
+            return Some(listen.span);
+        }
         match self.preview.and_then(|key| key.clip(&self.song)) {
             Some(clip) => preview::engine_loop(clip, self.song.play_loop),
             None => self.song.play_loop,
@@ -1132,10 +1226,15 @@ impl HoneydewApp {
         self.settings.import_notice_accepted = self.files.import_accepted;
         // The render message's `Open My Tracks` (#72): SONGS on the render.
         if let Some(render) = self.files.take_open_tracks() {
-            self.slots
-                .main_menu
-                .show_render(&render, &*self.files.library);
-            self.navigate(Nav::Open(Overlay::MainMenu(views::MenuTab::Songs)));
+            #[cfg(plugin_host)]
+            let shown = crate::ui::main_menu::settings_only()
+                && crate::ui::main_menu::reveal(&render).is_ok();
+            #[cfg(not(plugin_host))]
+            let shown = false;
+            if !shown {
+                (self.slots.main_menu).show_render(&render, &*self.files.library);
+                self.navigate(Nav::Open(Overlay::MainMenu(views::MenuTab::Songs)));
+            }
         }
         // A card (and an instrument's channel) named after the preset just saved from it: rack state, with no undo step
         // and nothing for the audio (the rack is not covered by undo), and a song change.
@@ -1206,17 +1305,25 @@ impl HoneydewApp {
         if let Some((QUIT_TAG, yes)) = self.nav.answer() {
             self.nav.take_answer(QUIT_TAG);
             if yes {
-                self.quitting = true;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                // The close comes in the next frame: one with no input to wait for (Android, #147).
-                ctx.request_repaint();
+                self.quit_now(ctx);
             }
         }
         if !self.quitting && ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            #[cfg(target_os = "macos")]
+            if self.stays() {
+                return self.leave_window();
+            }
             self.navigate(quit_question());
             ctx.request_repaint();
         }
+    }
+
+    fn quit_now(&mut self, ctx: &egui::Context) {
+        self.quitting = true;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        // The close comes in the next frame: one with no input to wait for (Android, #147).
+        ctx.request_repaint();
     }
 
     /// Shows the flash [`ProjectFiles`] asks for over everything, centred, in the inverted popup style, for
@@ -1652,6 +1759,13 @@ impl HoneydewApp {
         let recorder = self.recorder.take().expect("a recording");
         let before = self.song.clone();
         let stopped = recorder.stop(&mut self.song);
+        // The web's takes, written in memory, become this session's copies before their clips load.
+        #[cfg(target_arch = "wasm32")]
+        let stopped = crate::recording::files::take_finished()
+            .into_iter()
+            .fold(stopped, |result, (path, bytes)| {
+                result.and(self.files.write_user_file(&path, bytes))
+            });
         if self.song != before {
             self.rekey(&tracks::tracks_added(&before, &self.song));
             self.history.amend(&before, &self.song);
@@ -1710,7 +1824,15 @@ impl HoneydewApp {
         if sources.is_empty() {
             return None;
         }
-        let dir = match self.files.recordings_dir()? {
+        // The web keeps its takes among this session's copies, in the user folder's Recordings.
+        #[cfg(target_arch = "wasm32")]
+        let recordings = self.files.recordings_dir().or_else(|| {
+            let user = self.files.user_dir()?;
+            Some(Ok(user.join(crate::project_files::RECORDINGS_FOLDER)))
+        });
+        #[cfg(not(target_arch = "wasm32"))]
+        let recordings = self.files.recordings_dir();
+        let dir = match recordings? {
             Ok(dir) => dir,
             Err(err) => {
                 self.record_error(Err(err));
@@ -1721,7 +1843,11 @@ impl HoneydewApp {
             true => latency(self.latency),
             false => 0,
         };
-        Some(Recorder::new(tap, &self.song, &sources, dir, skip))
+        let mut recorder = Recorder::new(tap, &self.song, &sources, dir, skip);
+        if let Some(who) = self.session.take_tag() {
+            recorder.title = format!("{} {who}", recorder.title);
+        }
+        Some(recorder)
     }
 
     /// A recording's file error, shown once per recording as `Failed to save file` with the error under it. What was
@@ -1813,6 +1939,8 @@ impl HoneydewApp {
         // Honeydew change (#129): `Input gain` scales the input before monitoring, recording and `Calibrate` hear it.
         if let Some(ring) = &ring {
             ring.set_gain(10f32.powf(self.settings.input_gain_db / 20.0));
+            let trim = self.settings.latency_trim_ms * ring.rate() as f32 / 1000.0;
+            ring.set_trim(trim.round() as i32);
         }
         let ports = self.input_ports();
         let built =
@@ -1973,6 +2101,9 @@ impl HoneydewApp {
             }
         }
         self.hidden = true;
+        // The page may never show again: what changed goes to the cloud now.
+        #[cfg(target_arch = "wasm32")]
+        self.files.keep_recent(&self.song, f64::INFINITY, true);
     }
 
     /// The song has changes its file does not hold: the web page asks before it is closed or reloaded (`lib.rs`'s
@@ -2059,17 +2190,44 @@ fn setup_context(ctx: &egui::Context) {
     ctx.options_mut(|o| o.zoom_with_keyboard = false);
 }
 
+/// What the keyboard says.
+#[cfg(desktop)]
+fn is_typed(event: &egui::Event) -> bool {
+    use egui::Event::{Copy, Cut, Ime, Key, Paste, Text};
+    matches!(event, Key { .. } | Text(_) | Ime(_) | Copy | Cut | Paste(_))
+}
+
 impl eframe::App for HoneydewApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         #[cfg(target_os = "android")]
         crate::android_text::begin_frame(ctx);
         let sound_mode = self.settings.sound_mode;
         let low_latency = self.settings.low_latency;
+        // What is typed in the library is not for the studio under it: its Space would play the song.
+        #[cfg(desktop)]
+        let typed: Vec<egui::Event> = match self.covered() {
+            true => ctx.input_mut(|i| i.events.extract_if(.., |e| is_typed(e)).collect()),
+            false => Vec::new(),
+        };
         self.frame(ctx, |song, samples| {
             open_device_with_mode(song, samples, buffer_mode(sound_mode, low_latency))
         });
+        #[cfg(desktop)]
+        ctx.input_mut(|i| i.events.extend(typed));
         #[cfg(target_os = "android")]
         crate::android_text::end_frame(ctx);
+        #[cfg(desktop)]
+        self.cloud_ui(ctx);
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        self.discord_ui(ctx);
+        #[cfg(target_os = "macos")]
+        self.background_ui(ctx);
+        #[cfg(target_os = "macos")]
+        self.pane_ui(ctx, _frame);
+        #[cfg(target_os = "macos")]
+        self.mac_update_ui(ctx);
+        #[cfg(target_os = "macos")]
+        self.background_end(ctx);
         #[cfg(target_os = "ios")]
         self.selftest(ctx);
     }
@@ -2078,6 +2236,10 @@ impl eframe::App for HoneydewApp {
     #[cfg(not(target_os = "ios"))]
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.exit();
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        self.discord.stop();
+        #[cfg(target_os = "macos")]
+        mac_update::at_exit();
     }
 
     /// iOS draws with wgpu: no GL context.
@@ -2135,6 +2297,9 @@ impl eframe::App for HoneydewApp {
 impl HoneydewApp {
     /// [`eframe::App::on_exit`].
     fn exit(&mut self) {
+        // A cloud save cut short here is tried again at the next start.
+        #[cfg(desktop)]
+        self.close_at_exit();
         // What the recent state has not taken yet, written before the app goes (#72).
         self.files.keep_recent(&self.song, f64::INFINITY, true);
         #[cfg(not(target_arch = "wasm32"))]
@@ -2196,6 +2361,10 @@ impl HoneydewApp {
         // fails tries again a second later (Honeydew change). The web starts audio only from a gesture.
         let failed = snapshot.as_ref().is_some_and(|s| s.stream_failed);
         let retries = failed && !cfg!(target_arch = "wasm32");
+        // A plugin on the workbench is played from its own window, where no click is this one's.
+        #[cfg(desktop)]
+        let retries = retries || self.on_workbench();
+        let failed = failed || retries;
         let rerouted = retries && self.now >= self.reopen_at;
         if !self.audio.running() && (rerouted || ctx.input(|i| audio_gesture(i, START_ON_RELEASE)))
         {
@@ -2231,6 +2400,8 @@ impl HoneydewApp {
         // (its tap, Space) go out after its reset. A Stop or an arming in this frame starts nothing.
         let start_armed = self.main_screen.armed && !self.main_screen.playing;
         self.audio.hold_notes(true);
+        #[cfg(desktop)]
+        let hidden = hidden || self.covered();
         self.midi_input(
             ctx,
             hidden,
@@ -2243,6 +2414,11 @@ impl HoneydewApp {
         self.export_slice(ctx);
         // The latency calibration's test stops the transport and holds it.
         if matches!(self.calibration, Some(input::Calibrating::Running(_))) {
+            self.main_screen.playing = false;
+        }
+        // The library covers the song: it stops, a take with it.
+        #[cfg(desktop)]
+        if self.cloud.home {
             self.main_screen.playing = false;
         }
         // A call, another app taking the sound, or the app leaving the screen ended Android's take there and then
@@ -2341,7 +2517,11 @@ impl HoneydewApp {
         );
         let chords = (!piano).then(|| self.chord_input(&chord_set, key_input.enabled));
         let (mut actions, mut navs, overlay_navs, edit) = egui::CentralPanel::default()
-            .frame(egui::Frame::NONE.fill(self.theme.colors.background.to_color32()))
+            .frame(if CLEARED {
+                egui::Frame::NONE
+            } else {
+                egui::Frame::NONE.fill(self.theme.colors.background.to_color32())
+            })
             .show(ctx, |ui| {
                 // The keyboard panel animates to its preferred height (`preferredKbdSize`).
                 let screen = ui.max_rect();
@@ -2349,9 +2529,11 @@ impl HoneydewApp {
                 // covers the bar; any other overlay but the strip covers everything.
                 let over = |o: &Overlay| !matches!(o, Overlay::Rack(_) | Overlay::KeyboardSettings);
                 let covered = self.nav.overlays.iter().any(over);
+                // The channel rack has no keys to resize.
+                let rows = self.nav.view == View::ChannelRack;
                 let grabbed = self
                     .main_screen
-                    .grab(ui, &metrics, covered, screen.height());
+                    .grab(ui, &metrics, covered || rows, screen.height());
                 let (mut regions, strip) = panel::panel_layout(
                     ui.ctx(),
                     screen,
@@ -2360,6 +2542,7 @@ impl HoneydewApp {
                     &mut self.settings,
                     &mut self.main_screen,
                     &mut self.nav.overlays,
+                    self.nav.view == View::ChannelRack,
                     &metrics,
                 );
                 // The rack slides in and out a step per frame; the view is laid out left of it.
@@ -2394,6 +2577,7 @@ impl HoneydewApp {
                 // Keep the Settings MCP status in sync with the bridge that is actually running. The bridge is
                 // restarted after settings changes in `keep_settings`, so the next frame reflects bind failures too.
                 self.slots.settings_tab.set_mcp_status(mcp_status);
+                let plays = self.main_screen.playing;
                 let mut app = AppCtx {
                     cx,
                     regions,
@@ -2401,7 +2585,7 @@ impl HoneydewApp {
                     audio: &mut self.audio,
                     selected: &mut self.selected_channel,
                     snapshot: snapshot.as_ref(),
-                    playing: self.main_screen.playing,
+                    playing: plays,
                     armed: self.main_screen.armed,
                     previewing,
                     middle_c_is_c4: shown.middle_c_is_c4,
@@ -2424,7 +2608,8 @@ impl HoneydewApp {
                 };
                 let mut navs = Vec::new();
                 // A clip editor opens under the playlist (`ui::split`); the mixer replaces both.
-                let editor = !matches!(self.nav.view, View::Playlist | View::Mixer);
+                let whole = matches!(self.nav.view, View::Mixer | View::ChannelRack);
+                let editor = !whole && self.nav.view != View::Playlist;
                 let view_rect = app.regions.editor;
                 let split = &mut self.main_screen.split;
                 let step = crate::ui::anim::step(ui.ctx(), crate::ui::anim::PANEL_KEEP);
@@ -2445,9 +2630,10 @@ impl HoneydewApp {
                     crate::ui::edit_keys::set_focus(&ctx, free && held);
                     egui::Id::new(id)
                 };
-                if self.nav.view == View::Mixer {
+                if whole {
+                    let view = self.nav.view;
                     focus::container(ui, keys(focus::MIXER, true), view_rect, |ui| {
-                        navs.extend(self.slots.view(View::Mixer, ui, &mut app));
+                        navs.extend(self.slots.view(view, ui, &mut app));
                     });
                 } else {
                     let (top, bottom, shown) = split.layout(view_rect, &metrics);
@@ -2547,10 +2733,21 @@ impl HoneydewApp {
                 };
                 // A tap on an editor's playhead knob plays (`AppCtx::play`): before the transport's buttons, which may
                 // stop it this frame.
-                self.main_screen.playing |= app.playing;
+                // A view that played or paused; the playlist does so on the screen itself.
+                if app.playing != plays {
+                    self.main_screen.playing = app.playing;
+                }
                 self.main_screen
                     .chrome(ui, &cx, input, &regions, &mut actions);
                 views::drum_editor::after_chrome(&mut self.slots.drum_editor, ui, &mut app);
+                #[cfg(target_arch = "wasm32")]
+                crate::project_files::cloud_lift(
+                    match self.nav.view == View::ChannelRack && !self.main_screen.panel_hidden {
+                        true => regions.screen.bottom() - regions.transport.top(),
+                        false => 0.0,
+                    },
+                );
+                self.main_screen.no_tab = whole && self.nav.view == View::ChannelRack;
                 // The corner buttons go over the rack and under the other overlays.
                 let hue = app.song.channels.get(input.selected).map_or(0.0, |c| c.hue);
                 let ink = crate::theme::channel_color(hue, cx.theme).to_color32();
@@ -2663,9 +2860,9 @@ impl HoneydewApp {
         if (moved.is_some() || pressed) && start_armed {
             self.main_screen.playing = true;
         }
-        // A tap on the step grid's playhead knob plays.
+        // A tap on the step grid's playhead knob plays or pauses.
         if std::mem::take(&mut self.slots.drum_editor.step.play) {
-            self.main_screen.playing = true;
+            self.main_screen.playing = !self.main_screen.playing;
         }
         // The transport: a ruler tap seeks, or stops a playing transport; REV stops and goes back to the play-start
         // point, or from there to the song start.
@@ -2752,6 +2949,16 @@ impl HoneydewApp {
                     self.insert_plugin_channel(self.song.channels.len(), uid, tick)
                 }
             }
+        }
+        // The channel rack's `Agregar sonido`: the rack stays under the new channel's picker.
+        if let Some(pick) = self.slots.channel_rack.add.take() {
+            match pick {
+                AddChannelPick::Kind(kind) => self.add_channel(kind, tick),
+                AddChannelPick::Plugin(uid) => {
+                    self.insert_plugin_channel(self.song.channels.len(), uid, tick)
+                }
+            }
+            self.nav.view = View::ChannelRack;
         }
         if let Some((at, pick)) = actions.insert {
             match pick {
@@ -2892,13 +3099,28 @@ impl HoneydewApp {
         self.start_up(ctx);
         self.bundle_wait(ctx, tick);
         self.file_drop(ctx, &metrics, tick);
+        self.beats(ctx, tick);
+        self.panels(ctx, tick);
+        self.freeze_landed(ctx, tick);
+        #[cfg(desktop)]
+        self.imitate_asked();
+        #[cfg(desktop)]
+        self.map_asked();
+        #[cfg(desktop)]
+        self.mapping_frame(ctx);
+        self.capture_frame(ctx);
+        self.use_cloud_plugin(tick);
+        self.use_copies(tick);
+        self.map_presets(tick);
+        self.lost_samples(ctx);
+        self.link_maps(ctx, tick);
+        self.use_picked(tick);
         self.quit(ctx);
         self.flash(ctx, &metrics);
         if self.current_channel() != was_current {
             self.rack_follows(ctx);
         }
         // After every edit of the frame.
-        #[cfg(any(target_arch = "wasm32", test))]
         self.live_frame(ctx, tick);
         // The focus cursor, over everything.
         focus::end_frame(ctx, &self.theme);
@@ -3014,6 +3236,7 @@ mod tests {
     mod audio_edit;
     mod automation;
     mod automation_editor;
+    mod capture;
     mod chrome;
     mod demo_songs;
     mod drumsets;
@@ -3022,6 +3245,7 @@ mod tests {
     mod export;
     mod factory_templates;
     mod floating_row;
+    mod freeze;
     mod instruments_picker;
     mod keyboard_state;
     mod keymap_actions;
@@ -3063,6 +3287,7 @@ mod tests {
     // A song load on the web waits for its bundled sounds.
     mod bundle_wait;
     // Audio files dropped on the app.
+    mod beats;
     mod file_drop;
     // A finger's tap in the web build.
     mod web_touch;
@@ -3301,6 +3526,7 @@ mod tests {
                     *opens += 1;
                     (!*no_device).then(|| Box::new(rec.clone()) as Box<dyn AudioSink>)
                 });
+                app.trial_frame(ctx);
             });
         }
 
@@ -3837,6 +4063,120 @@ mod tests {
         assert_eq!(rig.take(), Vec::<String>::new());
     }
 
+    /// Leaving the studio stops the song: the library would cover it, still sounding.
+    #[cfg(desktop)]
+    #[test]
+    fn the_library_stops_the_song() {
+        let mut rig = Rig::with_synth();
+        rig.click(PLAY);
+        rig.take();
+        rig.app.cloud.home = true;
+        rig.frame(vec![]);
+        assert!(!rig.app.main_screen.playing);
+        assert!(rig.take().contains(&"Stop".to_owned()));
+    }
+
+    /// Against the library's functions on a server of their own: `YC_API=http://127.0.0.1:8799/api`, with `/ctl?sql=` to
+    /// look at its database.
+    #[test]
+    #[ignore = "needs the API, not in the repository"]
+    fn leaving_the_studio_closes_the_song() {
+        let site = "http://127.0.0.1:8799";
+        let web = reqwest::blocking::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap();
+        let sql = |q: &str| -> serde_json::Value {
+            let url = reqwest::Url::parse_with_params(&format!("{site}/ctl"), [("sql", q)]);
+            let text = web.get(url.unwrap()).send().unwrap().text().unwrap();
+            serde_json::from_str(&text).unwrap()
+        };
+        let user = format!("t{}", std::process::id());
+        let account = serde_json::json!({"username":user,"password":"12345678"});
+        web.post(format!("{site}/api/signup"))
+            .json(&account)
+            .send()
+            .unwrap();
+        fn settle(rig: &mut Rig) {
+            for _ in 0..600 {
+                rig.frame(vec![]);
+                if !rig.app.trial_state().2 {
+                    return rig.frame(vec![]);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            panic!("still busy: {:?}", rig.app.trial_state());
+        }
+        let mine = format!("SELECT id FROM users WHERE username = '{user}'");
+        let songs = || {
+            sql(&format!(
+                "SELECT name, edited IS NULL AS whole, (SELECT count(*) FROM song_versions WHERE song_id = songs.id) AS versions FROM songs JOIN song_info ON song_id = songs.id WHERE owner_id = ({mine}) ORDER BY songs.created"
+            ))
+        };
+        let row = |name: &str, versions: i32| serde_json::json!({"name":name,"whole":1,"versions":versions});
+        let mut rig = Rig::with_synth();
+        let ctx = rig.ctx.clone();
+        rig.app.trial_enter(&ctx, &user);
+        rig.app.trial_new();
+        rig.app.song.title = "Uno".into();
+        rig.app.song_edited(SongEdit::Final, 0);
+        settle(&mut rig);
+        rig.click(PLAY);
+        rig.take();
+        // Out of the studio: silent at once, saved, a version, and no song open.
+        rig.app.trial_leave(&ctx);
+        rig.frame(vec![]);
+        assert!(!rig.app.main_screen.playing);
+        assert!(rig.take().contains(&"Stop".to_owned()));
+        settle(&mut rig);
+        assert_eq!(rig.app.trial_state(), (None, true, false));
+        let kinds = |rig: &Rig| rig.app.song.channels.len();
+        let blank = kinds(&rig);
+        assert!(!rig.app.files.modified() && rig.app.song.title != "Uno");
+        assert_eq!(songs(), serde_json::json!([row("Uno", 1)]));
+        // What is typed there is held back from the studio.
+        assert!(rig.app.covered());
+        // Back in, changed, out and into another one without waiting.
+        let id = |n: &str| {
+            sql(&format!(
+                "SELECT id FROM songs WHERE name = '{n}' AND owner_id = ({mine})"
+            ))[0]["id"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        let uno = id("Uno");
+        rig.app.trial_open(&ctx, &uno);
+        settle(&mut rig);
+        assert_eq!(rig.app.trial_state(), (Some("Uno".into()), false, false));
+        assert_eq!(rig.app.song.title, "Uno");
+        rig.app
+            .add_bare_channel(ChannelKind::Synth(SynthKind::MiniSynth), 0);
+        rig.app.trial_leave(&ctx);
+        rig.app.trial_open(&ctx, &uno);
+        settle(&mut rig);
+        assert_eq!(rig.app.trial_state().0.as_deref(), Some("Uno"));
+        assert_eq!(songs(), serde_json::json!([row("Uno", 2)]));
+        // Mapping: on no song of the user's.
+        rig.app
+            .add_bare_channel(ChannelKind::Synth(SynthKind::MiniSynth), 0);
+        let uid = crate::plugins::available().first().map(|p| p.uid.clone());
+        rig.app.trial_map(&ctx, uid.as_deref().unwrap_or("none"));
+        settle(&mut rig);
+        assert_eq!(rig.app.trial_state(), (None, true, false));
+        // The plugin, where there is one, is alone on the workbench.
+        assert_eq!(kinds(&rig), blank + usize::from(uid.is_some()));
+        eprintln!("mapped: {uid:?}");
+        assert_eq!(songs(), serde_json::json!([row("Uno", 3)]));
+        // Quitting with a song open is leaving it.
+        rig.app.trial_open(&ctx, &uno);
+        settle(&mut rig);
+        rig.app
+            .add_bare_channel(ChannelKind::Synth(SynthKind::MiniSynth), 0);
+        rig.app.close_at_exit();
+        assert_eq!(songs(), serde_json::json!([row("Uno", 4)]));
+    }
+
     #[test]
     fn play_toggles_play_and_stop_and_rev_stops_and_rewinds() {
         let mut rig = Rig::with_synth();
@@ -4076,6 +4416,43 @@ mod tests {
         rig.click(CLOSE);
         assert_eq!(rig.app.nav.view, View::Mixer);
         assert!(rig.app.main_screen.panel_hidden);
+    }
+
+    #[test]
+    fn the_transport_opens_the_channel_rack_without_keys_and_its_steps_edit_the_song() {
+        let mut rig = Rig::with_drums_and_synth();
+        let button = egui::Id::new(("transport", "channel_rack"));
+        let keys = rig.app.settings.preferred_kbd_size;
+        rig.click_id(button);
+        assert_eq!(rig.app.nav.view, View::ChannelRack);
+        for _ in 0..40 {
+            rig.frame(vec![]);
+        }
+        // The rows have the keys' room; the panel's own height is kept.
+        let m = Metrics::new(&rig.ctx, rig.app.settings.ui_scale);
+        assert_eq!(
+            rig.app.main_screen.panel,
+            Some(rig.app.main_screen.collapsed(&m))
+        );
+        assert_eq!(rig.app.settings.preferred_kbd_size, keys);
+        let hits = |rig: &Rig| -> usize {
+            let lanes = rig.app.song.channels.iter().flat_map(|c| &c.lanes);
+            (lanes.filter(|l| l.kind == LaneKind::Drums))
+                .flat_map(|l| &l.clips)
+                .map(|c| c.events.len())
+                .sum()
+        };
+        let before = hits(&rig);
+        let first = m.u(1.5 + 0.6 + 0.65);
+        let width = rig.ctx.content_rect().width();
+        rig.click(egui::pos2(width - m.u(0.6), first));
+        rig.frame(vec![]);
+        assert_eq!(hits(&rig), before + 1);
+        rig.app.step(&rig.ctx.clone(), Step::Undo, 0);
+        rig.frame(vec![]);
+        assert_eq!(hits(&rig), before);
+        rig.click_id(button);
+        assert_eq!(rig.app.nav.view, View::Playlist);
     }
 
     #[test]

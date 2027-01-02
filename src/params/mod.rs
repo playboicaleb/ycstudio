@@ -4,6 +4,7 @@
 //! Pure data and formatting; no UI. Parameter values are normalised `f32` in [0, 1] and the indices are
 //! The stored param numbers (param 0 is always `Enable`), shared with the audio side.
 
+mod autotune;
 mod channel;
 mod de_esser;
 mod denoise;
@@ -18,6 +19,7 @@ mod inst_rows;
 mod inst_tests;
 mod instruments;
 mod lemon;
+mod mapped;
 mod modulator;
 #[cfg(test)]
 mod spec_rows;
@@ -26,6 +28,8 @@ mod step_tests;
 #[cfg(test)]
 mod tests;
 
+/// Autotune, YC Studio's own effect (`honeydew_audio::autotune`).
+pub use autotune::MODULE as AUTOTUNE;
 pub use channel::{CHANNEL_PARAMS, COMMON_PARAMS, DRUM_SLOT_PARAMS};
 /// The De-esser and Denoise, Honeydew's own effects (`honeydew_audio::de_esser`, `honeydew_audio::denoise`).
 pub use de_esser::MODULE as DE_ESSER;
@@ -42,6 +46,8 @@ pub use half_time::MODULE as HALF_TIME;
 pub(crate) use instruments::GMSYNTH_WAVESHAPES;
 /// Lemon Studio's reverb and limiter, Honeydew's own effects (`honeydew_audio::lemon`).
 pub use lemon::MODULES as LEMON_MODULES;
+/// A plugin's sound with its knobs, YC Studio's own instrument (`honeydew_audio::mapped`).
+pub use mapped::MODULE as MAPPED;
 /// The Modulator, Honeydew's own effect (`honeydew_audio::modulator`).
 pub use modulator::MODULE as MODULATOR;
 
@@ -312,13 +318,21 @@ pub fn instruments() -> impl Iterator<Item = &'static ModuleSpec> {
 }
 
 /// The module with type id `id` (effect, note effect, instrument, a plugin module, one of Lemon Studio's effects, the
-/// Dynamic EQ, the Modulator, the De-esser, Denoise or Half Time), or `None` for ids that are not registered.
+/// Dynamic EQ, the Modulator, the De-esser, Denoise, Half Time, Autotune or a mapped plugin), or `None` for ids that are not registered.
 pub fn module_spec(id: u16) -> Option<&'static ModuleSpec> {
     modules()
         .chain(instruments())
         .chain(&PLUGINS)
         .chain(&LEMON_MODULES)
-        .chain([&DYNAMIC_EQ, &MODULATOR, &DE_ESSER, &DENOISE, &HALF_TIME])
+        .chain([
+            &DYNAMIC_EQ,
+            &MODULATOR,
+            &DE_ESSER,
+            &DENOISE,
+            &HALF_TIME,
+            &AUTOTUNE,
+            &MAPPED,
+        ])
         .find(|m| m.id == id)
 }
 

@@ -719,7 +719,7 @@ fn at_beat_0_the_play_box_takes_the_taps_over_the_snap_button_in_the_playlist_an
 }
 
 /// In the playlist the disc is the playhead knob; where it covers the Snap button it takes the touches (a tap plays).
-/// Faded out while playing it takes none (`timeline::knob_shown`): the button has them.
+/// It does while playing too (a tap pauses).
 #[test]
 fn over_the_snap_button_the_playlists_playhead_knob_takes_the_tap_while_it_shows() {
     let mut rig = Rig::with_synth();
@@ -738,8 +738,8 @@ fn over_the_snap_button_the_playlists_playhead_knob_takes_the_tap_while_it_shows
         rig.frame(vec![egui::Event::PointerGone]);
     }
     rig.click(both.center());
-    assert!(rig.app.main_screen.playing);
-    assert_eq!(rig.app.main_screen.snap.on, !snap);
+    assert!(!rig.app.main_screen.playing);
+    assert_eq!(rig.app.main_screen.snap.on, snap);
 }
 
 // ---- TK: two-keyboard mode and the panel height ----
@@ -2073,13 +2073,10 @@ fn opening_the_chord_editor_moves_the_focus_to_its_first_button_and_closing_it_g
 }
 
 #[test]
-fn the_floating_logo_and_the_menu_header_logo_are_text() {
-    // The silhouette is white (`text`) on the floating logo's `moduleFill` disc and beside the app name on the menu's
-    // gray header.
+fn the_floating_logo_and_the_menu_header_logo_keep_their_colours() {
+    // Neither is tinted: the logo has its own colours.
     let mut rig = Rig::with_synth();
     rig.frame(vec![]);
-    let colors = &rig.app.theme.colors;
-    let text = colors.text.to_color32();
     let rect = |rig: &Rig, id: egui::Id| rig.ctx.read_response(id).unwrap().rect;
     // Its icon sits 0.125 U left of the disc's centre, a little past the touch area's left edge.
     let corner = rig.image_tint_in(rect(&rig, egui::Id::new("app_logo")).expand(4.0));
@@ -2090,8 +2087,8 @@ fn the_floating_logo_and_the_menu_header_logo_are_text() {
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1170.0, 540.0));
     let m = crate::metrics::Metrics::from_pixels_per_point(1.0, crate::metrics::DEFAULT_UI_SCALE);
     let header = rig.image_tint_in(crate::ui::main_menu::shell_layout(screen, &m).header);
-    assert_eq!(corner, Some(text));
-    assert_eq!(header, Some(text));
+    assert_eq!(corner, Some(egui::Color32::WHITE));
+    assert_eq!(header, Some(egui::Color32::WHITE));
 }
 
 /// #114: with the keyboard panel hidden, a drag of the rack tab down past the screen's bottom stops it 0.25 U clear of
@@ -2183,4 +2180,29 @@ fn the_collapse_tab_sits_where_the_rack_tab_was_with_the_panel_hidden() {
         (collapse.center().y - pill.center().y).abs() < 1e-3,
         "{collapse:?} {pill:?}"
     );
+}
+
+/// YC Studio's menu is its settings alone: no tab row, no songs and no logo, whatever tab was asked for.
+#[test]
+fn the_menu_of_the_studio_is_its_settings_alone() {
+    crate::ui::main_menu::SETTINGS_ONLY.set(true);
+    let mut rig = Rig::with_synth();
+    rig.app
+        .navigate(Nav::Open(Overlay::MainMenu(MenuTab::Songs)));
+    rig.frame(vec![]);
+    rig.frame(vec![]);
+    assert_eq!(rig.overlays(), [Overlay::MainMenu(MenuTab::Settings)]);
+    let texts = rig.texts();
+    assert!(texts.iter().any(|t| t == "Ajustes"));
+    for gone in ["SONGS", "PROJECT", "Help", crate::APP_NAME] {
+        assert!(!texts.iter().any(|t| t == gone), "{gone}");
+    }
+    rig.app.open_export();
+    rig.frame(vec![]);
+    rig.frame(vec![]);
+    assert!(matches!(
+        rig.overlays().last(),
+        Some(Overlay::SaveDialog { .. })
+    ));
+    crate::ui::main_menu::SETTINGS_ONLY.set(false);
 }

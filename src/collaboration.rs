@@ -121,7 +121,7 @@ fn views(song: &mut Song, local: Option<&Song>) {
         local_fields!(ChannelFileState, to, from; view, input_monitoring, record_armed, midi_input;
             guid, preset_name, sends, names, rack_order, cc_links, rack_header_extra,
             params_extra, rack_unknown_chunks, channel_unknown_chunks, header_extra, midi_sends,
-            modulations);
+            modulations, frozen);
         for module in &mut channel.rack.modules {
             let ModuleInstance {
                 type_id,
@@ -323,6 +323,21 @@ fn merge_channel(
         })
     };
     out.drum_kit = choose(&kit(b), &kit(c), &kit(e), &format!("{path}.drum_kit"))?;
+    // A plugin's state is no edit of its module ([`crate::song::plugin::PluginRef::state`]), but one that was given to
+    // the song, from the plugin's own window elsewhere, is everybody's.
+    for module in &mut out.rack.modules {
+        let of = |ch: &Channel| {
+            let mut all = ch.rack.modules.iter();
+            let same = all.find(|m| m.instance_id == module.instance_id)?;
+            Some(same.file.plugin.as_deref()?.state.clone())
+        };
+        let (was, now) = (of(b), of(e));
+        if let (Some(plugin), Some(now)) = (module.file.plugin.as_deref_mut(), now)
+            && was.is_some_and(|was| was != now)
+        {
+            plugin.state = now;
+        }
+    }
     out.rack.last_instance_id = b
         .rack
         .last_instance_id
@@ -655,6 +670,42 @@ mod tests {
         assert_eq!(changed.channels[2].lanes[0].clips[1].file.zoom, [3.0; 4]);
         assert_eq!(changed.channels[1].file.view, [0.0; 2]);
         assert_eq!(changed.file.selected_channel, 2);
+    }
+
+    #[test]
+    fn the_state_a_plugin_was_left_at_reaches_who_has_the_song_open() {
+        use crate::song::plugin::{PLUGIN_INSTRUMENT, PluginRef};
+        let mut base = song();
+        let mut module = ModuleInstance::new(PLUGIN_INSTRUMENT, 90);
+        let plugin = |state: u8| {
+            Some(Box::new(PluginRef {
+                id: "a".into(),
+                state: vec![state].into(),
+                ..Default::default()
+            }))
+        };
+        module.file.plugin = plugin(1);
+        base.channels[1].rack.modules = vec![module];
+        let state = |s: &Song| {
+            s.channels[1].rack.modules[0]
+                .file
+                .plugin
+                .clone()
+                .unwrap()
+                .state[0]
+        };
+        let (mut theirs, mut ours) = (base.clone(), base.clone());
+        // A knob moved there by hand, and a fader of ours.
+        theirs.channels[1].rack.modules[0].file.plugin = plugin(2);
+        theirs.channels[1].rack.modules[0].file.preset_name = "Left".into();
+        ours.title = "Ours".into();
+        let merged = merge(&base, &ours, &theirs).unwrap();
+        assert_eq!((state(&merged), merged.title.as_str()), (2, "Ours"));
+        // Who did not touch it takes nothing back.
+        ours.channels[1].rack.modules[0].file.plugin = plugin(3);
+        theirs = base.clone();
+        theirs.tempo_bpm = 99.0;
+        assert_eq!(state(&merge(&base, &ours, &theirs).unwrap()), 3);
     }
 
     #[test]

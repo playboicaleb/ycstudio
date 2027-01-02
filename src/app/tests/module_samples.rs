@@ -769,7 +769,70 @@ fn import_in_the_module_sample_picker_keeps_an_audio_file_in_my_samples() {
     rig.app.navigate(Nav::Open(loop_picker()));
     picker_row(&mut rig, 0);
     rig.frame(vec![]);
-    assert!(rig.color_of("Search").is_some() && rig.color_of("Import").is_none());
+    assert!(rig.color_of("Search").is_some() && rig.color_of("Import").is_some());
+}
+
+#[test]
+fn a_cloud_sound_comes_when_it_is_picked_and_then_loads() {
+    use crate::project_files::ProjectFiles;
+    use crate::project_files::mem::MemFiles;
+    for kind in [SynthKind::Slicer, SynthKind::ThreeXOsc] {
+        let mut rig = Rig::with_synth();
+        let bytes = wav(&[0, 9000, 0, -9000]);
+        let mem = MemFiles::default();
+        for name in ["Kit/Kick.wav", "Kit/Snare.wav"] {
+            mem.0.borrow_mut().cloud.insert(name.into(), bytes.clone());
+        }
+        rig.app.files = ProjectFiles::with_provider(Box::new(mem.clone()));
+        rig.app.add_channel(ChannelKind::Synth(kind), 0);
+        mem.list_cloud();
+        rig.frame(vec![]);
+        let picker = Overlay::ModuleSamplePicker {
+            channel: CHANNEL,
+            module: SLICER,
+        };
+        rig.app.navigate(Nav::Open(picker.clone()));
+        // My Files, My Samples, Mis sonidos, Kit.
+        for row in [0, 1, 0, 0] {
+            picker_row(&mut rig, row);
+        }
+        let kick = Path::new("My Samples/Mis sonidos/Kit/Kick.wav");
+        assert!(rig.app.files.read_user_file(kick).is_err(), "only listed");
+        assert!(mem.0.borrow().fetches.is_empty(), "nothing comes unasked");
+        // One that does not come says so, and the picker stays.
+        picker_row(&mut rig, 0);
+        rig.frame(vec![]);
+        assert_eq!(mem.0.borrow().fetches, ["Kit/Kick.wav"], "{kind:?}");
+        let kept = mem.0.borrow_mut().cloud.remove("Kit/Kick.wav").unwrap();
+        mem.deliver();
+        rig.frame(vec![]);
+        rig.frame(vec![]);
+        let message = |o: &Overlay| matches!(o, Overlay::Message { .. });
+        assert!(rig.overlays().iter().any(message), "{kind:?} says why");
+        rig.app.navigate(Nav::Close);
+        mem.0.borrow_mut().cloud.insert("Kit/Kick.wav".into(), kept);
+        assert_eq!(rig.overlays().last(), Some(&picker), "{kind:?} stays open");
+        // Picked again it is asked for again, and loads once it is here.
+        picker_row(&mut rig, 0);
+        rig.frame(vec![]);
+        assert_eq!(mem.0.borrow().fetches, ["Kit/Kick.wav"], "{kind:?}");
+        mem.deliver();
+        for _ in 0..4 {
+            rig.frame(vec![]);
+        }
+        super::rack_wiring::settle(&mut rig);
+        assert_eq!(rig.app.files.read_user_file(kick).unwrap(), bytes);
+        if kind == SynthKind::Slicer {
+            close_picker(&mut rig);
+        }
+        for _ in 0..4 {
+            rig.frame(vec![]);
+        }
+        let module = slicer(&rig);
+        let path = crate::audio_engine::slicer::loop_path(module).or_else(|| shape_path(module));
+        let want = user_path("My Samples/Mis sonidos/Kit/Kick.wav");
+        assert_eq!(path, Some(want), "{kind:?}");
+    }
 }
 
 /// Adds a clip of one note of its own to the Slicer's channel as the playlist's `+Clip` does (`clips::add_clip`, no

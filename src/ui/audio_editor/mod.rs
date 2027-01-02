@@ -548,7 +548,6 @@ pub struct AudioEditor {
 impl AudioEditor {
     /// Another person's change came into the song: the selection follows the envelope's points
     /// ([`crate::app::live::follow`]), and the change is no outside change that drops it.
-    #[cfg(any(target_arch = "wasm32", test))]
     pub(crate) fn follow(&mut self, song: &Song) {
         let Some((at, lane, seen)) = &mut self.seen else {
             return;
@@ -775,7 +774,6 @@ impl AudioEditor {
         if let Some(w) = wave {
             self.paint_stretch(ui, cx, &f, axis.x(w.end() * f64::from(PPQ)), now);
         }
-        #[cfg(any(target_arch = "wasm32", test))]
         crate::app::live::points(
             ui,
             cx,
@@ -883,8 +881,9 @@ impl AudioEditor {
         // The playhead knob over them all, the Snap button too, which it overhangs at beat 0 (the playhead line's
         // z-order), and whose touches it takes there while it shows, as the playlist's.
         self.knob.armed = t.armed;
-        let shown = timeline::knob_shown(t.playing, self.row.showing());
-        match (self.knob).show(ui, id.with("knob"), f.time, x, shown, cx) {
+        self.knob.playing = t.playing;
+        self.knob.row = self.row.showing();
+        match (self.knob).show(ui, id.with("knob"), f.time, x, true, cx) {
             Some(KnobGesture::Tap) => out.push(Action::Play),
             Some(KnobGesture::Drop(x)) => {
                 let tick = self.knob.drop_tick(ui, &ruler, loop_ticks - 1.0, x) as u32;

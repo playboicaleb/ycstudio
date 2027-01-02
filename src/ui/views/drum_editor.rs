@@ -813,6 +813,17 @@ fn audition(pads: &mut Pads, audio: &mut AudioLink, channel: usize, key: Option<
     pads.tap = Some((channel, key, now + TAP_GATE));
 }
 
+/// [`audition`] from the channel rack.
+pub(super) fn hear(
+    state: &mut State,
+    audio: &mut AudioLink,
+    channel: usize,
+    key: Option<u8>,
+    now: f64,
+) {
+    audition(&mut state.pads, audio, channel, key, now);
+}
+
 /// Stops the tapped pad's note still in its gate, if any.
 fn end_tap(pads: &mut Pads, audio: &mut AudioLink) {
     if let Some((channel, key, _)) = pads.tap.take() {
@@ -834,7 +845,13 @@ fn release(pads: &mut Pads, audio: &mut AudioLink) {
 /// Sends `value` for param `param` of the drum slot with id `slot` (`LINk` id) in `channel`'s kit: instance `-slot`,
 /// the negative-instance target. The id stays when `Clone` or `Delete` moves the slot. The one place that builds the
 /// address.
-fn send_slot_param(audio: &mut AudioLink, channel: usize, slot: u32, param: usize, value: f32) {
+pub(super) fn send_slot_param(
+    audio: &mut AudioLink,
+    channel: usize,
+    slot: u32,
+    param: usize,
+    value: f32,
+) {
     audio.send(AudioCommand::SetParam {
         channel,
         // No kit gets near 2^31 slot ids (a file's are capped at `flm::MAX_ID`).

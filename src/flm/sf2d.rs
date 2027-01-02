@@ -30,6 +30,14 @@ impl Sf2d {
         })
     }
 
+    /// The name of the file the `CSTM` blob `cstm` plays, without its extension.
+    pub fn stem(cstm: &[u8]) -> Option<String> {
+        let (ContentPath::Shorthand { relative: path, .. } | ContentPath::Plain(path)) =
+            Self::read(cstm)?.path;
+        let name = path.rsplit(['/', '\\']).next()?;
+        Some(name.rsplit_once('.').map_or(name, |n| n.0).to_owned())
+    }
+
     /// `cstm` (the module's blob, if it has one) with its `SF2D` set to this one, in its place or else last; the other
     /// chunks are kept.
     pub fn write(&self, cstm: Option<&[u8]>) -> Result<Vec<u8>, FlmError> {

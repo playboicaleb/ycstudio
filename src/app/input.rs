@@ -182,7 +182,17 @@ impl HoneydewApp {
     fn calibrated(&mut self, result: Result<(u32, u32), Failure>) {
         match result {
             Ok((samples, rate)) => {
-                self.latency = Some(samples);
+                // Where the clocks tell most of it (the web), the rest is kept in the settings: the round trip itself
+                // changes with each opening of the microphone.
+                match self.input.ring().and_then(|ring| ring.take_measured()) {
+                    Some(beyond) => {
+                        let ms = beyond as f32 * 1000.0 / rate as f32;
+                        if crate::settings::LATENCY_TRIM_MS.contains(&ms) {
+                            self.settings.latency_trim_ms = ms;
+                        }
+                    }
+                    None => self.latency = Some(samples),
+                }
                 self.calibration = None;
                 self.navigate(Nav::Open(Overlay::Message {
                     tag: CALIBRATE_TAG,

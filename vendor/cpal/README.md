@@ -15,6 +15,9 @@ sets (`STABLE` or `LOW LATENCY`, 0.5.6) before it opens its streams:
   (`realtime`'s `RealtimeDenied`) only when it asked for it. The switch starts as the `realtime` feature says.
 - `src/platform/mod.rs`: Android's `platform` re-exports the two functions.
 
+- `src/host/webaudio/mod.rs` (the web): a buffer whose time has passed is scheduled ahead of the clock again, as the
+  first one is. Upstream kept the missed time, so after one slow moment of the page every buffer overlapped the last.
+
 Honeydew builds cpal without `realtime`. Other platforms build upstream's code.
 
 To update: copy the new release's `src`, `build.rs` and `LICENSE` here, its `Cargo.toml` without the example targets

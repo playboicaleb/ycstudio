@@ -24,6 +24,8 @@ path = "src/main.rs"
 honeydew-audio = { path = "crates/audio" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.152"
+# The files the pages and the app give each other in JSON (`app/panels.rs`, `app/cloud/pane.rs`).
+base64 = "0.22"
 # Already in the tree through eframe (its `image` reads PNGs): decodes our logo glyph.
 png = "0.18.1"
 # The ZIP codec (`zip.rs`). Both are already in the tree through eframe (image -> png -> flate2), on native and
@@ -99,18 +101,39 @@ objc2-ui-kit = { version = "0.2.2", default-features = false, features = ["std",
 
 [target.'cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))'.dependencies]
 rfd = "0.17.2"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "cookies", "rustls-tls"] }
 pollster = "0.4.0"
 # Third-party plugin hosting (VST3, VST2, CLAP), desktop only: Lemon Studio's hosts, vendored (vendor/lemon-studio);
 # `os-host` and `os-clap` above, which the built-in plugins need everywhere.
 os-vst3 = { path = "vendor/lemon-studio/os-vst3" }
 os-vst2 = { path = "vendor/lemon-studio/os-vst2" }
+# `Mapear perillas`: the plugin plays in a process of its own (`plugins::mapping`).
+honeydew-mapper = { path = "crates/mapper" }
+# A plugin's own window on the phone, from a process of its own (`app/discord/stage.rs`).
+honeydew-stage = { path = "crates/stage" }
+# The user's Chrome and their downloads, from their phone (`app/discord/errands.rs`).
+honeydew-browser = { path = "crates/browser" }
+honeydew-downloads = { path = "crates/downloads" }
+# What a plugin's window shows and plays, straight to the phone (`app/discord/bridge.rs`).
+honeydew-direct = { path = "crates/direct" }
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd", target_os = "macos", target_os = "windows"))'.dependencies]
 getrandom = "0.3.4"
+# The room of those who edit a song together (`app/cloud/room.rs`), and the studio in a browser to the Mac's bot
+# (`app/discord/bridge.rs`). Already in the tree through songbird.
+tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "sync", "time", "macros"] }
+tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 
 # The rack worker pool (`multi_core` in build.rs): the desktop and, a Honeydew change (#145, #156), Android.
 [target.'cfg(any(target_os = "linux", target_os = "freebsd", target_os = "macos", target_os = "windows", target_os = "android"))'.dependencies]
 rayon = "1.11"
+
+# The Discord bot (`app/discord.rs`): the gateway and the voice connection with its end-to-end encryption (DAVE, which
+# Discord requires since March 2026). The Mac app, and Linux, where CI tests it.
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+serenity = { version = "0.12.5", default-features = false, features = ["cache", "client", "gateway", "http", "model", "rustls_backend"] }
+songbird = "0.6.1"
 
 # M11 J2: MIDI input over ALSA (cpal's `alsa 0.11`), CoreMIDI and WinMM. 0.11.1 takes `alsa >=0.9, <0.13`: cpal 0.18's
 # 0.11 (0.10.x needs `^0.9`, and two `alsa-sys` cannot link). Its ALSA backend is Linux only, so FreeBSD has no MIDI
@@ -131,9 +154,15 @@ libc = "0.2"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_Diagnostics_Debug", "Win32_System_LibraryLoader", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+# The local time in a new song's name (`app/cloud.rs`). Already in the tree (CPAL).
+libc = "0.2"
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSGeometry", "NSString"] }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSWindow", "NSView"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSGraphics", "NSResponder", "NSWindow", "NSView"] }
+# The Beats and Solicitudes sections, the cloud library's own page in the window (`app/cloud/pane.rs`).
+# How the app starts out of sight (`app/background.rs`): eframe's own.
+winit = { version = "0.30", default-features = false }
+honeydew-webpane = { path = "crates/webpane" }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # Already in the tree through eframe's egui-winit, which opens links with it. `hardened`: only http(s) URLs open, never
@@ -184,6 +213,32 @@ opt-level = 3
 
 # The Vorbis encoder at opt-level 0 runs at about 3x real time; dev builds and tests optimise it too.
 [profile.dev.package.zvidlib-vorbis-encoder]
+opt-level = 3
+
+# Skatotune's engine (Autotune) searches the pitch by FFT: slow at opt-level 0 too.
+[profile.dev.package.skato_core]
+opt-level = 3
+
+[profile.dev.package.skato_detect]
+opt-level = 3
+
+[profile.dev.package.skato_control]
+opt-level = 3
+
+[profile.dev.package.skato_shift]
+opt-level = 3
+
+[profile.dev.package.skato_engine]
+opt-level = 3
+
+# So do the plugin maps (`automap_make`, `autotune_map`), which render and compare hundreds of recordings.
+[profile.dev.package.honeydew-audio]
+opt-level = 2
+
+[profile.dev.package.rustfft]
+opt-level = 3
+
+[profile.dev.package.realfft]
 opt-level = 3
 
 # Signalsmith Stretch's C++ (clip stretching, #210) at -O0 is many times slower; dev builds and tests optimise it too.

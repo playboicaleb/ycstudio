@@ -45,7 +45,7 @@ pub fn current(view: View, slots: &Slots, song: &Song) -> Option<ClipKey> {
         }
         View::AutomationEditor(channel) => slots.automation_editor.current(song, channel)?,
         View::AudioEditor(channel) => slots.audio_editor.current(song, channel)?,
-        View::Playlist | View::Mixer => return None,
+        View::Playlist | View::Mixer | View::ChannelRack => return None,
     };
     key.clip(song).is_some().then_some(key)
 }

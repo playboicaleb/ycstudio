@@ -489,6 +489,9 @@ pub fn songs_dir() -> Option<PathBuf> {
 /// external one on Android). Worked out once per process.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn user_dir() -> Option<PathBuf> {
+    if option_env!("YC_PREVIEW").is_some() {
+        return new_user_dir();
+    }
     static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     // Outside the lock: on Android there is none before the activity starts, which a later call may find.
     let old = app_data_dir()?;
@@ -496,6 +499,23 @@ pub fn user_dir() -> Option<PathBuf> {
         None => old,
         // Tests never touch the user's folders.
         Some(new) if cfg!(test) => new,
+        #[cfg(desktop)]
+        Some(new) if new.symlink_metadata().is_ok() => new,
+        #[cfg(desktop)]
+        Some(new) if new.with_file_name("Honeydew").is_dir() => {
+            let previous = new.with_file_name("Honeydew");
+            match std::fs::rename(&previous, &new) {
+                Ok(()) => new,
+                Err(err) => {
+                    eprintln!(
+                        "Could not move {} to {}: {err}",
+                        previous.display(),
+                        new.display()
+                    );
+                    previous
+                }
+            }
+        }
         Some(new) => migrate_user_dir(&old, &new, |from, to| std::fs::rename(from, to)),
     });
     Some(dir.clone())
@@ -515,7 +535,7 @@ fn new_user_dir() -> Option<PathBuf> {
 fn new_user_dir() -> Option<PathBuf> {
     #[cfg(windows)]
     if let Some(documents) = known_documents() {
-        return Some(documents.join(crate::APP_NAME));
+        return Some(documents.join(option_env!("YC_PREVIEW").unwrap_or("YC Studio")));
     }
     // Tests never read the user's files (`user-dirs.dirs`).
     let read = |path: &Path| match cfg!(test) {
@@ -523,7 +543,7 @@ fn new_user_dir() -> Option<PathBuf> {
         false => std::fs::read_to_string(path).ok(),
     };
     let documents = documents_dir_from(|key| std::env::var_os(key), read)?;
-    Some(documents.join(crate::APP_NAME))
+    Some(documents.join(option_env!("YC_PREVIEW").unwrap_or("YC Studio")))
 }
 
 /// The documents folder, from the environment variables `var` reads and the file `read` reads: `Documents` in the
@@ -763,13 +783,28 @@ fn migrate_user_dir(
 /// The app's own files in the app data folder, which stay there when the user folder moves out of it: the installed
 /// sound library ([`SOUND_LIBRARY_FOLDER`]), Android's settings file ([`SETTINGS_FILE`]) with the temp file a cut
 /// short write of it leaves ([`crate::project_files::replace_file`]), and the kept update check
-/// ([`crate::update::CACHE`]).
+/// ([`crate::update::CACHE`]), and what the cloud, the phone and Discord keep beside the control token
+/// ([`crate::settings::mcp_token_path`]), which is the same folder on a Mac.
 #[cfg(not(target_arch = "wasm32"))]
 fn app_file(name: &std::ffi::OsStr) -> bool {
     use crate::settings::SETTINGS_FILE;
     let tmp = |n: &str| n == format!(".{SETTINGS_FILE}.tmp");
     let own = [SOUND_LIBRARY_FOLDER, SETTINGS_FILE, crate::update::CACHE];
-    own.iter().any(|n| name == *n) || name.to_str().is_some_and(tmp)
+    let beside_the_token = [
+        "control-token",
+        "cloud-session",
+        "cloud-hearing",
+        "plugin-uploads",
+        "plugin-presets",
+        "song-sounds",
+        "discord-bot",
+        "discord-room",
+        "mac-friends",
+        "phone",
+        "phone-paused",
+        "phone-by-hand",
+    ];
+    (own.iter().chain(&beside_the_token)).any(|n| name == *n) || name.to_str().is_some_and(tmp)
 }
 
 /// Moves the files below the folder `from` into the same places below `to`, each by `rename`, else (another file
@@ -821,12 +856,12 @@ fn move_files(
 /// folder is unknown or not an absolute path.
 #[cfg(target_os = "android")]
 pub fn app_data_dir() -> Option<PathBuf> {
-    Some(crate::android::data_dir()?.join(crate::APP_NAME))
+    Some(crate::android::data_dir()?.join(crate::FOLDER_NAME))
 }
 
 #[cfg(target_os = "ios")]
 pub fn app_data_dir() -> Option<PathBuf> {
-    Some(crate::ios::data_dir()?.join(crate::APP_NAME))
+    Some(crate::ios::data_dir()?.join(crate::FOLDER_NAME))
 }
 
 #[cfg(all(not(target_arch = "wasm32"), not(mobile)))]
@@ -864,7 +899,7 @@ fn app_data_dir_from(
             data.join(app.to_lowercase())
         }
     };
-    let app = migrate(&named(crate::LEGACY_APP_NAME), &named(crate::APP_NAME));
+    let app = migrate(&named(crate::LEGACY_APP_NAME), &named(crate::FOLDER_NAME));
     Some(if cfg!(windows) { app.join("data") } else { app })
 }
 
@@ -2357,7 +2392,14 @@ mod tests {
         assert_eq!(dir.parent(), user_dir().as_deref(), "{dir:?}");
         assert!(dir.ends_with(SONGS_FOLDER), "{dir:?}");
         let app = dir.parent().unwrap().to_string_lossy().to_lowercase();
-        assert!(app.contains("honeydew"), "{dir:?}");
+        assert!(
+            app.contains(if cfg!(desktop) {
+                "yc studio"
+            } else {
+                "honeydew"
+            }),
+            "{dir:?}"
+        );
     }
 
     /// Every file below `dir`, relative to it, sorted; a folder holding nothing as `<folder>/`.
@@ -2399,7 +2441,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(base);
         let (old, new) = (
             base.join("old"),
-            base.join("Documents").join(crate::APP_NAME),
+            base.join("Documents").join(crate::FOLDER_NAME),
         );
         for (path, bytes) in [
             ("My Songs/A.flm", &b"song"[..]),
@@ -2501,7 +2543,7 @@ mod tests {
         use crate::settings::{FileStorage, SETTINGS_FILE};
         let base = Temp::new("settings-userdir");
         let (old, new) = (
-            base.0.join("files").join(crate::APP_NAME),
+            base.0.join("files").join(crate::FOLDER_NAME),
             base.0.join("external"),
         );
         let other_disk = |_: &Path, _: &Path| Err(io::ErrorKind::CrossesDevices.into());

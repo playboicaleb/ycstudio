@@ -264,7 +264,7 @@ fn a_project_from_a_newer_version_waits_for_an_answer() {
         files.message,
         lines(&[
             &format!(
-                "This project was saved in a newer format (5.1) than Honeydew {} can read,",
+                "This project was saved in a newer format (5.1) than YC Studio {} can read,",
                 env!("CARGO_PKG_VERSION")
             ),
             "and will probably not load correctly.",
@@ -1949,4 +1949,52 @@ fn edits_reach_recent_state_once_settled_or_when_the_app_leaves_and_a_start_rest
     assert!(next.modified());
     assert_eq!(next.song_file(), Some(a.as_path()));
     assert_eq!(std::fs::read(&a).unwrap(), plain(1));
+    // A song of the cloud library goes on as that one, and once its save is there no change is left for a start.
+    #[cfg(desktop)]
+    {
+        assert_eq!(next.cloud_song, None);
+        next.set_cloud_song(Some("{\"id\":\"x\"}".into()));
+        next.keep_recent(&restored, 30.0, true);
+        next.join_autosave();
+        let mut cloud = disk();
+        let unsaved = cloud.unsaved_recent().expect("unsaved changes");
+        cloud.restore_recent(&unsaved).expect("restored");
+        assert_eq!(cloud.cloud_song.as_deref(), Some("{\"id\":\"x\"}"));
+        assert_eq!(cloud.song_file(), None);
+        // Its save is the cloud's.
+        cloud.save(&restored);
+        assert!(cloud.cloud_save && cloud.take_overlay().is_none());
+        cloud.saved();
+        cloud.set_cloud_song(Some("{\"id\":\"x\",\"updated\":2}".into()));
+        cloud.keep_recent(&restored, 40.0, true);
+        cloud.join_autosave();
+        assert_eq!(disk().unsaved_recent(), None);
+    }
+}
+
+#[test]
+fn a_preset_of_the_librarys_page_is_kept_once_and_never_over_another() {
+    use crate::project_files::content::tests::Temp;
+    let tmp = Temp::new("keep-preset");
+    let mut disk = ProjectFiles::on_disk(&tmp.0);
+    let files = |note: &[u8]| {
+        let file = |path: &str, bytes: &[u8]| (path.to_owned(), bytes.to_vec());
+        [
+            file("Warm.sfz", note),
+            file("Warm/notas.ogg", note),
+            file("mapa.flmpst", b"map"),
+        ]
+    };
+    let mut keep = |files: &[_]| disk.keep_preset("Hybrid 3", "Warm: A/B", files);
+    let first = keep(&files(b"one")).unwrap();
+    assert!(first.ends_with("Grabados/Hybrid 3/Warm AB/Warm.sfz"));
+    assert_eq!(keep(&files(b"one")).unwrap(), first);
+    let other = keep(&files(b"two")).unwrap();
+    assert!(other.ends_with("Warm AB 2/Warm.sfz"));
+    let sound = |main: &Path| std::fs::read(main.with_file_name("Warm").join("notas.ogg")).unwrap();
+    assert_eq!(
+        (sound(&first), sound(&other)),
+        (b"one".to_vec(), b"two".to_vec())
+    );
+    assert!(keep(&[("../out.sfz".to_owned(), Vec::new())]).is_err());
 }

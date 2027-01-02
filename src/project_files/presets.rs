@@ -67,8 +67,12 @@ pub fn preset_exts(type_id: u16) -> &'static [&'static str] {
             "mp3",
             "ogg",
             "m4a",
+            "aif",
+            "aiff",
         ],
-        33 => &[PRESET_EXT, "wav", "flac", "mp3", "ogg", "m4a"],
+        33 => &[
+            PRESET_EXT, "wav", "flac", "mp3", "ogg", "m4a", "aif", "aiff",
+        ],
         39 => &[
             PRESET_EXT,
             super::FST_EXT,
@@ -77,6 +81,8 @@ pub fn preset_exts(type_id: u16) -> &'static [&'static str] {
             "mp3",
             "ogg",
             "m4a",
+            "aif",
+            "aiff",
         ],
         52 => &[PRESET_EXT, super::SF2_EXT, super::SFZ_EXT],
         _ => &[PRESET_EXT],
@@ -269,6 +275,21 @@ impl ProjectFiles {
         let Some(name) = self.typed_name(name, kind.ext()) else {
             return false;
         };
+        // A mapped plugin's go with the ones it was mapped with.
+        if let Some((PresetSource::Module(module), channel)) = &self.preset {
+            let plugin = crate::plugins::cloud::plugin_of(module);
+            let of = (plugin.as_deref()).map_or_else(Vec::new, crate::plugins::cloud::of);
+            if of.iter().any(|(_, n)| n.eq_ignore_ascii_case(&name)) {
+                let line = format!("Ya hay un preset «{name}». Ponle otro nombre.");
+                self.message = Some(vec![line]);
+                return false;
+            }
+            if !of.is_empty() {
+                self.mapped_named = Some((*channel, module.clone(), name));
+                self.preset = None;
+                return true;
+            }
+        }
         let Some(dir) = self.preset.as_ref().and_then(|(s, _)| self.dir_of(s)) else {
             self.preset = None;
             self.fail(SAVE_FILE_FAILED, "There is no user folder.".into());
@@ -419,7 +440,7 @@ impl ProjectFiles {
     }
 
     /// The library a preset picker lists the files of `exts` from: the user folder on disk on the desktop (the
-    /// content folder in it too), this session's copies on the web ([`Self::user_files`]: no folders); and our own
+    /// content folder in it too), this session's copies on the web ([`Self::user_files`]); and our own
     /// factory beside it ([`content::Union`]).
     pub fn preset_library(&self, exts: &'static [&'static str]) -> Box<dyn SongLibrary + '_> {
         let factory = self.factory;
@@ -493,6 +514,9 @@ impl ProjectFiles {
 
     /// The bytes of the file at `path`, one [`Self::user_files`] listed, up to [`MAX_FILE_BYTES`].
     pub fn read_user_file(&self, path: &Path) -> Result<Vec<u8>, String> {
+        if self.remote.contains_key(path) {
+            return Err(format!("{}: {}", path.display(), super::NOT_HERE));
+        }
         if self.copies {
             return (self.user_copies.read(path)).map_err(|e| format!("{}: {e}", path.display()));
         }
@@ -526,7 +550,15 @@ impl SongLibrary for Copies<'_> {
             is_folder: false,
             recency: 0,
         };
-        Ok(files.unwrap_or_default().into_iter().map(entry).collect())
+        // The folders in it too: a recorded instrument of the cloud library is in one of its own.
+        let folders = (folder.filter(|_| self.files.copies))
+            .and_then(|dir| self.files.user_copies.list(Some(dir)).ok());
+        let mut entries: Vec<_> = (folders.unwrap_or_default().into_iter())
+            .filter(|e| e.is_folder && !e.name.starts_with('.'))
+            .collect();
+        entries.sort_by(|a, b| a.path.cmp(&b.path));
+        entries.extend(files.unwrap_or_default().into_iter().map(entry));
+        Ok(entries)
     }
 
     fn read(&self, path: &Path) -> io::Result<Vec<u8>> {

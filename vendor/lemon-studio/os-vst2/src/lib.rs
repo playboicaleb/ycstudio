@@ -953,6 +953,62 @@ impl os_host::Plugin for Plugin {
         Plugin::load_state(self, data)
     }
 
+    fn own_presets(&self) -> Vec<os_host::own_presets::OwnPreset> {
+        let programs = 0..self.inst.num_programs().clamp(0, 4096);
+        let names = programs.clone().map(|i| self.inst.text(op::GET_PROGRAM_NAME_INDEXED, i));
+        let told = os_host::own_presets::listed(0, &[], names.collect());
+        if !told.is_empty() || programs.len() < 2 {
+            return told;
+        }
+        // Some only name the one they are in.
+        let none = std::ptr::null_mut;
+        let was = self.inst.dispatch(op::GET_PROGRAM, 0, 0, none(), 0.0);
+        let set = |i: isize| host::host_edit(|| self.inst.dispatch(op::SET_PROGRAM, 0, i, none(), 0.0));
+        let names = programs.map(|i| {
+            set(i as isize);
+            self.inst.text(op::GET_PROGRAM_NAME, 0)
+        });
+        let names = names.collect();
+        set(was);
+        os_host::own_presets::listed(0, &[], names)
+    }
+
+    fn load_own(&mut self, at: &os_host::own_presets::At) -> bool {
+        let os_host::own_presets::At::Program { program, .. } = *at else { return false };
+        if program as i32 >= self.inst.num_programs() {
+            return false;
+        }
+        host::host_edit(|| {
+            self.inst.dispatch(op::BEGIN_SET_PROGRAM, 0, 0, std::ptr::null_mut(), 0.0);
+            self.inst.dispatch(op::SET_PROGRAM, 0, program as isize, std::ptr::null_mut(), 0.0);
+            self.inst.dispatch(op::END_SET_PROGRAM, 0, 0, std::ptr::null_mut(), 0.0)
+        });
+        true
+    }
+
+    fn load_file(&mut self, data: &[u8]) -> bool {
+        let chunks = self.inst.flags() & flags::CHUNKS != 0;
+        if let Some(file) = state::PresetFile::parse(data) {
+            if file.plugin != self.inst.unique_id() {
+                return false;
+            }
+            return match file.held {
+                Saved::Chunk(mut c) if chunks => {
+                    let (len, one) = (c.len() as isize, i32::from(!file.bank));
+                    host::host_edit(|| self.inst.dispatch(op::SET_CHUNK, one, len, c.as_mut_ptr().cast(), 0.0));
+                    true
+                }
+                Saved::Chunk(_) => false,
+                Saved::Params { values, .. } => {
+                    (0..self.inst.num_params()).zip(values).for_each(|(i, v)| self.inst.set(i, v));
+                    true
+                }
+            };
+        }
+        // Many keep in their files what they give as their chunk.
+        chunks && Plugin::load_state(self, &Saved::Chunk(data.to_vec()).to_bytes())
+    }
+
     fn latency(&self) -> u32 {
         if self.rate == 0 { 0 } else { self.latency }
     }

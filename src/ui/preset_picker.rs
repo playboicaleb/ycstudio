@@ -512,6 +512,12 @@ impl PresetPicker {
         .collect()
     }
 
+    pub fn current_user_subfolder(&self) -> Option<&Path> {
+        let root = self.my_files.as_deref()?;
+        let path = self.folders.last()?.path.as_path();
+        (path != root && path.starts_with(root)).then_some(path)
+    }
+
     /// Reads the open folder again: a file came into it from outside the picker (`Import`).
     pub fn reload(&mut self) {
         self.listing = None;

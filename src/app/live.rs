@@ -3,6 +3,8 @@
 //! unsent work, and is no step of the native undo history. While connected, Undo and Redo go to the session, which
 //! reverts only this person's operations.
 
+pub(crate) mod session;
+
 use super::*;
 use crate::collaboration::{Conflict, checkpoint, keep_local, merge, shared};
 use crate::flm::chunk::{ContentPath, ContentRoot};
@@ -36,6 +38,8 @@ pub(crate) type Done = Box<dyn FnOnce(Result<Option<Vec<u8>>, Conflict>)>;
 #[derive(Default)]
 struct Live {
     connected: bool,
+    /// Others have this cloud song open ([`session`]).
+    together: bool,
     /// The last frame was not quiet: a checkpoint now would catch a gesture half done.
     busy: bool,
     /// The song as last compared, and its shared projection as last reported.
@@ -61,10 +65,18 @@ struct Live {
     ctx: Option<egui::Context>,
 }
 
+impl Live {
+    /// Whether there may be others to draw, and to draw for.
+    fn shows(&self) -> bool {
+        self.connected || self.together
+    }
+}
+
 thread_local! {
     static LIVE: std::cell::RefCell<Live> = std::cell::RefCell::default();
 }
 
+#[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
 pub(crate) fn connect() {
     LIVE.with_borrow_mut(|live| {
         (live.connected, live.seen, live.shared) = (true, None, None);
@@ -72,6 +84,7 @@ pub(crate) fn connect() {
 }
 
 /// Ends the session's hold on Undo; changes still waiting fail.
+#[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
 pub(crate) fn disconnect() {
     let waiting = LIVE.with_borrow_mut(|live| {
         live.connected = false;
@@ -87,6 +100,7 @@ pub(crate) fn disconnect() {
     }
 }
 
+#[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
 pub(crate) fn queue(base: Option<Vec<u8>>, edited: Vec<u8>, done: Done) {
     let done = LIVE.with_borrow_mut(|live| {
         if !live.connected {
@@ -117,6 +131,8 @@ pub(crate) fn undo(redo: bool) -> bool {
     if connected {
         web::undo(redo);
     }
+    #[cfg(not(any(target_arch = "wasm32", test)))]
+    let _ = redo;
     connected
 }
 
@@ -206,6 +222,7 @@ impl HoneydewApp {
     }
 
     /// The canonical shared song, unless the last frame was busy: then the next quiet frame reports it again.
+    #[cfg(any(target_arch = "wasm32", test))]
     pub(crate) fn live_checkpoint(&self) -> Result<Vec<u8>, Conflict> {
         let busy = LIVE.with_borrow_mut(|live| {
             if live.busy {
@@ -266,6 +283,7 @@ impl HoneydewApp {
             live.changes += 1;
             true
         });
+        self.session_frame(ctx, tick, quiet);
         #[cfg(target_arch = "wasm32")]
         if changed {
             web::changed();
@@ -314,8 +332,28 @@ impl HoneydewApp {
         let gone = |id: i32| before.channels.iter().any(|c| c.id == id) && !ids.contains(&id);
         self.main_screen.forget_keys_views(gone);
         self.selected_channel = self.selected_channel.min(self.song.channels.len() - 1);
+        self.load_given_states(&before);
         self.rebuild_as(tick, Handover::Undo);
         Ok(replaced)
+    }
+
+    /// The plugins that run here take the states that somebody else left them at.
+    fn load_given_states(&self, before: &Song) {
+        for channel in &self.song.channels {
+            let Some(old) = before.channels.iter().find(|c| c.id == channel.id) else {
+                continue;
+            };
+            for module in &channel.rack.modules {
+                let state = |m: &crate::song::ModuleInstance| {
+                    m.file.plugin.as_deref().map(|p| p.state.clone())
+                };
+                let mut all = old.rack.modules.iter();
+                let was = all.find(|m| m.instance_id == module.instance_id);
+                if was.is_some_and(|was| state(was) != state(module)) {
+                    crate::plugins::load_preset_state(channel.id, module);
+                }
+            }
+        }
     }
 }
 
@@ -652,7 +690,7 @@ pub(crate) fn playlist(
     (covered, show_hidden): (bool, bool),
 ) {
     LIVE.with_borrow_mut(|live| {
-        if !live.connected {
+        if !live.shows() {
             return;
         }
         if let Some(p) =
@@ -768,7 +806,7 @@ fn notes(
     };
     let editing = (song.channels[channel].id, lane, id);
     LIVE.with_borrow_mut(|live| {
-        if !live.connected {
+        if !live.shows() {
             return;
         }
         if let Some(at) = hovered(ui, grid, covered) {
@@ -1007,7 +1045,7 @@ pub(crate) fn points(
         return;
     }
     LIVE.with_borrow_mut(|live| {
-        if !live.connected {
+        if !live.shows() {
             return;
         }
         if let Some(at) = hovered(ui, f.grid, covered) {
@@ -1163,7 +1201,7 @@ pub(crate) fn mixer(
     covered: bool,
 ) {
     LIVE.with_borrow_mut(|live| {
-        if !live.connected || unit <= 0.0 || rect.height() <= 0.0 {
+        if !live.shows() || unit <= 0.0 || rect.height() <= 0.0 {
             return;
         }
         let order = song.rack_order();
@@ -1362,7 +1400,7 @@ impl HoneydewApp {
         let view = self.nav.view;
         let id = |channel: usize| Some(self.song.channels.get(channel)?.id);
         let clip = |r: ClipRef| Some((id(r.channel)?, r.lane, r.id));
-        let editor = !matches!(view, View::Playlist | View::Mixer);
+        let editor = !matches!(view, View::Playlist | View::Mixer | View::ChannelRack);
         let audio = matches!(view, View::AudioEditor(_));
         let screen = &self.main_screen.clips;
         let show = self.settings.show_hidden_tracks;
@@ -1384,6 +1422,7 @@ impl HoneydewApp {
                 View::PianoRoll(_) => "piano",
                 View::DrumEditor(_) => "drums",
                 View::Mixer => "mixer",
+                View::ChannelRack => "rack",
                 View::AutomationEditor(_) => "automation",
                 View::AudioEditor(_) => "audio",
             }
@@ -1393,7 +1432,7 @@ impl HoneydewApp {
                 .and_then(clip),
             pointer: live.mine.pointer,
             clips: match view {
-                View::Mixer => Vec::new(),
+                View::Mixer | View::ChannelRack => Vec::new(),
                 _ => (selected.into_iter().map(found))
                     .filter_map(clip)
                     .take(MAX_SELECTED)
@@ -1470,6 +1509,90 @@ pub(crate) mod web {
         if let Some(undo) = hook(|hooks| &hooks.undo) {
             let _ = undo.call1(&JsValue::NULL, &redo.into());
         }
+    }
+
+    /// The page's side of the session ([`super::session`]) as `globalThis.ycSession` (`cloud/site/live.js`):
+    /// `tell(kind, a, b, c)` for each event, `take()` → `{ out: [bytes], tasks: [{ id, hash?, bytes? }], notices: [text],
+    /// status: json }`: what there is to do since the last call, once a frame.
+    fn attach_session(
+        wire: std::sync::Arc<std::sync::Mutex<super::session::Wire>>,
+    ) -> Result<(), JsValue> {
+        use super::session::{Event, Task, lock};
+        let page = Object::new();
+        let there = wire.clone();
+        let tell = move |kind: String, a: JsValue, b: JsValue, c: JsValue| {
+            let text = |v: &JsValue| v.as_string().unwrap_or_default();
+            let bytes = |v: &JsValue| Uint8Array::new(v).to_vec();
+            let event = match kind.as_str() {
+                "start" => Event::Start {
+                    client: text(&a),
+                    name: text(&b),
+                    device: text(&c),
+                },
+                "opened" => Event::Opened,
+                "message" => Event::Message(bytes(&a)),
+                "closed" => Event::Closed,
+                "saved" => Event::Saved,
+                "shared" => Event::Shared {
+                    id: text(&a),
+                    hash: text(&b),
+                },
+                "arrived" => Event::Arrived {
+                    id: text(&a),
+                    bytes: bytes(&b),
+                },
+                "leave" => Event::Leave,
+                _ => Event::End,
+            };
+            let mut wire = lock(&there);
+            wire.events.push_back(event);
+            if let Some(ctx) = &wire.ctx {
+                ctx.request_repaint();
+            }
+        };
+        Reflect::set(
+            &page,
+            &"tell".into(),
+            &Closure::<dyn Fn(_, _, _, _)>::new(tell).into_js_value(),
+        )?;
+        let take = move || -> Result<Object, JsValue> {
+            let (out, tasks, notices, status) = {
+                let mut wire = lock(&wire);
+                (
+                    std::mem::take(&mut wire.out),
+                    std::mem::take(&mut wire.tasks),
+                    std::mem::take(&mut wire.notices),
+                    serde_json::to_string(&wire.status).unwrap_or_default(),
+                )
+            };
+            let answer = Object::new();
+            let out: Array = out.iter().map(|m| Uint8Array::from(m.as_slice())).collect();
+            Reflect::set(&answer, &"out".into(), &out)?;
+            let list = Array::new();
+            for task in tasks {
+                let one = Object::new();
+                let (id, key, value) = match task {
+                    Task::Share { id, bytes } => {
+                        (id, "bytes", Uint8Array::from(bytes.as_slice()).into())
+                    }
+                    Task::Fetch { id, hash } => (id, "hash", JsValue::from(hash)),
+                };
+                Reflect::set(&one, &"id".into(), &id.into())?;
+                Reflect::set(&one, &key.into(), &value)?;
+                list.push(&one);
+            }
+            Reflect::set(&answer, &"tasks".into(), &list)?;
+            let notices: Array = notices.into_iter().map(JsValue::from).collect();
+            Reflect::set(&answer, &"notices".into(), &notices)?;
+            Reflect::set(&answer, &"status".into(), &status.into())?;
+            Ok(answer)
+        };
+        Reflect::set(
+            &page,
+            &"take".into(),
+            &Closure::<dyn Fn() -> _>::new(take).into_js_value(),
+        )?;
+        Reflect::set(&global(), &"ycSession".into(), &page).map(drop)
     }
 
     /// Offers the adapter as `globalThis.playgroundLiveAdapter`, and to `globalThis.playgroundLive.attach` when the
@@ -1629,6 +1752,9 @@ pub(crate) mod web {
             "showPresence",
             Closure::<dyn Fn(_) -> _>::new(show_presence).into_js_value(),
         )?;
+        if let Some(mut app) = runner.app_mut::<HoneydewApp>() {
+            attach_session(app.session.wire())?;
+        }
         let global = global();
         Reflect::set(&global, &"playgroundLiveAdapter".into(), &adapter)?;
         let attach = Reflect::get(&global, &"playgroundLive".into())

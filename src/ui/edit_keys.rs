@@ -1,4 +1,4 @@
-//! The keymap's editing and zoom actions in the editor grid that holds the keyboard: `copy`, `cut`, `delete`, `paste`,
+//! The keymap's editing and zoom actions in the editor grid that holds the keyboard: `copy`, `cut`, `delete`, `slice`, `paste`,
 //! `selectAll`, `close`, `open` and `zoom{In,Out}{Horizontal,Vertical}`. The focused control is asked before the app
 //! root, so the editors take them in their own frame, before the global actions (`app/keys.rs`).
 //!
@@ -24,6 +24,8 @@ pub enum EditKey {
     Copy,
     Cut,
     Delete,
+    /// The playlist's: cuts at the playhead.
+    Slice,
     Paste,
     SelectAll,
     /// `Deselect` (`Cancel selection`).
@@ -32,11 +34,12 @@ pub enum EditKey {
     Open,
 }
 
-const ACTIONS: [(&str, EditKey); 7] = [
+const ACTIONS: [(&str, EditKey); 8] = [
     ("cut", EditKey::Cut),
     ("copy", EditKey::Copy),
     ("paste", EditKey::Paste),
     ("delete", EditKey::Delete),
+    ("slice", EditKey::Slice),
     ("selectAll", EditKey::SelectAll),
     ("close", EditKey::Close),
     ("open", EditKey::Open),

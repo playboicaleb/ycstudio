@@ -54,16 +54,16 @@ pub const fn fourcc(c: [u8; 4]) -> i32 {
 }
 
 /// The host's side of every call a plugin makes (vst2sdk `vst_host_callback_t`).
-pub type HostCallback = unsafe extern "C" fn(effect: *mut Effect, opcode: i32, index: i32, value: isize, ptr: *mut c_void, opt: f32) -> isize;
+pub type HostCallback = unsafe extern "C-unwind" fn(effect: *mut Effect, opcode: i32, index: i32, value: isize, ptr: *mut c_void, opt: f32) -> isize;
 /// The plugin's op-code entry (vst2sdk `vst_effect_control_t`).
-pub type Control = unsafe extern "C" fn(effect: *mut Effect, opcode: i32, index: i32, value: isize, ptr: *mut c_void, opt: f32) -> isize;
+pub type Control = unsafe extern "C-unwind" fn(effect: *mut Effect, opcode: i32, index: i32, value: isize, ptr: *mut c_void, opt: f32) -> isize;
 /// Processing: `inputs` / `outputs` are `num_inputs` / `num_outputs` channel pointers of `frames` samples each.
-pub type Process = unsafe extern "C" fn(effect: *mut Effect, inputs: *const *const f32, outputs: *mut *mut f32, frames: i32);
-pub type ProcessDouble = unsafe extern "C" fn(effect: *mut Effect, inputs: *const *const f64, outputs: *mut *mut f64, frames: i32);
-pub type SetParameter = unsafe extern "C" fn(effect: *mut Effect, index: i32, value: f32);
-pub type GetParameter = unsafe extern "C" fn(effect: *mut Effect, index: i32) -> f32;
+pub type Process = unsafe extern "C-unwind" fn(effect: *mut Effect, inputs: *const *const f32, outputs: *mut *mut f32, frames: i32);
+pub type ProcessDouble = unsafe extern "C-unwind" fn(effect: *mut Effect, inputs: *const *const f64, outputs: *mut *mut f64, frames: i32);
+pub type SetParameter = unsafe extern "C-unwind" fn(effect: *mut Effect, index: i32, value: f32);
+pub type GetParameter = unsafe extern "C-unwind" fn(effect: *mut Effect, index: i32) -> f32;
 /// The plugin file's entry point (`VSTPluginMain`): a new effect, or null.
-pub type Main = unsafe extern "C" fn(callback: HostCallback) -> *mut Effect;
+pub type Main = unsafe extern "C-unwind" fn(callback: HostCallback) -> *mut Effect;
 
 /// A plugin instance as the plugin hands it out (vst2sdk `vst_effect_t`).
 #[repr(C)]
@@ -168,7 +168,12 @@ pub mod op {
     pub const EVENTS: i32 = 0x19;
     pub const PARAM_AUTOMATABLE: i32 = 0x1A;
     /// Returns a [`category`].
+    /// Honeydew (vendored addition): program `index`'s name into `ptr` (`value` -1 or 0: any category).
+    pub const GET_PROGRAM_NAME_INDEXED: i32 = 0x1D;
     pub const CATEGORY: i32 = 0x23;
+    /// Honeydew (vendored addition): around a change of program.
+    pub const BEGIN_SET_PROGRAM: i32 = 0x43;
+    pub const END_SET_PROGRAM: i32 = 0x44;
     pub const EFFECT_NAME: i32 = 0x2D;
     pub const VENDOR_NAME: i32 = 0x2F;
     pub const PRODUCT_NAME: i32 = 0x30;

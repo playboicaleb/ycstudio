@@ -173,6 +173,17 @@ pub fn discover(folders: &[PathBuf]) -> Vec<Found> {
     out
 }
 
+/// The format of the plugin file or bundle at `p`, if it is one.
+fn format_of(p: &Path) -> Option<Format> {
+    let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase());
+    match ext.as_deref() {
+        Some("clap") if os_clap::is_plugin(p) => Some(Format::Clap),
+        Some("vst3") if p.is_dir() || p.is_file() => Some(Format::Vst3),
+        Some(x) if x == os_vst2::EXTENSION && os_vst2::is_plugin(p) => Some(Format::Vst2),
+        _ => None,
+    }
+}
+
 fn walk(
     dir: &Path,
     depth: u32,
@@ -191,14 +202,7 @@ fn walk(
     let mut entries: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
     entries.sort_by_key(|p| path_key(p));
     for p in entries {
-        let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase());
-        let format = match ext.as_deref() {
-            Some("clap") if os_clap::is_plugin(&p) => Some(Format::Clap),
-            Some("vst3") if p.is_dir() || p.is_file() => Some(Format::Vst3),
-            Some(x) if x == os_vst2::EXTENSION && os_vst2::is_plugin(&p) => Some(Format::Vst2),
-            _ => None,
-        };
-        match format {
+        match format_of(&p) {
             Some(format) => {
                 if seen.insert(path_key(&p)) {
                     out.push(Found { path: p, format });
@@ -208,6 +212,72 @@ fn walk(
             None => {}
         }
     }
+}
+
+/// Copies the plugins in `picked` (a plugin, or a folder that holds some) to the user's own plugin folders `homes`,
+/// one a format; their file names. One already there by that name stays, and is an error.
+pub fn install(
+    picked: &Path,
+    homes: &dyn Fn(Format) -> Option<PathBuf>,
+) -> Result<Vec<String>, String> {
+    let found = match format_of(picked) {
+        Some(format) => vec![Found {
+            path: picked.to_path_buf(),
+            format,
+        }],
+        None => discover(&[picked.to_path_buf()]),
+    };
+    if found.is_empty() {
+        return Err("Ahí no hay ningún plugin VST3, VST o CLAP para esta PC.".into());
+    }
+    let mut names = Vec::new();
+    for Found { path, format } in found {
+        let (Some(home), Some(file)) = (homes(format), path.file_name()) else {
+            return Err("No se encontró la carpeta de plugins de esta PC.".into());
+        };
+        let name = file.to_string_lossy().into_owned();
+        let to = home.join(file);
+        if to.symlink_metadata().is_ok() {
+            return Err(format!("«{name}» ya está instalado."));
+        }
+        let copied = std::fs::create_dir_all(&home).and_then(|()| copy(&path, &to));
+        if let Err(err) = copied {
+            // Only what this copy made: nothing was there.
+            let _ = std::fs::remove_dir_all(&to).or_else(|_| std::fs::remove_file(&to));
+            return Err(format!("No se pudo instalar «{name}»: {err}"));
+        }
+        names.push(name);
+    }
+    Ok(names)
+}
+
+/// The user's own plugin folder of `format`, which needs no administrator: the first standard one.
+pub fn home(format: Format) -> Option<PathBuf> {
+    let dirs = match format {
+        Format::Vst3 => os_vst3::standard_dirs(),
+        Format::Clap => os_clap::standard_dirs(),
+        Format::Vst2 => os_vst2::standard_dirs(),
+        Format::Native => Vec::new(),
+    };
+    dirs.into_iter().next()
+}
+
+/// Copies a file or a folder. Links stay links: a signed macOS bundle must arrive as it was.
+fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
+    let kind = std::fs::symlink_metadata(from)?.file_type();
+    #[cfg(unix)]
+    if kind.is_symlink() {
+        return std::os::unix::fs::symlink(std::fs::read_link(from)?, to);
+    }
+    if !kind.is_dir() {
+        return std::fs::copy(from, to).map(drop);
+    }
+    std::fs::create_dir(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        copy(&entry.path(), &to.join(entry.file_name()))?;
+    }
+    Ok(())
 }
 
 /// A file's size and modification time: a bundle's module inside it (VST3; CLAP and VST2 on macOS), else the file.
@@ -489,4 +559,36 @@ pub fn child_main(args: &[String]) -> ! {
         TerminateProcess(GetCurrentProcess(), 0);
     }
     std::process::exit(0)
+}
+
+#[cfg(test)]
+mod install_tests {
+    use super::*;
+
+    #[test]
+    fn a_plugin_or_a_folder_of_them_is_copied_once_and_nothing_else_is() {
+        let dir = std::env::temp_dir().join(format!("yc-install-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let bundle = dir.join("Descargas/Synth.vst3/Contents");
+        std::fs::create_dir_all(&bundle).unwrap();
+        std::fs::write(bundle.join("module"), b"code").unwrap();
+        std::fs::write(dir.join("Descargas/léeme.txt"), b"text").unwrap();
+        let homes = |_: Format| Some(dir.join("home/VST3"));
+
+        let one = dir.join("Descargas/Synth.vst3");
+        assert_eq!(install(&one, &homes), Ok(vec!["Synth.vst3".into()]));
+        let copied = dir.join("home/VST3/Synth.vst3/Contents/module");
+        assert_eq!(std::fs::read(&copied).unwrap(), b"code");
+        assert!(one.exists(), "copied, not moved");
+        // The folder holds the same one: it stays as it is.
+        std::fs::write(&copied, b"mine").unwrap();
+        assert!(
+            install(&dir.join("Descargas"), &homes)
+                .unwrap_err()
+                .contains("ya está")
+        );
+        assert_eq!(std::fs::read(&copied).unwrap(), b"mine");
+        assert!(install(&dir.join("Descargas/léeme.txt"), &homes).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

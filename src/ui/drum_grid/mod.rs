@@ -274,7 +274,6 @@ pub struct DrumGridView {
 impl DrumGridView {
     /// Another person's change came into the song: the selection follows its hits ([`crate::app::live::follow`]), and
     /// the change is no outside change that drops it.
-    #[cfg(any(target_arch = "wasm32", test))]
     pub(crate) fn follow(&mut self, song: &Song) {
         let Some(((channel, lane, id), seen)) = &mut self.seen else {
             return;
@@ -422,7 +421,6 @@ impl DrumGridView {
         let painter = ui.painter().clone();
         let prop = graph_lane::DRUM_PROPS[self.graph.item.min(graph_lane::drum_items(false) - 1)];
         self.paint_grid(&painter, &l, &place, events, (color, prop), sig, cx, now);
-        #[cfg(any(target_arch = "wasm32", test))]
         crate::app::live::drum_grid(
             ui,
             cx,
@@ -568,8 +566,9 @@ impl DrumGridView {
         let x = (self.knob).line_x(ui, cx.m, &at, end, axis.x(drawn.unwrap_or(0.0)));
         timeline::playhead_line(&line, l.grid(), x, cx);
         self.knob.armed = self.armed;
-        let shown = timeline::knob_shown(self.playing, self.row.showing());
-        match (self.knob).show(ui, id().with("knob"), ruler, x, shown, cx) {
+        self.knob.playing = self.playing;
+        self.knob.row = self.row.showing();
+        match (self.knob).show(ui, id().with("knob"), ruler, x, true, cx) {
             Some(KnobGesture::Tap) => action = Some(StepAction::Play),
             Some(KnobGesture::Drop(x)) => {
                 let tick = self.knob.drop_tick(ui, &at, end, x) as u32;
@@ -635,7 +634,7 @@ impl DrumGridView {
                 self.sel.fill(false);
                 return None;
             }
-            EditKey::Copy | EditKey::SelectAll => return None,
+            EditKey::Copy | EditKey::SelectAll | EditKey::Slice => return None,
             EditKey::Cut | EditKey::Delete => {
                 if !remove_selected(&mut events, &mut sel) {
                     return None;

@@ -91,9 +91,68 @@ impl Saved {
     }
 }
 
+/// Honeydew (vendored addition): a `.fxp` or `.fxb` file, big-endian as the VST 2 SDK wrote them.
+pub struct PresetFile {
+    /// The plugin's identifier.
+    pub plugin: i32,
+    /// Every program (`.fxb`), not one.
+    pub bank: bool,
+    pub held: Saved,
+}
+
+impl PresetFile {
+    pub fn parse(data: &[u8]) -> Option<PresetFile> {
+        let at = |p: usize| Some(u32::from_be_bytes(data.get(p..p + 4)?.try_into().ok()?));
+        if data.get(..4)? != b"CcnK" {
+            return None;
+        }
+        let kind: [u8; 4] = data.get(8..12)?.try_into().ok()?;
+        let (plugin, count) = (at(16)? as i32, at(24)? as usize);
+        // A program's name is 28 bytes; a bank has 128 for later use.
+        let (body, bank): (usize, bool) = match &kind {
+            b"FPCh" | b"FxCk" => (56, false),
+            b"FBCh" => (156, true),
+            _ => return None,
+        };
+        let held = if &kind == b"FxCk" {
+            let values = data.get(body..body.checked_add(count.checked_mul(4)?)?)?;
+            let values = values.chunks_exact(4).map(|v| f32::from_be_bytes(v.try_into().unwrap_or_default()));
+            Saved::Params { program: None, values: values.collect() }
+        } else {
+            let size = at(body)? as usize;
+            Saved::Chunk(data.get(body + 4..(body + 4).checked_add(size)?)?.to_vec())
+        };
+        Some(PresetFile { plugin, bank, held })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_preset_file_tells_its_plugin_and_what_it_holds() {
+        let file = |kind: &[u8; 4], count: u32, name: usize, body: &[u8]| {
+            let mut f = b"CcnK\0\0\0\0".to_vec();
+            f.extend(kind);
+            for n in [1, 0x4C58_4352, 1, count] {
+                f.extend(u32::to_be_bytes(n));
+            }
+            f.extend(vec![0; name]);
+            f.extend(body);
+            f
+        };
+        let chunk = [&3u32.to_be_bytes()[..], b"abc"].concat();
+        let p = PresetFile::parse(&file(b"FPCh", 9, 28, &chunk)).unwrap();
+        assert_eq!((p.plugin, p.bank, p.held), (0x4C58_4352, false, Saved::Chunk(b"abc".to_vec())));
+        let p = PresetFile::parse(&file(b"FBCh", 9, 128, &chunk)).unwrap();
+        assert!(p.bank && p.held == Saved::Chunk(b"abc".to_vec()));
+        let values = [0.5f32.to_be_bytes(), 1f32.to_be_bytes()].concat();
+        let p = PresetFile::parse(&file(b"FxCk", 2, 28, &values)).unwrap();
+        assert_eq!(p.held, Saved::Params { program: None, values: vec![0.5, 1.0] });
+        assert!(PresetFile::parse(&file(b"FxCk", 3, 28, &values)).is_none(), "cut short");
+        assert!(PresetFile::parse(b"else").is_none());
+    }
 
     #[test]
     fn chunks_read_back_with_the_header_fl_studio_writes() {

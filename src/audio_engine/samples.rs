@@ -8,6 +8,7 @@ use crate::flm::sf2d::Sf2d;
 use crate::panels::inst::three_osc;
 use crate::project_files::BUILT_IN;
 use crate::sample_cache::{Refs, SampleCache, SampleKey};
+use crate::song::plugin::PLUGIN_INSTRUMENT;
 use crate::song::{Channel, LaneKind, ModuleInstance, Song};
 use honeydew_audio::dwp::{Cstm, Zone};
 use honeydew_audio::stream::Pcm;
@@ -223,13 +224,13 @@ pub(crate) fn shape_key(module: &ModuleInstance) -> Option<SampleKey> {
     shape_path(module).map(|path| SampleKey::of_path(&path))
 }
 
-/// The SoundFont each SoundFont Player of the rack names in its `SF2D`.
+/// The SoundFont each SoundFont Player of the rack names in its `SF2D`, and the copy a third-party plugin carries.
 fn soundfonts(channel: &Channel, refs: &mut Refs) {
     let players = channel
         .rack
         .modules
         .iter()
-        .filter(|m| m.type_id == SOUNDFONT_PLAYER);
+        .filter(|m| matches!(m.type_id, SOUNDFONT_PLAYER | PLUGIN_INSTRUMENT));
     players
         .filter_map(|module| Sf2d::read(module.file.custom_data.as_deref()?))
         .for_each(|sf2d| refs.add_soundfont(sf2d.path));

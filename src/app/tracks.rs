@@ -384,6 +384,9 @@ impl HoneydewApp {
                     self.song_edited(SongEdit::Param, tick);
                 }
             }
+            TrackOp::Freeze => self.freeze(channel),
+            TrackOp::Capture => self.capture(channel, super::capture::Whose::Menu),
+            TrackOp::Unfreeze => self.unfreeze(channel, tick),
             // View state the audio never reads, as a hidden track's: an undo step with no rebuild (#83).
             TrackOp::ToggleCollapsed => {
                 if let Some(l) = ch.lanes.get_mut(lane) {
@@ -632,7 +635,8 @@ impl HoneydewApp {
                 (crate::plugins::builtin::all().iter())
                     .find(|p| p.uid == uid && p.instrument())
                     .map(|p| p.name.to_owned())
-            });
+            })
+            .or_else(|| crate::plugins::cloud::get(uid).map(|p| p.name.to_owned()));
         let Some(plugin_name) = name else {
             return self.navigate(Nav::Open(Overlay::Message {
                 tag: MESSAGE_TAG,
@@ -650,7 +654,12 @@ impl HoneydewApp {
             return self.navigate(Nav::Open(views::preset_picker::channel_limit_message()));
         };
         let channel = &mut self.song.channels[at];
-        if let Err(why) = crate::plugins::add(&mut channel.rack, channel.id, uid, 0) {
+        if let Err(why) = crate::ui::modules_browser::add_plugin(
+            &mut channel.rack,
+            channel.id,
+            uid,
+            crate::ui::modules_browser::InsertAt::End,
+        ) {
             self.song = before;
             return self.navigate(Nav::Open(Overlay::Message {
                 tag: MESSAGE_TAG,
@@ -986,7 +995,7 @@ impl HoneydewApp {
                 follow(automation, c).map_or(View::Playlist, View::AutomationEditor)
             }
             View::AudioEditor(c) => follow(audio, c).map_or(View::Playlist, View::AudioEditor),
-            View::Playlist | View::Mixer => view,
+            View::Playlist | View::Mixer | View::ChannelRack => view,
         };
         self.shown = moved(self.shown);
         let (nav, selected) = (&mut self.nav, self.selected_channel);

@@ -11,14 +11,27 @@ fn main() -> eframe::Result {
         if args.first().map(String::as_str) == Some(honeydew::plugins::scan::ARG) {
             honeydew::plugins::scan::child_main(&args[1..]);
         }
+        // A plugin whose knobs are being mapped, in a process of its own too (`plugins::mapping`).
+        if args.first().map(String::as_str) == Some(honeydew::plugins::mapping::ARG) {
+            honeydew::plugins::mapping::child_main(&args[1..]);
+        }
+        // A plugin whose window the phone is looking at.
+        #[cfg(target_os = "macos")]
+        if args.first().map(String::as_str) == Some(honeydew_stage::host::ARG) {
+            honeydew_stage::child_main(&args[1..]);
+        }
     }
     #[cfg(target_os = "ios")]
     honeydew::ios::start();
-    let icon = include_bytes!("../assets/branding/honeydew-256.png");
-    let options = eframe::NativeOptions {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    honeydew_downloads::start();
+    let icon = include_bytes!("../assets/branding/yc-logo-256.png");
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+    let mut options = eframe::NativeOptions {
         // A landscape phone shape: about 36.6 U x 16.9 U at U = 32.
         viewport: eframe::egui::ViewportBuilder::default()
             .with_inner_size([1170.0, 540.0])
+            .with_title(honeydew::APP_NAME)
             // Wayland ignores the window icon: the compositor takes the `Icon=` of the desktop entry named after the
             // app_id (`assets/linux/honeydew.desktop`, installed by `tools/install-desktop-entry.sh`). On X11 the
             // app_id is also the WM_CLASS, which the entry's `StartupWMClass` matches.
@@ -27,8 +40,12 @@ fn main() -> eframe::Result {
             .with_icon(eframe::icon_data::from_png_bytes(icon).expect("our icon is a PNG")),
         ..Default::default()
     };
+    #[cfg(target_os = "macos")]
+    if honeydew::app::background::started() {
+        honeydew::app::background::quiet(&mut options);
+    }
     let result = eframe::run_native(
-        honeydew::APP_NAME,
+        honeydew::FOLDER_NAME,
         options,
         Box::new(|cc| Ok(Box::new(honeydew::app::HoneydewApp::new(cc)))),
     );

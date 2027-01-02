@@ -1048,7 +1048,6 @@ impl StepSeqView {
         let line = painter.with_clip_rect(painter.clip_rect().intersect(column));
         let span = Rect::from_x_y_ranges(l.grid().x_range(), l.top..=bottom);
         timeline::playhead_line(&line, span, line_x, cx);
-        #[cfg(any(target_arch = "wasm32", test))]
         {
             // A swipe's deleted hits show the others as this person's selection, where they were, until its release
             // sends the change.
@@ -1170,11 +1169,12 @@ impl StepSeqView {
                 playhead: folded as u32,
             });
         }
-        // The knob at the folded playhead: its fade's target is stopped, with no floating row; a tap plays; while
+        // The knob at the folded playhead: a tap plays or pauses; while
         // dragged, the line and the disc follow the finger (`line_x` above), and the drop seeks there.
         self.knob.armed = self.armed;
-        let shown = timeline::knob_shown(self.playing, self.row.showing());
-        match (self.knob).show(ui, id().with("knob"), ruler, line_x, shown, cx) {
+        self.knob.playing = self.playing;
+        self.knob.row = self.row.showing();
+        match (self.knob).show(ui, id().with("knob"), ruler, line_x, true, cx) {
             Some(KnobGesture::Tap) => self.play = true,
             Some(KnobGesture::Drop(x)) => {
                 action = Some(StepAction::Seek(self.knob.drop_tick(ui, &at, song_end, x)));
@@ -1229,7 +1229,7 @@ impl StepSeqView {
                 self.selection.clear();
                 None
             }
-            EditKey::Copy | EditKey::SelectAll => None,
+            EditKey::Copy | EditKey::SelectAll | EditKey::Slice => None,
             EditKey::Cut | EditKey::Delete => {
                 (!cells.is_empty()).then_some(StepAction::DeleteSteps { cells })
             }

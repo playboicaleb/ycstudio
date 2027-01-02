@@ -40,7 +40,8 @@ fn drag_then_tap(
     let shown = |rig: &mut Rig| {
         rig.frame(vec![]);
         rig.frame(vec![]);
-        (rig.painted("Copy"), handles(rig, area))
+        let bar = editor == "playlist" && rig.app.main_screen.clips.row.showing();
+        (rig.painted("Copy") || bar, handles(rig, area))
     };
     let drag = |rig: &mut Rig, from: Pos2, to: Pos2| {
         rig.press(from);

@@ -3173,7 +3173,7 @@ fn the_web_module_pickers_that_list_audio_import_into_the_modules_user_folder() 
             assert!(rig.color_of("Lead").is_some(), "lists the program");
         }
     }
-    // The desktop's DW Sampler picker has none.
+    // The desktop DW Sampler picker also supports import.
     let mut rig = Rig::with_synth();
     rig.app.files = ProjectFiles::on_disk(&std::env::temp_dir().join("honeydew-l6-no-such-folder"));
     rig.app
@@ -3184,7 +3184,7 @@ fn the_web_module_pickers_that_list_audio_import_into_the_modules_user_folder() 
     for _ in 0..4 {
         rig.frame(vec![]);
     }
-    assert!(rig.color_of("Search").is_some() && rig.color_of("Import").is_none());
+    assert!(rig.color_of("Search").is_some() && rig.color_of("Import").is_some());
 }
 
 /// `Set Range` learns from typed keys too, which take the touched keys' path.

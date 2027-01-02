@@ -2,7 +2,7 @@ mod audio_clips;
 
 pub use audio_clips::{fit_audio_clip, source_beats};
 mod drums;
-mod generators;
+pub(crate) mod generators;
 mod input;
 mod live;
 mod merge;

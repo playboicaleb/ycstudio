@@ -3,6 +3,7 @@
 
 mod dw_sampler;
 mod gm_synth;
+pub(super) mod mapped;
 mod mini_synth;
 pub(crate) mod slicer;
 pub(crate) mod soundfont_player;

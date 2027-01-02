@@ -64,6 +64,7 @@ const INFINITE_TAIL: u32 = u32::MAX;
 
 /// Parameter flags.
 const CAN_AUTOMATE: i32 = 1;
+const IS_PROGRAM_CHANGE: i32 = 1 << 15;
 const IS_READ_ONLY: i32 = 2;
 const IS_LIST: i32 = 8;
 const IS_HIDDEN: i32 = 16;
@@ -241,7 +242,7 @@ impl Module {
             let lib = os_host::load_module(&file)?;
             let lib = module_entry(lib, path).map_err(|e| format!("{}: {e}", file.display()))?;
             let get = lib
-                .get::<unsafe extern "system" fn() -> *mut c_void>(b"GetPluginFactory\0")
+                .get::<unsafe extern "system-unwind" fn() -> *mut c_void>(b"GetPluginFactory\0")
                 .map_err(|_| format!("{}: not a VST 3 module (no GetPluginFactory)", file.display()))?;
             let factory = get();
             Module::from_factory(path, factory, Some(lib))
@@ -361,7 +362,7 @@ impl Drop for Module {
 #[cfg(windows)]
 unsafe fn module_entry(lib: libloading::Library, _path: &Path) -> Result<libloading::Library, String> {
     unsafe {
-        if let Ok(init) = lib.get::<unsafe extern "system" fn() -> bool>(b"InitDll\0") {
+        if let Ok(init) = lib.get::<unsafe extern "system-unwind" fn() -> bool>(b"InitDll\0") {
             if !init() {
                 return Err("InitDll failed".into());
             }
@@ -375,7 +376,7 @@ unsafe fn module_entry(lib: libloading::Library, _path: &Path) -> Result<libload
     unsafe {
         let handle = libloading::os::unix::Library::from(lib).into_raw();
         let lib: libloading::Library = libloading::os::unix::Library::from_raw(handle).into();
-        if let Ok(entry) = lib.get::<unsafe extern "C" fn(*mut c_void) -> bool>(b"ModuleEntry\0") {
+        if let Ok(entry) = lib.get::<unsafe extern "C-unwind" fn(*mut c_void) -> bool>(b"ModuleEntry\0") {
             if !entry(handle) {
                 return Err("ModuleEntry failed".into());
             }
@@ -388,7 +389,7 @@ unsafe fn module_entry(lib: libloading::Library, _path: &Path) -> Result<libload
 #[cfg(target_os = "macos")]
 unsafe fn module_entry(lib: libloading::Library, path: &Path) -> Result<libloading::Library, String> {
     unsafe {
-        if let Ok(entry) = lib.get::<unsafe extern "C" fn(*mut c_void) -> bool>(b"bundleEntry\0") {
+        if let Ok(entry) = lib.get::<unsafe extern "C-unwind" fn(*mut c_void) -> bool>(b"bundleEntry\0") {
             let bundle = os_host::bundle::Bundle::open(path).ok_or("not a bundle")?;
             if !entry(bundle.as_ptr()) {
                 return Err("bundleEntry failed".into());
@@ -402,15 +403,15 @@ unsafe fn module_entry(lib: libloading::Library, path: &Path) -> Result<libloadi
 unsafe fn module_exit(lib: &libloading::Library) {
     unsafe {
         #[cfg(windows)]
-        if let Ok(exit) = lib.get::<unsafe extern "system" fn() -> bool>(b"ExitDll\0") {
+        if let Ok(exit) = lib.get::<unsafe extern "system-unwind" fn() -> bool>(b"ExitDll\0") {
             exit();
         }
         #[cfg(all(unix, not(target_os = "macos")))]
-        if let Ok(exit) = lib.get::<unsafe extern "C" fn() -> bool>(b"ModuleExit\0") {
+        if let Ok(exit) = lib.get::<unsafe extern "C-unwind" fn() -> bool>(b"ModuleExit\0") {
             exit();
         }
         #[cfg(target_os = "macos")]
-        if let Ok(exit) = lib.get::<unsafe extern "C" fn() -> bool>(b"bundleExit\0") {
+        if let Ok(exit) = lib.get::<unsafe extern "C-unwind" fn() -> bool>(b"bundleExit\0") {
             exit();
         }
     }
@@ -510,6 +511,8 @@ pub struct Plugin {
     /// Honeydew (vendored addition): the parameter each MIDI controller drives (IMidiMapping, channel 0): CC 0-127,
     /// then 128 channel pressure and 129 pitch bend; `u32::MAX` for none.
     midi_map: Vec<u32>,
+    /// Honeydew (vendored addition): parameters that only stand for a MIDI controller ([`controller_proxies`]), sorted.
+    proxies: Vec<u32>,
     /// Unit id -> group path (IUnitInfo).
     units: Vec<(i32, String)>,
     latency: u32,
@@ -529,6 +532,14 @@ pub struct Plugin {
 
 // SAFETY: the instance is used behind a mutex (`os_host::SharedPlugin`); main-thread calls come from the UI thread only.
 unsafe impl Send for Plugin {}
+
+/// Honeydew (vendored addition): a program list, and the parameter that picks from it.
+struct ProgramList {
+    param: u32,
+    /// The names of the units it is in.
+    path: Vec<String>,
+    names: Vec<String>,
+}
 
 impl Plugin {
     /// Creates and initialises class `id` of `module`; buses are set up, not active yet.
@@ -595,6 +606,7 @@ impl Plugin {
                 param_ids: Vec::new(),
                 auto: Vec::with_capacity(MAX_AUTO),
                 midi_map: Vec::new(),
+                proxies: Vec::new(),
                 units: Vec::new(),
                 latency: 0,
                 tail: 0,
@@ -692,6 +704,52 @@ impl Plugin {
         self.fx_in = (Vec::with_capacity(max), Vec::with_capacity(max));
     }
 
+    /// Honeydew (vendored addition): the program lists that a parameter picks from, in the order the plugin tells them.
+    fn program_lists(&self) -> Vec<ProgramList> {
+        let Some(c) = &self.controller else { return Vec::new() };
+        let Some(u) = c.cast::<dyn IUnitInfo>() else { return Vec::new() };
+        let mut found: Vec<ProgramList> = Vec::new();
+        unsafe {
+            let mut units: Vec<(i32, i32)> = Vec::new();
+            for i in 0..u.get_unit_count().clamp(0, 4096) {
+                let mut info: UnitInfo = std::mem::zeroed();
+                if u.get_unit_info(i, &mut info) == kResultOk {
+                    units.push((info.id, info.program_list_id));
+                }
+            }
+            let mut lists: Vec<(i32, String, i32)> = Vec::new();
+            for i in 0..u.get_program_list_count().clamp(0, 4096) {
+                let mut info: vst3_sys::vst::ProgramListInfo = std::mem::zeroed();
+                if u.get_program_list_info(i, &mut info) == kResultOk {
+                    lists.push((info.id, from_utf16(&info.name.map(|c| c as i16)), info.program_count));
+                }
+            }
+            for i in 0..c.get_parameter_count().max(0) {
+                let mut info: ParameterInfo = std::mem::zeroed();
+                if c.get_parameter_info(i, &mut info) != kResultOk || info.flags & IS_PROGRAM_CHANGE == 0 {
+                    continue;
+                }
+                // The parameter's unit names its list.
+                let of = units.iter().find(|u| u.0 == info.unit_id).map(|u| u.1);
+                let Some((id, name, count)) = lists.iter().find(|l| Some(l.0) == of).or(lists.first().filter(|_| lists.len() == 1)) else { continue };
+                let names = (0..(*count).clamp(0, 4096))
+                    .map(|n| {
+                        let mut name = [0u16; 128];
+                        let ok = u.get_program_name(*id, n, name.as_mut_ptr()) == kResultOk;
+                        if ok { from_utf16(&name.map(|c| c as i16)) } else { String::new() }
+                    })
+                    .collect();
+                let unit = self.units.iter().find(|u| u.0 == info.unit_id).map(|u| u.1.clone()).unwrap_or_default();
+                let mut path: Vec<String> = unit.split('/').filter(|p| !p.is_empty()).map(str::to_owned).collect();
+                if lists.len() > 1 && !name.trim().is_empty() {
+                    path.push(name.trim().to_owned());
+                }
+                found.push(ProgramList { param: info.id, path, names });
+            }
+        }
+        found
+    }
+
     /// Group names of the controller's units (IUnitInfo): parent path, root unit left out.
     fn read_units(&mut self) {
         let Some(u) = self.controller.as_ref().and_then(|c| c.cast::<dyn IUnitInfo>()) else { return };
@@ -727,12 +785,18 @@ impl Plugin {
     fn read_midi_map(&mut self) {
         self.midi_map = vec![u32::MAX; 130];
         let Some(m) = self.controller.as_ref().and_then(|c| c.cast::<dyn IMidiMapping>()) else { return };
-        for (ctrl, slot) in self.midi_map.iter_mut().enumerate() {
-            let mut id = 0;
-            if unsafe { m.get_midi_controller_assignment(0, 0, ctrl as i16, &mut id) } == kResultOk {
-                *slot = id;
-            }
-        }
+        let read = |channel: i16| -> Vec<u32> {
+            (0..130)
+                .map(|ctrl| {
+                    let mut id = 0;
+                    let r = unsafe { m.get_midi_controller_assignment(0, channel, ctrl, &mut id) };
+                    if r == kResultOk { id } else { u32::MAX }
+                })
+                .collect()
+        };
+        let channels: Vec<Vec<u32>> = (0..16).map(read).collect();
+        self.proxies = controller_proxies(&channels);
+        self.midi_map.clone_from(&channels[0]);
     }
 
     fn known(&self, id: u32) -> bool {
@@ -903,6 +967,9 @@ impl Plugin {
             for (id, v) in q.drain(..) {
                 pin.add(id, 0, v);
             }
+            // Honeydew (vendored change): the next edit waits its own time. With the time of one that a block took long
+            // ago it was flushed at once, in an empty block, which some plugins (DISTRHO's) throw away.
+            self.pending_since = None;
         }
     }
 
@@ -1293,6 +1360,21 @@ impl os_host::Plugin for Plugin {
         Plugin::load_state(self, data)
     }
 
+    fn own_presets(&self) -> Vec<os_host::own_presets::OwnPreset> {
+        self.program_lists().into_iter().enumerate().flat_map(|(i, l)| os_host::own_presets::listed(i as u32, &l.path, l.names)).collect()
+    }
+
+    fn load_own(&mut self, at: &os_host::own_presets::At) -> bool {
+        let os_host::own_presets::At::Program { list, program } = *at else { return false };
+        let Some(l) = self.program_lists().into_iter().nth(list as usize) else { return false };
+        let value = f64::from(program) / (l.names.len() - 1).max(1) as f64;
+        if let (Some(c), true) = (&self.controller, self.separate) {
+            // As the host does when the user picks one: some change program only when it comes from there.
+            unsafe { c.set_param_normalized(l.param, value) };
+        }
+        os_host::Plugin::set_param(self, l.param, value)
+    }
+
     fn latency(&self) -> u32 {
         if self.rate == 0 { 0 } else { self.latency }
     }
@@ -1320,7 +1402,7 @@ impl os_host::Plugin for Plugin {
                 steps: info.step_count.max(0) as u32,
                 automatable: f & CAN_AUTOMATE != 0,
                 read_only: f & IS_READ_ONLY != 0,
-                hidden: f & IS_HIDDEN != 0,
+                hidden: f & IS_HIDDEN != 0 || self.proxies.binary_search(&info.id).is_ok(),
                 bypass: f & IS_BYPASS != 0,
                 enumerated: f & IS_LIST != 0,
             })
@@ -1498,6 +1580,22 @@ impl os_engine::HostedEffect for Plugin {
     fn transport_fx(&mut self, info: &os_engine::TransportInfo) {
         self.song = Some(*info);
     }
+}
+
+/// Honeydew (vendored addition): the parameters that only stand for a MIDI controller, sorted, from each channel's
+/// controller assignments (`u32::MAX` for none). A plug-in that gives (nearly) every controller a parameter of its own
+/// made them for MIDI input, which VST 3 has no other way to carry; one that assigns a few points them at its knobs.
+pub fn controller_proxies(channels: &[Vec<u32>]) -> Vec<u32> {
+    let ids = |channel: &Vec<u32>| {
+        let mut ids: Vec<u32> = channel.iter().copied().filter(|&id| id != u32::MAX).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        ids
+    };
+    let mut all: Vec<u32> = channels.iter().map(ids).filter(|ids| ids.len() >= 100).flatten().collect();
+    all.sort_unstable();
+    all.dedup();
+    all
 }
 
 impl Drop for Plugin {

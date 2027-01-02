@@ -191,6 +191,8 @@ struct Take {
     session: u32,
     /// The skip counter S: frames still to drop.
     skip: usize,
+    /// L came from the clocks: frames that did not come in are not recorded as silence.
+    clocked: bool,
     /// Where in this block the take started: its input is read from the block's start all the same (a quirk of the
     /// first, partial block). 0 from the next block on.
     from: usize,
@@ -205,6 +207,11 @@ pub(super) struct Monitor {
     /// The input block, every port, and where it starts in the render call and how long it is.
     scratch: Vec<f32>,
     block: (usize, usize),
+    /// The block's frames that came in, at its start: the rest is silence.
+    came: usize,
+    /// How many frames after the block's start the input that sounds with it comes in, by the clocks
+    /// ([`InputRing::latency`], the web's), without the calibration's trim.
+    latency: Option<i32>,
     /// Where the segment being rendered starts in the block.
     at: usize,
     /// Each monitoring channel: its index, and the ports its left and right take.
@@ -240,6 +247,8 @@ impl Monitor {
             ports: (0..width).collect(),
             scratch: vec![0.0; MAX_BLOCK * width],
             block: (0, 0),
+            came: 0,
+            latency: None,
             at: 0,
             channels,
             tap: input.tap.clone(),
@@ -266,10 +275,14 @@ impl Monitor {
             }
         }
         let width = self.ports.len();
+        // The output's time is the call's start.
+        let from = self.reader.position().saturating_sub(cursor as u64);
+        self.latency = self.reader.ring().latency(from);
         let block = &mut self.scratch[..frames * width];
         let read = self.reader.read(&self.ports, block);
         block[read * width..].fill(0.0);
         self.block = (cursor, frames);
+        self.came = read;
         let session = self.tap.armed.load(Ordering::Acquire);
         self.armed = (session, self.tap.skip.load(Ordering::Relaxed));
         if let Some(take) = &mut self.take {
@@ -300,7 +313,8 @@ impl Monitor {
     /// seek, a loop wrap), a new recording, or the first rolling segment starts a take: its start is marked and S = the
     /// tap's skip (L, or the engine's buffer size for [`RecordTap::BUFFER`]). Then if S ≥ n, S −= n and nothing is
     /// written; else input frames [S, n) of the segment, indexed from where the take started in this block, are written
-    /// and S = 0.
+    /// and S = 0. Where the clocks tell L ([`Self::latency`]), [`RecordTap::BUFFER`] is that plus the calibration's trim,
+    /// and only frames that came in count and are written: input that runs late leaves no gap and moves nothing.
     fn record(&mut self, frames: usize, rolling: Option<(f64, f64)>) {
         let (session, skip) = self.armed;
         let Some((beat, per_frame)) = rolling.filter(|_| session != 0) else {
@@ -312,14 +326,20 @@ impl Monitor {
         if !goes_on {
             self.tap
                 .mark(session, (beat * f64::from(PPQ)).round() as u64);
-            let skip = if skip == RecordTap::BUFFER {
-                self.buffer
-            } else {
-                skip
+            let clocked = self.latency.map(|l| {
+                let l = l.saturating_add(self.reader.ring().trim()).max(0);
+                l as u32
+            });
+            let clocked = clocked.filter(|_| skip == RecordTap::BUFFER);
+            let skip = match clocked {
+                Some(clocked) => clocked,
+                None if skip == RecordTap::BUFFER => self.buffer,
+                None => skip,
             };
             self.take = Some(Take {
                 session,
                 skip: skip as usize,
+                clocked: clocked.is_some(),
                 from: self.at,
                 end: beat,
             });
@@ -328,12 +348,16 @@ impl Monitor {
             return;
         };
         take.end = beat + frames as f64 * per_frame;
+        let base = self.at - take.from;
+        let frames = match take.clocked {
+            true => frames.min(self.came.saturating_sub(base)),
+            false => frames,
+        };
         if take.skip >= frames {
             take.skip -= frames;
             return;
         }
         let width = self.ports.len();
-        let base = self.at - take.from;
         let input = &self.scratch[(base + take.skip) * width..(base + frames) * width];
         self.tap.frames.push(input.iter().copied());
         take.skip = 0;
@@ -381,6 +405,11 @@ impl SongAudioEngine {
                 .zip(monitor.scratch.chunks_exact(width))
             {
                 frame.fill(ping.sample(input[0]));
+            }
+            // What the clocks do not see of the round trip: the next takes' trim.
+            if let (Some(Ok(frames)), Some(latency)) = (ping.result(), monitor.latency) {
+                let ring = monitor.reader.ring();
+                ring.set_measured((frames as i32).saturating_sub(latency));
             }
             cursor += frames;
         }
@@ -726,5 +755,50 @@ mod tests {
             engine.ping_report(),
             Some((2, Some(Err(PingFailure::Unknown))))
         );
+    }
+
+    /// The web: the clocks say when the input that answers a take's first beat comes in, whatever the reader's backlog,
+    /// input that runs late leaves no gap, and a calibration's trim moves the start.
+    #[test]
+    fn a_take_starts_at_the_input_the_clocks_say_answers_its_first_beat() {
+        use honeydew_audio::input::set_heard;
+        let rate = f64::from(RATE);
+        for (backlog, trim) in [(0, 0), (300, 0), (300, 40), (300, -40)] {
+            let mut rig = Rig::new(None);
+            rig.ring.set_trim(trim);
+            rig.ring.push((0..backlog as u32).map(|i| i as f32));
+            rig.pushed = backlog;
+            let session = rig.input.tap.arm(RecordTap::BUFFER);
+            rig.engine.set_input_buffer(256);
+            rig.engine.play();
+            // Frame n comes in at n / RATE; the take's first block is heard at frame 1000's time.
+            for block in 0..20u64 {
+                rig.ring.stamp(rig.pushed as f64 / rate);
+                set_heard((1000 + block * 256) as f64 / rate);
+                // The fourth block's input comes with the fifth's.
+                if block == 3 {
+                    let mut output = vec![0.0; 512];
+                    rig.engine.render(&mut output, 2);
+                } else {
+                    let late = if block == 4 { 256 } else { 0 };
+                    let from = rig.pushed as u32;
+                    rig.ring.push((from..from + late).map(|i| i as f32));
+                    rig.pushed += u64::from(late);
+                    rig.block(256);
+                }
+            }
+            set_heard(f64::NAN);
+            let takes = rig.takes(session);
+            let first = (1000 + i64::from(trim)) as u64;
+            assert_eq!(takes.len(), 1);
+            assert_eq!(takes[0].0, 0);
+            let end = first + takes[0].1.len() as u64;
+            assert!(end > first + 2000, "backlog {backlog}: {end}");
+            assert_eq!(
+                takes[0].1,
+                span(first..end),
+                "backlog {backlog}, trim {trim}"
+            );
+        }
     }
 }

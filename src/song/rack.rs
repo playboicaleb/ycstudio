@@ -115,9 +115,15 @@ impl ModuleInstance {
         };
     }
 
-    /// Loads `Default`, the module's init preset: its registry defaults, no `CSTM`, named Default.
+    /// Loads `Default`, the module's init preset: its registry defaults, no `CSTM` (but a mapped
+    /// plugin's), named Default.
     pub fn load_default(&mut self) {
-        self.load_preset(Self::new(self.type_id, 0));
+        let mut preset = Self::new(self.type_id, 0);
+        // A mapped plugin's is the sound itself, which it cannot play without.
+        if self.type_id == honeydew_audio::mapped::MAPPED {
+            preset.file.custom_data = self.file.custom_data.take();
+        }
+        self.load_preset(preset);
     }
 
     /// Names the preset file at `path` in `DESC` and `PRST`: the category is its folder and the preset path the file,

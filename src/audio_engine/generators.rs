@@ -2,8 +2,8 @@
 //! [`instrument`].
 
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use super::samples::{sampler_zones, shape_key};
 use crate::flm::sf2d::Sf2d;
@@ -12,10 +12,13 @@ use crate::params::{Role, module_spec};
 use crate::sample_cache::SampleCache;
 use crate::song::plugin::PLUGIN_INSTRUMENT;
 use crate::song::{Channel, ModuleInstance, TimeSig};
+use honeydew_audio::ProcessContext;
+use honeydew_audio::automap;
 use honeydew_audio::dw_sampler::{DwSampler, DwZone};
 use honeydew_audio::dwp::Cstm;
 use honeydew_audio::gmsynth::{self, GmSynth};
 use honeydew_audio::instrument::{Instrument, InstrumentModule};
+use honeydew_audio::mapped::{Loaded, MAGIC, MAPPED, Mapped};
 use honeydew_audio::minisynth::MiniSynth;
 use honeydew_audio::soundfont::SoundFontPlayer;
 use honeydew_audio::stream::Rings;
@@ -67,11 +70,17 @@ fn instrument(
             samples,
             origin,
         ))),
+        MAPPED => {
+            module.file.custom_data.hash(origin);
+            let data = module.file.custom_data.as_deref();
+            Some(Box::new(Mapped::new(sample_rate, data.and_then(knobs))))
+        }
         // A hosted plugin (desktop only); its instance outlives engines, so the build is by which plugin it is.
         PLUGIN_INSTRUMENT => {
             module.file.plugin.as_ref().map(|p| p.uid()).hash(origin);
             let bar = time_sig.bar_beats();
             crate::plugins::instrument(channel, module, sample_rate, bar, super::BLOCK_FRAMES)
+                .or_else(|| recorded(module, sample_rate, samples, origin))
         }
         _ => None,
     }
@@ -139,6 +148,116 @@ fn soundfont_player(
     player
 }
 
+/// The Knobs' sound in `data`, read once for as long as an engine plays it: every edit of the song builds a new engine,
+/// and adding up its waves' tables each time held the page long enough for the web's audio to break up.
+fn knobs(data: &[u8]) -> Option<Arc<Loaded>> {
+    static READ: Mutex<Vec<(u64, Arc<Loaded>)>> = Mutex::new(Vec::new());
+    let json = data.strip_prefix(MAGIC)?;
+    let mut hasher = DefaultHasher::new();
+    json.hash(&mut hasher);
+    let key = hasher.finish();
+    let mut read = READ.lock().unwrap_or_else(PoisonError::into_inner);
+    // Let go of the ones no engine plays any more.
+    read.retain(|(k, sound)| *k == key || Arc::strong_count(sound) > 1);
+    if let Some((_, sound)) = read.iter().find(|(k, _)| *k == key) {
+        return Some(sound.clone());
+    }
+    let sound = Arc::new(Loaded::new(serde_json::from_slice(json).ok()?));
+    read.push((key, sound.clone()));
+    Some(sound)
+}
+
+/// The plugin map in `data`, read once for as long as an engine plays it: its recordings take a while to decode.
+fn read_map(data: &[u8]) -> Option<automap::Map> {
+    static READ: Mutex<Vec<(u64, automap::Map)>> = Mutex::new(Vec::new());
+    let mut hasher = DefaultHasher::new();
+    data.hash(&mut hasher);
+    let key = hasher.finish();
+    let mut read = READ.lock().unwrap_or_else(PoisonError::into_inner);
+    // Let go of the ones no engine plays any more.
+    let played =
+        |map: &automap::Map| (map.sources.first()).is_some_and(|s| Arc::strong_count(&s.sound) > 1);
+    read.retain(|(k, map)| *k == key || played(map));
+    if let Some((_, map)) = read.iter().find(|(k, _)| *k == key) {
+        return Some(map.clone());
+    }
+    let map = automap::Map::read(data)?;
+    read.push((key, map.clone()));
+    Some(map)
+}
+
+/// The copy recorded from a plugin that is not running here, which its module carries as a SoundFont Player's `SF2D`.
+fn recorded(
+    module: &ModuleInstance,
+    sample_rate: f32,
+    samples: &SampleCache,
+    origin: &mut DefaultHasher,
+) -> Option<Box<dyn Instrument>> {
+    let data = module.file.custom_data.as_deref()?;
+    if data.starts_with(automap::MAGIC) {
+        data.hash(origin);
+        return Some(Box::new(automap::Mapped::new(sample_rate, read_map(data)?)));
+    }
+    if let Some(preset) = data.strip_prefix(KNOBS) {
+        data.hash(origin);
+        let preset = crate::flm::read_preset(preset, None).ok()?;
+        let sound = knobs(preset.file.custom_data.as_deref()?);
+        let mut knobs = Mapped::new(sample_rate, sound);
+        for (i, &value) in preset.params.iter().enumerate() {
+            knobs.set_parameter(i, value);
+        }
+        return Some(Box::new(Recorded(knobs)));
+    }
+    let player = soundfont_player(module, sample_rate, samples, origin);
+    Some(Box::new(Recorded(player)))
+}
+
+/// In a plugin module, before the Knobs preset (`.flmpst`) that plays where the plugin does not run.
+pub(crate) const KNOBS: &[u8] = b"YCKNOB1\0";
+
+/// A copy at its own settings: the module's params are the plugin's knobs, which the recording has in it.
+struct Recorded<T>(T);
+
+impl<T: Instrument> Instrument for Recorded<T> {
+    fn set_parameter(&mut self, _: usize, _: f32) {}
+
+    fn note_on(&mut self, key: u8, velocity: f32, pan: f32) {
+        self.0.note_on(key, velocity, pan);
+    }
+
+    fn note_off(&mut self, key: u8) {
+        self.0.note_off(key);
+    }
+
+    fn all_notes_off(&mut self) {
+        self.0.all_notes_off();
+    }
+
+    fn reset(&mut self) {
+        self.0.reset();
+    }
+
+    fn process(&mut self, left: &mut [f32], right: &mut [f32], context: ProcessContext) {
+        self.0.process(left, right, context);
+    }
+
+    fn set_tempo_bpm(&mut self, bpm: f32) {
+        self.0.set_tempo_bpm(bpm);
+    }
+
+    fn set_controller(&mut self, index: usize, value: f32) {
+        self.0.set_controller(index, value);
+    }
+
+    fn takes_pedal(&self) -> bool {
+        self.0.takes_pedal()
+    }
+
+    fn set_slide(&mut self, pitch: f32, pan: f32, velocity: f32) {
+        self.0.set_slide(pitch, pan, velocity);
+    }
+}
+
 /// `channel`'s instruments in rack order, by instance id, with scratch room for `max_block` frames. `time_sig` is
 /// the song's TDIV (byte 0 is 3x Osc's D; a plugin's transport counts bars of byte 1). Their params
 /// arrive with the engine's initial state. An instrument type without a constructor is left out (silent) and logged
@@ -192,7 +311,6 @@ mod tests {
     use crate::flm::chunk::ContentPath;
     use crate::panels::cstm::GMSYNTH;
     use crate::sample_cache::SampleKey;
-    use honeydew_audio::ProcessContext;
 
     #[test]
     fn gmsynth_takes_the_panels_cstm_keys() {
@@ -219,6 +337,83 @@ mod tests {
             assert_eq!(v, k as f32 / 9.0, "param {index}");
             assert_eq!((9.0 * v) as usize, k, "param {index}");
         }
+    }
+
+    /// A mapped plugin of one oscillator: every wave a plain sine.
+    fn mapped() -> ModuleInstance {
+        let sine = r#"[[[0,1]],[[0,1]]]"#;
+        let filter = r#"{"on":false,"response":"Low","stages":1,"q":0.7,"spread":0,"envelope":0}"#;
+        let json = format!(
+            r#"{{"waves":[{sine},{sine},{sine},{sine}],"oscs":[{{"wave":3,"octave":0,"detune":0,"sync":0,
+            "level":1,"amplitude":0.2,"pan":0,"attack":null}}],"unison_spread":0,"filters":[{filter},{filter}],
+            "routing":"Serial","envelope_2":0,"delay_ratio":1,"repeat_right":0,"tone_2":0,"cross":[0,0],
+            "delay_peak":[0,0],"delay_band":false,"delay_parallel":false,"delay_drive":0,"steps":[],
+            "motion":[0,0]}}"#
+        );
+        let mut module = ModuleInstance::new(MAPPED, 1);
+        module.file.custom_data = Some([MAGIC, json.as_bytes()].concat());
+        module
+    }
+
+    /// An edit builds a new engine: the sound the old one plays is not read again, and other data is another sound.
+    #[test]
+    fn a_mapped_plugins_sound_is_read_once_while_it_plays() {
+        let mut data = mapped().file.custom_data.unwrap();
+        // This test's own sound: the others run beside it.
+        data.push(b' ');
+        let playing = knobs(&data).unwrap();
+        assert!(Arc::ptr_eq(&playing, &knobs(&data).unwrap()));
+        data.push(b' ');
+        assert!(!Arc::ptr_eq(&playing, &knobs(&data).unwrap()));
+        assert!(knobs(b"KNOB{}").is_none());
+    }
+
+    #[test]
+    fn a_mapped_plugin_plays_its_sound_with_its_knobs() {
+        let build = |module: &ModuleInstance| {
+            let song = crate::song::Song::default();
+            let samples = SampleCache::default();
+            let origin = &mut DefaultHasher::new();
+            let (channel, sig) = (&song.channels[0], Default::default());
+            instrument(channel, module, 48_000.0, &samples, sig, origin).unwrap()
+        };
+        let peak = |module: &ModuleInstance, params: &[(usize, f32)]| {
+            let mut synth = build(module);
+            for &(i, v) in params {
+                synth.set_parameter(i, v);
+            }
+            synth.note_on(81, 100.0 / 127.0, 0.5);
+            let (mut l, mut r) = (vec![0.0; 9600], vec![0.0; 9600]);
+            let context = ProcessContext {
+                sample_rate: 48_000.0,
+                tempo_bpm: 120.0,
+                start_beat: 0.0,
+                playing: false,
+            };
+            synth.process(&mut l, &mut r, context);
+            l[4800..].iter().fold(0.0f32, |a, v| a.max(v.abs()))
+        };
+        use honeydew_audio::mapped::{FREQ_1, LEVEL_1};
+        let module = mapped();
+        let open = peak(&module, &[]);
+        assert!((0.1..0.4).contains(&open), "{open}");
+        assert!(peak(&module, &[(FREQ_1, 0.2)]) < open * 0.3, "filtered");
+        assert_eq!(peak(&module, &[(LEVEL_1, 0.0)]), 0.0);
+        assert_eq!(peak(&ModuleInstance::new(MAPPED, 1), &[]), 0.0, "no data");
+        // Its preset and its `Default` keep the sound.
+        let bytes = crate::flm::write_preset(&module).unwrap();
+        let mut back = crate::flm::read_preset(&bytes, None).unwrap();
+        assert_eq!(back.type_id, MAPPED);
+        assert_eq!(peak(&back, &[]), open);
+        back.load_default();
+        assert_eq!(peak(&back, &[]), open);
+    }
+
+    #[test]
+    fn mapped_defaults_match_the_registry() {
+        let registry = module_spec(MAPPED).unwrap().params;
+        let defaults: Vec<f32> = registry.iter().map(|p| p.default).collect();
+        assert_eq!(defaults, honeydew_audio::mapped::DEFAULTS);
     }
 
     #[test]

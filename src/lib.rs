@@ -7,7 +7,6 @@ pub mod app;
 pub mod audio_bridge;
 pub mod audio_engine;
 pub mod audio_link;
-#[cfg(any(target_arch = "wasm32", test))]
 pub mod collaboration;
 pub mod content;
 pub mod flm;
@@ -40,8 +39,11 @@ pub mod zip;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod update;
 
-/// Display name, used for the window title, and the name of the app's data and settings folders.
-pub const APP_NAME: &str = "Honeydew";
+/// Display name: what the person sees.
+pub const APP_NAME: &str = "YC Studio";
+
+/// The name of the app's data and settings folders: the engine's, kept so that songs and settings stay where they are.
+pub const FOLDER_NAME: &str = "Honeydew";
 
 /// The app's former name: its data and settings folders, and its web storage keys, were named after it.
 pub const LEGACY_APP_NAME: &str = "Studio";
@@ -124,6 +126,13 @@ pub fn migrate_legacy_dir_once(old: &std::path::Path, new: &std::path::Path) -> 
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen::prelude::wasm_bindgen(start)]
 pub fn start() {
+    if web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.get_element_by_id("the_canvas_id"))
+        .is_none()
+    {
+        return;
+    }
     wasm_bindgen_futures::spawn_local(async {
         if let Err(err) = run_web().await {
             web_sys::console::error_1(&err);
@@ -158,6 +167,7 @@ async fn run_web() -> Result<(), wasm_bindgen::JsValue> {
         )
         .await?;
     app::live::web::attach(&runner)?;
+    app::panels::attach()?;
     // eframe leaves most keys their browser action too (Ctrl+= zooms the page, Ctrl+F finds, Ctrl+K and F6 go to the
     // address bar): a key the keymap binds is the app's alone (`keymap.rs`, "Web").
     runner.add_event_listener(

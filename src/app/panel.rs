@@ -15,7 +15,8 @@ use crate::ui::views::Overlay;
 
 /// The regions of `screen` for the keyboard panel (before the rack and the strip go in), and the open strip's height
 /// in U (0 while closed). `grabbed`: a hand resize let go this frame, which the panel aims at at once. `strip_n`: the
-/// strip's controls for the current channel ([`crate::ui::keyboard_settings::strip_controls`]). The app's settings, its
+/// strip's controls for the current channel ([`crate::ui::keyboard_settings::strip_controls`]). `no_keys`: the channel
+/// rack shows, whose rows take the keys' room; the panel's own height is kept for after it. The app's settings, its
 /// keyboard panel and its overlays are the ones it lays out by.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn panel_layout(
@@ -26,6 +27,7 @@ pub(super) fn panel_layout(
     s: &mut Settings,
     ms: &mut MainScreen,
     overlays: &mut Vec<Overlay>,
+    no_keys: bool,
     m: &Metrics,
 ) -> (Regions, f32) {
     let (u, screen_h) = (m.u(1.0), screen.height());
@@ -57,7 +59,10 @@ pub(super) fn panel_layout(
         strip = false;
     }
     ms.strip_open = strip;
-    let target = panel_target(preferred, screen_h, c, m);
+    let target = match no_keys {
+        true => (c + if strip { m.u(strip_u) } else { 0.0 }).min(screen_h),
+        false => panel_target(preferred, screen_h, c, m),
+    };
     // A live height from a taller window (a rotation) is capped at once, not eased down over the screen (#57).
     ms.panel = ms.panel.map(|h| h.min(panel_resize::full(screen_h, c, m)));
     let panel_h = ms.panel_h(ctx, target, m);

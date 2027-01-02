@@ -128,17 +128,17 @@ fn create(host: HostCallback, id: i32) -> *mut Effect {
 }
 
 /// The gain effect's file.
-pub unsafe extern "C" fn gain_main(host: HostCallback) -> *mut Effect {
+pub unsafe extern "C-unwind" fn gain_main(host: HostCallback) -> *mut Effect {
     create(host, GAIN_ID)
 }
 
 /// The synth's file.
-pub unsafe extern "C" fn synth_main(host: HostCallback) -> *mut Effect {
+pub unsafe extern "C-unwind" fn synth_main(host: HostCallback) -> *mut Effect {
     create(host, SYNTH_ID)
 }
 
 /// A shell: the plugin the host asks for, else the shell itself.
-pub unsafe extern "C" fn shell_main(host: HostCallback) -> *mut Effect {
+pub unsafe extern "C-unwind" fn shell_main(host: HostCallback) -> *mut Effect {
     let version = unsafe { host(std::ptr::null_mut(), host_op::VERSION, 0, 0, std::ptr::null_mut(), 0.0) };
     let id = unsafe { host(std::ptr::null_mut(), host_op::CURRENT_ID, 0, 0, std::ptr::null_mut(), 0.0) } as i32;
     log(format!("shell main {version} {id:08X}"));
@@ -146,11 +146,11 @@ pub unsafe extern "C" fn shell_main(host: HostCallback) -> *mut Effect {
 }
 
 /// A file whose entry point gives nothing.
-pub unsafe extern "C" fn broken_main(_host: HostCallback) -> *mut Effect {
+pub unsafe extern "C-unwind" fn broken_main(_host: HostCallback) -> *mut Effect {
     std::ptr::null_mut()
 }
 
-unsafe extern "C" fn dispatch(e: *mut Effect, opcode: i32, index: i32, value: isize, ptr: *mut c_void, opt: f32) -> isize {
+unsafe extern "C-unwind" fn dispatch(e: *mut Effect, opcode: i32, index: i32, value: isize, ptr: *mut c_void, opt: f32) -> isize {
     let m = unsafe { mock(e) };
     let (gain, synth) = (m.id == GAIN_ID, m.id == SYNTH_ID);
     match opcode {
@@ -250,7 +250,7 @@ unsafe extern "C" fn dispatch(e: *mut Effect, opcode: i32, index: i32, value: is
     0
 }
 
-unsafe extern "C" fn set_parameter(e: *mut Effect, index: i32, value: f32) {
+unsafe extern "C-unwind" fn set_parameter(e: *mut Effect, index: i32, value: f32) {
     let m = unsafe { mock(e) };
     if let Some(p) = m.params.get_mut(index as usize) {
         *p = value;
@@ -260,11 +260,11 @@ unsafe extern "C" fn set_parameter(e: *mut Effect, index: i32, value: f32) {
     log(format!("set {index} {value}"));
 }
 
-unsafe extern "C" fn get_parameter(e: *mut Effect, index: i32) -> f32 {
+unsafe extern "C-unwind" fn get_parameter(e: *mut Effect, index: i32) -> f32 {
     unsafe { mock(e) }.params.get(index as usize).copied().unwrap_or(0.0)
 }
 
-unsafe extern "C" fn process(e: *mut Effect, inputs: *const *const f32, outputs: *mut *mut f32, frames: i32) {
+unsafe extern "C-unwind" fn process(e: *mut Effect, inputs: *const *const f32, outputs: *mut *mut f32, frames: i32) {
     let m = unsafe { mock(e) };
     let n = frames as usize;
     let t = unsafe { (m.host)(e, host_op::GET_TIME, 0, 0, std::ptr::null_mut(), 0.0) } as *const TimeInfo;

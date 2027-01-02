@@ -4310,7 +4310,7 @@ fn the_playhead_line_sits_at_the_folded_playhead_stopped_or_playing_down_to_the_
 }
 
 #[test]
-fn the_knob_shows_stopped_plays_on_a_tap_and_a_drop_seeks_within_the_loop() {
+fn the_knob_shows_plays_on_a_tap_and_a_drop_seeks_within_the_loop() {
     let mut rig = one_bar();
     let play_box = |rig: &Rig| {
         timeline::testing::play_boxes(&rig.shapes)
@@ -4335,12 +4335,12 @@ fn the_knob_shows_stopped_plays_on_a_tap_and_a_drop_seeks_within_the_loop() {
     }
     rig.press(to, PointerButton::Primary, false);
     assert_eq!(rig.edits().last(), Some(&StepAction::Seek(512)));
-    // Playing, it fades out: only the line shows.
+    // Playing, it stays, to pause.
     rig.view.playing = true;
     for _ in 0..60 {
         rig.frame(vec![]);
     }
-    assert_eq!(play_box(&rig), None);
+    assert_eq!(play_box(&rig), Some(knob));
 }
 
 #[test]

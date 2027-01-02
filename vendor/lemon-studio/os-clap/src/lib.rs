@@ -45,6 +45,8 @@ use clap_sys::version::{clap_version_is_compatible, CLAP_VERSION};
 use os_engine::voices::VoiceLedger;
 
 mod context_menu;
+#[cfg(not(target_arch = "wasm32"))]
+mod discovery;
 mod params;
 
 /// A plugin a library offers (the hosting layer's descriptor, format `Clap`).
@@ -1675,6 +1677,16 @@ impl os_host::Plugin for Plugin {
 
     fn load_state(&mut self, data: &[u8]) -> bool {
         Plugin::load_state(self, data)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn own_presets(&self) -> Vec<os_host::own_presets::OwnPreset> {
+        unsafe { discovery::presets(self._lib.entry, &self.desc.id) }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn load_own(&mut self, at: &os_host::own_presets::At) -> bool {
+        unsafe { discovery::load(self.plugin, at) }
     }
 
     fn latency(&self) -> u32 {

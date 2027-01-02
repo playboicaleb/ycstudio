@@ -5,3 +5,5 @@ pub mod files;
 pub mod input;
 pub mod recorder;
 pub mod routing;
+#[cfg(target_arch = "wasm32")]
+pub mod web_input;

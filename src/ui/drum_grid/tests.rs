@@ -2138,10 +2138,9 @@ fn the_shared_long_press_time_and_calm_zone_decide_a_touch_on_empty_grid() {
     assert_eq!(hits_after(0.2, 0.55 * 32.0), 0);
 }
 
-/// The play box fades as the drum editor's (`timeline::knob_shown`, through `timeline::PlayheadKnob`): out while
-/// playing, so that only the line shows, and back in once stopped.
+/// The play box stays while the transport plays (`timeline::PlayheadKnob`).
 #[test]
-fn the_play_box_fades_out_while_playing_and_back_in_stopped() {
+fn the_play_box_stays_while_playing() {
     let menu = theme_by_id(0).colors.menu_fill.to_color32();
     let mut rig = Rig::new(notes_lane(&[drum(0, 0, 32.0)]));
     let disc = |rig: &Rig| {
@@ -2150,11 +2149,11 @@ fn the_play_box_fades_out_while_playing_and_back_in_stopped() {
             .map(|b| b.fill)
     };
     rig.view.playhead = 0;
-    for (playing, fill) in [(false, Some(menu)), (true, None), (false, Some(menu))] {
+    for playing in [false, true, false] {
         rig.view.playing = playing;
         for _ in 0..40 {
             rig.frame(vec![]);
         }
-        assert_eq!(disc(&rig), fill, "playing {playing}");
+        assert_eq!(disc(&rig), Some(menu), "playing {playing}");
     }
 }

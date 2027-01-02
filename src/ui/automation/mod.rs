@@ -333,7 +333,6 @@ fn sel_box(pts: &[Point], sel: &[bool], at: impl Fn(&Point) -> Pos2) -> Option<R
 impl AutomationEditor {
     /// Another person's change came into the song: the selection follows its points ([`crate::app::live::follow`]),
     /// and the change is no outside change that drops it.
-    #[cfg(any(target_arch = "wasm32", test))]
     pub(crate) fn follow(&mut self, song: &Song) {
         let Some((key, seen)) = &mut self.seen else {
             return;
@@ -528,7 +527,6 @@ impl AutomationEditor {
             let growth = self.handle_press.growth(ui.ctx(), Part::Scale, now);
             clips::paint_handle(&ui.painter_at(f.grid), cx, bar, (1.0, growth), true);
         }
-        #[cfg(any(target_arch = "wasm32", test))]
         crate::app::live::points(
             ui,
             cx,
@@ -677,8 +675,9 @@ impl AutomationEditor {
         // there while it shows, as the playlist's.
         timeline::playhead_line(&line, f.grid, x, cx);
         self.knob.armed = opts.armed;
-        let shown = timeline::knob_shown(opts.playing, self.row.showing());
-        match (self.knob).show(ui, id().with("knob"), f.time, x, shown, cx) {
+        self.knob.playing = opts.playing;
+        self.knob.row = self.row.showing();
+        match (self.knob).show(ui, id().with("knob"), f.time, x, true, cx) {
             Some(KnobGesture::Tap) => out.play = true,
             Some(KnobGesture::Drop(x)) => {
                 let tick = self.knob.drop_tick(ui, &ruler_at, loop_ticks - 1.0, x) as u32;
@@ -743,7 +742,7 @@ impl AutomationEditor {
                 let n = keep.len();
                 return Some((keep, vec![false; n]));
             }
-            EditKey::Cut | EditKey::Delete => return None,
+            EditKey::Cut | EditKey::Delete | EditKey::Slice => return None,
             EditKey::Paste => {
                 let clipboard = clipboard(ctx);
                 if clipboard.is_empty() {
