@@ -4,5 +4,12 @@
 #![cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
 
 #[cfg(target_os = "macos")]
+mod child;
+pub mod host;
+#[cfg(target_os = "macos")]
 pub mod mac;
 pub mod picture;
+pub mod wire;
+
+#[cfg(target_os = "macos")]
+pub use child::main as child_main;

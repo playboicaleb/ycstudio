@@ -28,6 +28,10 @@ const WAITING: usize = 20;
 /// What the user's browser, or the page in the Mac app, asks about the instruments of this Mac.
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::app) enum Ask {
+    /// The own window of the installed plugin `uid`, shown on the phone.
+    Window {
+        uid: String,
+    },
     Plugins,
     /// What there is to choose of the plugin `uid`.
     Categories {
@@ -73,6 +77,7 @@ impl Ask {
                     },
                 })
             }
+            "window" => Some(Self::Window { uid: uid()? }),
             "one" => Some(Self::One { uid: uid()? }),
             "stop-recording" => Some(Self::Stop),
             _ => None,
@@ -235,6 +240,8 @@ impl HoneydewApp {
                 self.imitate(ctx, &uid, None);
                 None
             }
+            // The bridge's own (`app/discord/stage.rs`).
+            Ask::Window { .. } => None,
             Ask::Stop => {
                 self.stop_bank();
                 None

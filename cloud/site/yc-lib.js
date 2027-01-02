@@ -439,9 +439,11 @@ const ycMac = (() => {
   const send = (what) => socket?.readyState === 1 && socket.send(typeof what === "string" || what instanceof Uint8Array ? what : JSON.stringify(what));
   function join() {
     const ws = new WebSocket(`wss://${RELAY}/room/${localStorage.getItem(KEY)}?as=phone`);
+    ws.binaryType = "arraybuffer";
     socket = ws;
     ws.addEventListener("message", (e) => {
-      if (ws !== socket || typeof e.data !== "string" || e.data === "pong") return;
+      if (ws !== socket || e.data === "pong") return;
+      if (typeof e.data !== "string") return hooks.bytes?.(new Uint8Array(e.data)); // a window of its (mac-window.js)
       const message = JSON.parse(e.data);
       if (!("mac" in message)) return hooks.said(message);
       here = message.mac;

@@ -109,6 +109,8 @@ os-vst3 = { path = "vendor/lemon-studio/os-vst3" }
 os-vst2 = { path = "vendor/lemon-studio/os-vst2" }
 # `Mapear perillas`: the plugin plays in a process of its own (`plugins::mapping`).
 honeydew-mapper = { path = "crates/mapper" }
+# A plugin's own window on the phone, from a process of its own (`app/discord/stage.rs`).
+honeydew-stage = { path = "crates/stage" }
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd", target_os = "macos", target_os = "windows"))'.dependencies]
 getrandom = "0.3.4"

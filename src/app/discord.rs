@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
 mod bridge;
+mod stage;
 use super::cloud::Ask;
 
 const DEVELOPERS: &str = "https://discord.com/developers/applications";
@@ -659,6 +660,12 @@ impl HoneydewApp {
         for ask in asked {
             if ask == Ask::Plugins {
                 self.discord.told = None;
+            }
+            if let Ask::Window { uid } = &ask {
+                if let Some(bridge) = &self.discord.bridge {
+                    bridge.stage.open(crate::plugins::opening(uid));
+                }
+                continue;
             }
             // The plugin's window is on the Mac, not where the browser is.
             if !matches!(ask, Ask::One { .. }) {

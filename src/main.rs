@@ -15,6 +15,11 @@ fn main() -> eframe::Result {
         if args.first().map(String::as_str) == Some(honeydew::plugins::mapping::ARG) {
             honeydew::plugins::mapping::child_main(&args[1..]);
         }
+        // A plugin whose window the phone is looking at.
+        #[cfg(target_os = "macos")]
+        if args.first().map(String::as_str) == Some(honeydew_stage::host::ARG) {
+            honeydew_stage::child_main(&args[1..]);
+        }
     }
     #[cfg(target_os = "ios")]
     honeydew::ios::start();

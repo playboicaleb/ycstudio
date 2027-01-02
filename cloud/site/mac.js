@@ -80,6 +80,8 @@ globalThis.ycMacPlugins = (() => {
       s.close();
     }
     const alone = (p) => (side && p && tools.one?.() ? `<button class="pn-side grow" data-do="single" data-uid="${esc(p.uid)}">Mapear un preset individual</button>` : "");
+    // Its own window, on the phone (mac-window.js); in the Mac app it is a click away.
+    const windowed = (p) => (side ? "" : `<button class="pn-side grow" data-do="window" data-uid="${esc(p.uid)}">Abrir su ventana</button>`);
     function look(p) {
       [asked, cats, says, query, lone] = [p, null, "", "", null];
       picked.clear();
@@ -105,7 +107,7 @@ globalThis.ycMacPlugins = (() => {
       const told = says ? note(says) : "";
       if (!mac.here) { s.body.innerHTML = told + note("Buscando tu Mac… Tiene que estar prendida, con YC Studio abierto."); return; }
       if (recording) return under(told);
-      if (asked) return cats ? categories() : void (s.body.innerHTML = note(`Abriendo «${asked.name}» en la Mac para ver sus categorías…`));
+      if (asked) return cats ? categories() : void (s.body.innerHTML = note(`Abriendo «${asked.name}» en la Mac para ver sus categorías…`), s.foot(windowed(asked)));
       if (!list) { s.body.innerHTML = told + note("Pidiendo la lista…"); return; }
       if (!list.length) { s.body.innerHTML = told + note("Tu Mac no tiene instrumentos, o todavía los está buscando."); return; }
       s.body.innerHTML = `${told}${lone ? `<p>${alone(lone)}</p>` : ""}${find("Buscar plugin")}<div class="rows"></div>`;
@@ -161,7 +163,7 @@ globalThis.ycMacPlugins = (() => {
       };
       const foot = () => {
         const n = picked.size;
-        s.foot(`<div class="mc-foot"><button class="pn-main grow" data-do="record" ${n ? "" : "disabled"}>${n ? `Mapear ${n} ${n === 1 ? "categoría" : "categorías"}` : "Marca al menos una"}</button>${alone(asked)}</div>`);
+        s.foot(`<div class="mc-foot"><button class="pn-main grow" data-do="record" ${n ? "" : "disabled"}>${n ? `Mapear ${n} ${n === 1 ? "categoría" : "categorías"}` : "Marca al menos una"}</button>${windowed(asked)}${alone(asked)}</div>`);
       };
       s.rows = rows;
       if (cats.length > 8) typed(rows);
@@ -187,6 +189,12 @@ globalThis.ycMacPlugins = (() => {
       const id = b.dataset.id;
       if (what === "look") return look(list.find((p) => p.uid === b.dataset.uid));
       if (what === "single") return single(list.find((p) => p.uid === b.dataset.uid));
+      if (what === "window") {
+        const p = list.find((x) => x.uid === b.dataset.uid);
+        s.close();
+        ycMacWindow.replaced = () => tools.toast("Se conectó desde otra pestaña u otro teléfono.");
+        return ycMacWindow.open(p);
+      }
       if (what === "stop") return mac.send({ do: "stop-recording" });
       if (what === "record") {
         const categories = [...picked];

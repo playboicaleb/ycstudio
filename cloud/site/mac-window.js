@@ -1,0 +1,262 @@
+// A plugin's own window, from the user's Mac (`ycMacWindow`): the Mac sends what changes of it and what it plays, and
+// the fingers go back (src/app/discord/stage.rs, crates/stage/src/wire.rs). It goes over the page; the Mac's own screen
+// shows nothing of it.
+globalThis.ycMacWindow = (() => {
+  const PICTURE = 1, SOUND = 2;
+  const svg = (d) => `<svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
+  const CSS = `#mw { position: fixed; inset: 0; z-index: 60; background: #0f1013; color: #f2f4f7; display: flex; flex-direction: column; font: 16px/1.3 Inter, system-ui, sans-serif; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+      padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+    #mw header { display: flex; align-items: center; gap: 12px; padding: 12px 14px; } #mw header div { flex: 1; min-width: 0; } #mw b { display: block; font-size: 18px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    #mw small { color: #9aa3b2; font-size: 13.5px; } #mw small.on { color: #4fd88a; }
+    #mw button { font: inherit; color: inherit; border: 0; border-radius: 22px; background: #232730; min-width: 44px; height: 44px; display: grid; place-items: center; padding: 0 11px; }
+    #mw .view { flex: 1; min-height: 0; position: relative; overflow: hidden; background: #050608; display: grid; place-items: center; } #mw canvas { transform-origin: 0 0; position: absolute; left: 0; top: 0; }
+    #mw .view p { color: #9aa3b2; padding: 24px; text-align: center; margin: 0; }
+    #mw .keys { height: 120px; display: flex; position: relative; margin: 10px 14px 12px; } #mw .keys i { flex: 1; margin: 0 1px; background: #f2f4f7; border-radius: 0 0 6px 6px; } #mw .keys i.black { position: absolute; top: 0; height: 62%; background: #16181d; margin: 0; } #mw .keys i.on { background: #ff8da0; }
+    #mw input { position: absolute; opacity: 0; left: 0; top: 0; width: 1px; height: 1px; font-size: 16px; }
+    @media (orientation: landscape) and (max-height: 500px) { #mw { flex-direction: row; } #mw header { flex-direction: column; padding: 10px; } #mw header div { display: none; } #mw .keys { display: none; } }`;
+  let root = null, close = () => {};
+
+  // The Mac's sound: each block goes after the last, a little ahead so that the network's hiccups are not heard.
+  function player() {
+    const ctx = new (globalThis.AudioContext ?? globalThis.webkitAudioContext)({ latencyHint: "interactive" });
+    let next = 0;
+    return {
+      wake: () => ctx.state !== "running" && ctx.resume().catch(() => {}),
+      play(bytes) {
+        const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+        const frames = (bytes.byteLength - 4) >> 2;
+        const block = ctx.createBuffer(2, frames, view.getUint32(0, true));
+        for (const side of [0, 1]) {
+          const to = block.getChannelData(side);
+          for (let i = 0; i < frames; i++) to[i] = view.getInt16(4 + i * 4 + side * 2, true) / 32768;
+        }
+        // Late: start again a little ahead. Far ahead: a stall let go all at once, which would stay as a delay.
+        if (next < ctx.currentTime + 0.005) next = ctx.currentTime + 0.08;
+        else if (next > ctx.currentTime + 0.4) return;
+        const from = ctx.createBufferSource();
+        from.buffer = block;
+        from.connect(ctx.destination);
+        from.start(next);
+        next += block.duration;
+      },
+      end: () => ctx.close().catch(() => {}),
+    };
+  }
+
+  // `plugin`: { uid, name }. To be called from a touch, or an iPhone plays nothing.
+  function open(plugin, mac = ycMac) {
+    close();
+    if (!document.getElementById("mw-css")) document.head.append(Object.assign(document.createElement("style"), { id: "mw-css", textContent: CSS }));
+    root = document.createElement("div");
+    root.id = "mw";
+    root.setAttribute("role", "dialog");
+    root.innerHTML = `<header><button data-do="close" aria-label="Cerrar">${svg('<path d="M6 6l12 12M18 6L6 18"/>')}</button><div><b></b><small></small></div><button data-do="whole" aria-label="Ver toda la ventana">${svg('<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>')}</button><button data-do="type" aria-label="Escribir">${svg('<path d="M3 6h18v12H3zM7 10h.01M12 10h.01M17 10h.01M8 14h8"/>')}</button></header><div class="view"><p></p></div><div class="keys" aria-label="Teclado"></div><input autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" aria-label="Escribir en el plugin">`;
+    for (const type of ["keydown", "keyup", "keypress", "paste", "touchstart", "touchend", "touchmove", "pointerdown", "pointerup", "pointermove", "mousedown", "mouseup", "wheel"]) root.addEventListener(type, (e) => e.stopPropagation());
+    document.body.append(root);
+    const here = root;
+    const $ = (s) => here.querySelector(s);
+    const view = $(".view"), canvas = document.createElement("canvas"), pen = canvas.getContext("2d");
+    $("b").textContent = plugin.name;
+    const sound = player();
+    let waiting = 0, asked = false, ended = false, shown = 0, partly = null;
+    let zoom = 1, left = 0, top = 0; // of the picture, over the size at which it fits
+    const tell = (text, on = false) => { $("small").textContent = text; $("small").className = on ? "on" : ""; };
+    const words = (text) => { const p = $(".view p"); if (p) p.textContent = text; tell(text); };
+    const order = (...orders) => mac.send({ window: orders });
+
+    const fit = () => Math.min(view.clientWidth / canvas.width, view.clientHeight / canvas.height) || 1;
+    function place() {
+      if (!canvas.width) return;
+      const size = fit() * zoom;
+      const [w, h] = [canvas.width * size, canvas.height * size];
+      const keep = (at, has, room) => (has <= room ? (room - has) / 2 : Math.min(0, Math.max(room - has, at)));
+      left = keep(left, w, view.clientWidth);
+      top = keep(top, h, view.clientHeight);
+      canvas.style.transform = `translate(${left}px, ${top}px) scale(${size})`;
+    }
+    const resized = new ResizeObserver(place);
+    resized.observe(view);
+
+    // One picture at a time, in their order: each is a part of the window over the last.
+    let drawing = Promise.resolve();
+    function picture(bytes) {
+      const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      const [number, part, of] = [v.getUint32(0, true), v.getUint8(4), v.getUint8(5)];
+      if (partly?.number !== number) partly = { number, parts: [] };
+      partly.parts[part] = bytes.subarray(18);
+      if (partly.parts.filter(Boolean).length < of) return;
+      const [x, y, , , w, h] = [0, 1, 2, 3, 4, 5].map((i) => v.getUint16(6 + i * 2, true));
+      const jpeg = new Blob(partly.parts, { type: "image/jpeg" });
+      partly = null;
+      drawing = drawing.then(async () => {
+        try {
+          const image = await createImageBitmap(jpeg);
+          if (canvas.width !== w || canvas.height !== h) {
+            // Kept under what comes: a menu that sticks out of the window makes it bigger.
+            [canvas.width, canvas.height] = [w, h];
+            place();
+          }
+          pen.drawImage(image, x, y);
+          image.close();
+          if (!shown) { $(".view p")?.remove(); view.append(canvas); place(); tell("Desde tu Mac, en vivo", true); }
+          shown = number;
+        } catch {}
+        order({ seen: number });
+      });
+    }
+
+    const at = (e) => {
+      const box = canvas.getBoundingClientRect();
+      const part = (n) => Math.min(1, Math.max(0, n));
+      return [part((e.clientX - box.left) / box.width), part((e.clientY - box.top) / box.height)];
+    };
+    // One finger is the mouse; two move and enlarge the picture, or scroll what is under them when it all shows.
+    const fingers = new Map();
+    let pressed = null, two = null, moved = null, tick = 0;
+    const middle = () => {
+      const [a, b] = [...fingers.values()];
+      return { x: (a.clientX + b.clientX) / 2, y: (a.clientY + b.clientY) / 2, apart: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY) };
+    };
+    const press = () => { if (pressed && !pressed.down) { pressed.down = true; order({ down: pressed.at }); } };
+    view.addEventListener("pointerdown", (e) => {
+      e.preventDefault();
+      sound.wake();
+      if (!shown || fingers.size > 1) return;
+      view.setPointerCapture(e.pointerId);
+      fingers.set(e.pointerId, e);
+      if (fingers.size === 2) {
+        if (pressed) { clearTimeout(pressed.timer); if (pressed.down) order({ up: pressed.at }); pressed = null; }
+        two = { ...middle(), zoom, left, top, way: null };
+        return;
+      }
+      // A moment, in case it is the first of two.
+      pressed = { at: at(e), x: e.clientX, y: e.clientY, down: false, timer: setTimeout(press, e.pointerType === "touch" ? 60 : 0) };
+    });
+    view.addEventListener("pointermove", (e) => {
+      if (!fingers.has(e.pointerId)) return;
+      fingers.set(e.pointerId, e);
+      if (two && fingers.size === 2) {
+        const now = middle();
+        const box = view.getBoundingClientRect();
+        const pinch = Math.abs(now.apart - two.apart);
+        const slid = Math.hypot(now.x - two.x, now.y - two.y);
+        two.way ??= pinch > 14 ? "zoom" : slid > 10 ? (zoom > 1.01 ? "zoom" : "wheel") : null;
+        if (two.way === "wheel") {
+          const [dx, dy] = [now.x - (two.wx ?? two.x), now.y - (two.wy ?? two.y)];
+          if (Math.hypot(dx, dy) < 8) return;
+          [two.wx, two.wy] = [now.x, now.y];
+          order({ wheel: [...at({ clientX: two.x, clientY: two.y }), -dy / 8, -dx / 8] });
+        } else if (two.way) {
+          zoom = Math.min(6, Math.max(1, (two.zoom * now.apart) / two.apart));
+          const grown = zoom / two.zoom;
+          left = now.x - box.left - (two.x - box.left - two.left) * grown;
+          top = now.y - box.top - (two.y - box.top - two.top) * grown;
+          place();
+        }
+        return;
+      }
+      if (!pressed) return;
+      if (!pressed.down && Math.hypot(e.clientX - pressed.x, e.clientY - pressed.y) > 4) { clearTimeout(pressed.timer); press(); }
+      pressed.at = pressed.down ? at(e) : pressed.at;
+      if (!pressed.down) return;
+      moved = pressed.at;
+      // At the Mac's own pace, not the screen's.
+      tick ||= setTimeout(() => { tick = 0; if (moved && pressed) order({ drag: moved }); moved = null; }, 25);
+    });
+    const lift = (e) => {
+      if (!fingers.delete(e.pointerId)) return;
+      if (two) { if (!fingers.size) two = null; return; }
+      if (!pressed) return;
+      clearTimeout(pressed.timer);
+      press();
+      if (moved) order({ drag: moved });
+      order({ up: pressed.at });
+      pressed = moved = null;
+    };
+    view.addEventListener("pointerup", lift);
+    view.addEventListener("pointercancel", lift);
+    view.addEventListener("wheel", (e) => { e.preventDefault(); if (shown) order({ wheel: [...at(e), e.deltaY / 20, e.deltaX / 20] }); }, { passive: false });
+
+    // Ten white keys from C4.
+    const keys = $(".keys"), WHITE = 10, black = [1, 3, 6, 8, 10], sounding = new Map();
+    for (let key = 60, white = 0; white < WHITE; key++) {
+      const is = black.includes(key % 12);
+      const el = Object.assign(document.createElement("i"), { className: is ? "black" : "" });
+      el.dataset.key = key;
+      if (is) el.style.cssText = `left: ${((white - 0.3) * 100) / WHITE}%; width: ${60 / WHITE}%`;
+      else white++;
+      keys.append(el);
+    }
+    const hit = (e) => document.elementFromPoint(e.clientX, e.clientY)?.closest?.("#mw .keys i");
+    function hold(id, el) {
+      const was = sounding.get(id);
+      if (was === el) return;
+      if (was) { was.classList.remove("on"); order({ note: [Number(was.dataset.key), 0] }); }
+      if (el) { el.classList.add("on"); order({ note: [Number(el.dataset.key), 0.8] }); sounding.set(id, el); } else sounding.delete(id);
+    }
+    keys.addEventListener("pointerdown", (e) => { e.preventDefault(); sound.wake(); keys.setPointerCapture(e.pointerId); hold(e.pointerId, hit(e)); });
+    keys.addEventListener("pointermove", (e) => sounding.has(e.pointerId) && hold(e.pointerId, hit(e) ?? sounding.get(e.pointerId)));
+    for (const type of ["pointerup", "pointercancel"]) keys.addEventListener(type, (e) => hold(e.pointerId, null));
+
+    const input = $("input");
+    input.addEventListener("beforeinput", (e) => {
+      e.preventDefault();
+      const text = e.inputType.startsWith("delete") ? "\b" : e.inputType === "insertLineBreak" ? "\n" : (e.data ?? e.dataTransfer?.getData("text/plain"));
+      if (text) order({ text });
+    });
+    // Something to delete, or an empty field says nothing of that key.
+    input.value = " ";
+    input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); order({ text: "\n" }); } });
+    here.addEventListener("click", (e) => {
+      const what = e.target.closest("[data-do]")?.dataset.do;
+      if (what === "close") close();
+      if (what === "whole") { zoom = 1; place(); }
+      if (what === "type") input.focus();
+    });
+
+    const late = (ms, text) => { clearTimeout(waiting); waiting = setTimeout(() => words(text), ms); };
+    close = () => {
+      if (ended) return;
+      ended = true;
+      clearTimeout(waiting);
+      clearTimeout(tick);
+      resized.disconnect();
+      mac.send({ do: "window-close" });
+      mac.close();
+      sound.end();
+      here.remove();
+      if (root === here) root = null;
+    };
+    words("Buscando tu Mac…");
+    late(8000, "Tu Mac no aparece. Tiene que estar prendida, con YC Studio abierto.");
+    mac.open({
+      here(on) {
+        if (ended) return;
+        if (!on) return shown ? tell("Se perdió la conexión. Volviendo…") : undefined;
+        // Back from another network: the window is still there.
+        if (asked && shown) return tell("Desde tu Mac, en vivo", true);
+        asked = true;
+        words(`Abriendo ${plugin.name} en tu Mac…`);
+        late(25_000, "Está tardando mucho. Actualiza YC Studio en la Mac y prueba otra vez.");
+        mac.send({ do: "window", uid: plugin.uid });
+      },
+      said(message) {
+        if (ended || !message.stage) return;
+        clearTimeout(waiting);
+        if (message.stage.failed != null) {
+          shown = 0;
+          canvas.remove();
+          if (!$(".view p")) view.append(document.createElement("p"));
+          words(message.stage.failed || "La Mac no pudo abrir ese plugin.");
+        } else if (message.stage.open) keys.hidden = !message.stage.open.instrument;
+      },
+      bytes(message) {
+        if (ended) return;
+        if (message[0] === PICTURE) picture(message.subarray(1));
+        else if (message[0] === SOUND) sound.play(message.subarray(1));
+      },
+      replaced() { if (!ended) { close(); globalThis.ycMacWindow.replaced?.(); } },
+    });
+  }
+  return { open, close: () => close(), get isOpen() { return !!root; } };
+})();

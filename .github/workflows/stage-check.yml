@@ -1,18 +1,18 @@
 # Whether a plugin's window can be seen and touched from elsewhere with nothing of it on the Mac's screen
-# (crates/stage), with open-source plugins. It publishes nothing but its pictures, as an artifact.
+# (crates/stage), with open-source plugins. It publishes nothing but its pictures, on the branch stage-shots.
 name: Stage check
 on:
   push:
     branches: [mac-desde-el-celular]
     paths: ["crates/stage/**", ".github/workflows/stage-check.yml"]
 permissions:
-  contents: read
+  contents: write
 concurrency:
   group: stage-check
   cancel-in-progress: true
 jobs:
   check:
-    strategy: { fail-fast: false, matrix: { os: [macos-15, macos-26] } }
+    strategy: { fail-fast: false, matrix: { os: [macos-26, macos-15] } }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
@@ -40,8 +40,13 @@ jobs:
           find plugins \( -name 'Dexed.vst3' -o -name 'Surge XT.vst3' \) -prune -print | sort -u | while read -r p; do
             n=$(basename "$p" .vst3 | tr ' ' '-'); mkdir -p "shots/$n"
             xattr -cr "$p" 2>/dev/null || true
-            (/usr/bin/time -l target/release/ycstage "$p" "shots/$n" 0.5 0.03 0.5 0.03 0.3 0.5 0.3 0.4 0.1 0.97 0.1 0.97 2>&1 & pid=$!; (sleep 60; kill $pid 2>/dev/null) & wait $pid) < /dev/null | tee "shots/$n/log.txt" | head -60
+            (/usr/bin/time -l target/release/ycstage "$p" "shots/$n" 0.5 0.03 0.5 0.03 0.3 0.5 0.3 0.4 0.1 0.97 0.1 0.97 2>&1 & pid=$!; (sleep 90; kill $pid 2>/dev/null) & wait $pid) < /dev/null | tee "shots/$n/log.txt" | head -90 || true
           done
       - if: always()
-        uses: actions/upload-artifact@v4
-        with: { name: "shots-${{ matrix.os }}", path: shots }
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          cd shots
+          for f in $(find . -name '*.png'); do sips -Z 1400 -s format jpeg "$f" --out "${f%.png}.jpg" >/dev/null; rm "$f"; done
+          git init -q -b "stage-shots-${{ matrix.os }}" && git add -A
+          git -c user.name=ci -c user.email=ci@localhost commit -qm "${{ github.sha }}"
+          git push -qf "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY" "stage-shots-${{ matrix.os }}"

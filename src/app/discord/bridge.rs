@@ -1,6 +1,7 @@
 //! The studio in a browser to this Mac's bot. A browser can't join Discord's voice, so its page sends the sound here
 //! through a relay (cloud/discord-relay), and the bot plays it. While the app is open and was ever paired, a thread
 //! keeps a connection to the relay's room of the two; it asks nothing of the window, which may be hidden.
+use super::stage::{Out, Stage};
 use super::{Ask, Bot, Room, Status, load_secret, store_secret};
 use eframe::egui;
 use futures_util::{SinkExt, StreamExt};
@@ -33,6 +34,8 @@ type Code = Arc<Mutex<Option<Result<String, String>>>>;
 pub(super) struct Bridge {
     code: Code,
     desk: Arc<Mutex<Desk>>,
+    /// The plugin's window the browser looks at.
+    pub(super) stage: Arc<Stage>,
     /// Dropped with the bridge, which ends its thread.
     _alive: oneshot::Sender<()>,
 }
@@ -54,6 +57,8 @@ impl Bridge {
         let (ctx, bot) = (ctx.clone(), bot.clone());
         let desk = Arc::new(Mutex::new(Desk::default()));
         let window = desk.clone();
+        let (stage, mut out) = Stage::new();
+        let shown = stage.clone();
         std::thread::spawn(move || {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -61,7 +66,7 @@ impl Bridge {
             let Ok(runtime) = runtime else { return };
             runtime.block_on(async {
                 tokio::select! {
-                    () = keep(&url, &ctx, &bot, &window) => {}
+                    () = keep(&url, &ctx, &bot, &window, &shown, &mut out) => {}
                     _ = &mut ended => {}
                 }
             });
@@ -69,6 +74,7 @@ impl Bridge {
         Self {
             code: Code::default(),
             desk,
+            stage,
             _alive: alive,
         }
     }
@@ -131,13 +137,23 @@ fn offer(key: &str) -> Option<String> {
 }
 
 /// Stays in the room, coming back whenever the connection drops.
-async fn keep(url: &str, ctx: &egui::Context, bot: &Arc<Bot>, desk: &Mutex<Desk>) {
+async fn keep(
+    url: &str,
+    ctx: &egui::Context,
+    bot: &Arc<Bot>,
+    desk: &Mutex<Desk>,
+    stage: &Stage,
+    out: &mut Out,
+) {
     let mut wait = 2;
     // Whether the bot is at the browser's sound, and since when the browser is away.
     let mut guest = Guest::default();
     loop {
         let start = Instant::now();
-        let replaced = matches!(serve(url, ctx, bot, desk, &mut guest).await, Ok(true));
+        let replaced = matches!(
+            serve(url, ctx, bot, desk, (stage, &mut *out), &mut guest).await,
+            Ok(true)
+        );
         guest.away.get_or_insert_with(Instant::now);
         // Another copy of the app took the place: leave it a good while, or the two would take turns.
         wait = match () {
@@ -149,6 +165,7 @@ async fn keep(url: &str, ctx: &egui::Context, bot: &Arc<Bot>, desk: &Mutex<Desk>
         while Instant::now() < until {
             tokio::time::sleep(Duration::from_secs(1)).await;
             guest.end_if_gone(bot);
+            stage.close_if_gone(guest.away);
         }
     }
 }
@@ -174,6 +191,7 @@ async fn serve(
     ctx: &egui::Context,
     bot: &Arc<Bot>,
     desk: &Mutex<Desk>,
+    (stage, out): (&Stage, &mut Out),
     guest: &mut Guest,
 ) -> Result<bool, Error> {
     let (socket, _) = tokio_tungstenite::connect_async(url).await?;
@@ -198,6 +216,9 @@ async fn serve(
                             Some(false) => guest.away = Some(Instant::now()),
                             None => {}
                         }
+                        if let Some(orders) = said["window"].as_array() {
+                            stage.orders(orders);
+                        }
                         if let Some(order) = said["do"].as_str() {
                             guest.away = None;
                             match Ask::read(&said) {
@@ -207,7 +228,7 @@ async fn serve(
                                 }
                                 None => {
                                     told = None;
-                                    obey(order, &said, ctx, bot, guest);
+                                    obey(order, &said, ctx, bot, stage, guest);
                                 }
                             }
                         }
@@ -220,8 +241,14 @@ async fn serve(
                     None => return Ok(false),
                 }
             }
+            Some(shown) = out.recv() => {
+                if guest.away.is_none() {
+                    send.send(shown).await?;
+                }
+            }
             _ = tick.tick() => {
                 guest.end_if_gone(bot);
+                stage.close_if_gone(guest.away);
                 // A sleep or another network can leave a dead connection that never says so.
                 if heard.elapsed() > Duration::from_secs(75) {
                     return Ok(false);
@@ -251,8 +278,16 @@ async fn serve(
 }
 
 /// What the browser asks of the bot.
-fn obey(order: &str, said: &Value, ctx: &egui::Context, bot: &Arc<Bot>, guest: &mut Guest) {
+fn obey(
+    order: &str,
+    said: &Value,
+    ctx: &egui::Context,
+    bot: &Arc<Bot>,
+    stage: &Stage,
+    guest: &mut Guest,
+) {
     match order {
+        "window-close" => stage.close(),
         // Asked again by a browser that came back: it is told how things stand.
         "start" if guest.playing && bot.busy() => {}
         "start" => {

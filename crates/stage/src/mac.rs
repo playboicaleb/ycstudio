@@ -485,6 +485,46 @@ impl Stage {
         }
     }
 
+    /// Types `text` into the window in front.
+    pub fn write(&self, text: &str) {
+        let windows = self.windows();
+        let Some(window) = windows.first() else {
+            return;
+        };
+        let app = NSApplication::sharedApplication(self.main);
+        let none = std::ptr::null_mut::<AnyObject>();
+        for c in text.chars() {
+            // The keys that plugins know by their place on the keyboard.
+            let (c, code) = match c {
+                '\n' => ('\r', 36u16),
+                '\u{8}' => ('\u{7f}', 51),
+                '\u{1b}' => (c, 53),
+                _ => (c, 0),
+            };
+            let typed = NSString::from_str(c.encode_utf8(&mut [0; 4]));
+            for kind in [NSEventType::KeyDown, NSEventType::KeyUp] {
+                let event: Option<Retained<NSEvent>> = unsafe {
+                    msg_send![
+                        NSEvent::class(),
+                        keyEventWithType: kind,
+                        location: NSPoint::ZERO,
+                        modifierFlags: NSEventModifierFlags::empty(),
+                        timestamp: now(),
+                        windowNumber: window.windowNumber(),
+                        context: none,
+                        characters: &*typed,
+                        charactersIgnoringModifiers: &*typed,
+                        isARepeat: false,
+                        keyCode: code
+                    ]
+                };
+                if let Some(event) = event {
+                    app.postEvent_atStart(&event, false);
+                }
+            }
+        }
+    }
+
     /// A finger at `(x, y)`, each 0 to 1 of the last picture from its top left.
     pub fn mouse(&self, what: &Mouse, x: f64, y: f64) {
         let area = self.shown.get();
@@ -549,6 +589,46 @@ impl Stage {
             // Queued, not sent: a knob that follows the finger reads the queue itself.
             NSApplication::sharedApplication(self.main).postEvent_atStart(&event, false);
         }
+    }
+}
+
+/// Calls `what` on the main thread every `time`, also from inside the loops AppKit runs for a menu or a held knob.
+pub fn every(time: Duration, what: impl FnMut() + 'static) {
+    type Call = Box<dyn FnMut()>;
+    extern "C" fn call(_: *const c_void, what: *mut c_void) {
+        // SAFETY: the box `every` left, on the thread it was made on; a call does not run another.
+        let what = unsafe { &mut *what.cast::<Call>() };
+        autoreleasepool(|_| what());
+    }
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        static kCFRunLoopCommonModes: *const c_void;
+        fn CFAbsoluteTimeGetCurrent() -> f64;
+        fn CFRunLoopGetMain() -> *const c_void;
+        fn CFRunLoopAddTimer(at: *const c_void, timer: *const c_void, mode: *const c_void);
+        fn CFRunLoopTimerCreate(
+            alloc: *const c_void,
+            first: f64,
+            every: f64,
+            flags: u64,
+            order: isize,
+            call: extern "C" fn(*const c_void, *mut c_void),
+            context: *const [*mut c_void; 5],
+        ) -> *const c_void;
+    }
+    let what: *mut Call = Box::into_raw(Box::new(Box::new(what)));
+    let none = std::ptr::null_mut();
+    unsafe {
+        let timer = CFRunLoopTimerCreate(
+            std::ptr::null(),
+            CFAbsoluteTimeGetCurrent(),
+            time.as_secs_f64(),
+            0,
+            0,
+            call,
+            &[none, what.cast(), none, none, none],
+        );
+        CFRunLoopAddTimer(CFRunLoopGetMain(), timer, kCFRunLoopCommonModes);
     }
 }
 
