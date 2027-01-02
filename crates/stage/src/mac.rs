@@ -143,6 +143,13 @@ unsafe extern "C-unwind" fn window_at(_: &AnyObject, _: Sel, at: NSPoint, below:
     let mut under = all.iter().skip(from.map_or(0, |i| i + 1));
     (under.find(|w| has(w.frame(), at))).map_or(0, |w| w.windowNumber())
 }
+/// A window on no screen gets no beat to draw at in JUCE, which follows the display of its window's screen.
+unsafe extern "C-unwind" fn screen(_: &AnyObject, _: Sel) -> *mut AnyObject {
+    unsafe {
+        let all: *mut AnyObject = msg_send![objc2::class!(NSScreen), screens];
+        msg_send![all, firstObject]
+    }
+}
 unsafe extern "C-unwind" fn nothing(_: &AnyObject, _: Sel) {}
 unsafe extern "C-unwind" fn nothing_with(_: &AnyObject, _: Sel, _: usize) {}
 /// NSModalResponseCancel: a file dialog is another program's window, which would come up on the Mac's screen.
@@ -212,6 +219,10 @@ fn keep_under() {
     );
     replace(app, sel!(activate), imp!(nothing, Plain));
     type Point = unsafe extern "C-unwind" fn(&AnyObject, Sel) -> NSPoint;
+    type Object = unsafe extern "C-unwind" fn(&AnyObject, Sel) -> *mut AnyObject;
+    if std::env::var_os("YCSTAGE_EDGE").is_none() {
+        replace(window, sel!(screen), imp!(screen, Object));
+    }
     type Find = unsafe extern "C-unwind" fn(&AnyObject, Sel, NSPoint, isize) -> isize;
     replace(
         window,
@@ -416,6 +427,10 @@ impl Stage {
         let size = NSSize::new(f64::from(w.max(1)) / scale, f64::from(h.max(1)) / scale);
         if self.view.frame().size != size {
             self.window.setContentSize(size);
+            // For the tries: a point of it on the screen.
+            if std::env::var_os("YCSTAGE_EDGE").is_some() {
+                (self.window).setFrameOrigin(NSPoint::new(1. - size.width, AWAY.y));
+            }
         }
     }
 
