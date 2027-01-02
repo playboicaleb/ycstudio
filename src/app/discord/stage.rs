@@ -4,6 +4,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use honeydew_stage::host::Window;
 use honeydew_stage::wire::{self, Said};
 use serde_json::{Value, json};
@@ -16,16 +17,36 @@ use super::lock;
 /// A phone that changes networks, or whose page was covered a moment, finds its window as it was.
 const GONE: Duration = Duration::from_secs(30);
 
+/// The relay takes no message over 64 KB: longer text goes in parts of this.
+const PART: usize = 40 * 1024;
+/// No plugin's state is near it.
+const MOST: usize = 64 * 1024 * 1024;
+
 /// What goes to the phone.
 pub(super) type Out = UnboundedReceiver<Message>;
 
 pub(super) struct Stage {
     window: Mutex<Option<Window>>,
     out: UnboundedSender<Message>,
+    /// The state of a song's plugin, in base64, as it comes ([`PART`]).
+    parts: Mutex<String>,
 }
 
 fn said(what: &Value) -> Message {
     json!({ "stage": what }).to_string().into()
+}
+
+/// What the window's process says, in messages the relay takes.
+fn spoken(bytes: &[u8]) -> Vec<Message> {
+    let text = String::from_utf8_lossy(bytes);
+    if text.len() < PART {
+        return vec![said(&serde_json::from_str(&text).unwrap_or_default())];
+    }
+    // ASCII but for what a plugin is called, which is short.
+    let all: Vec<char> = text.chars().collect();
+    let part = |p: &[char]| said(&json!({ "part": p.iter().collect::<String>() }));
+    let parts = all.chunks(PART).map(part);
+    parts.chain([said(&json!({ "whole": true }))]).collect()
 }
 
 impl Stage {
@@ -34,21 +55,19 @@ impl Stage {
         let stage = Self {
             window: Mutex::default(),
             out,
+            parts: Mutex::default(),
         };
         (Arc::new(stage), go)
     }
 
     /// Opens the plugin the page asked for in place of the last one.
-    pub(super) fn open(
-        self: &Arc<Self>,
-        plugin: Result<(crate::plugins::mapping::Open, String, String), String>,
-    ) {
+    pub(super) fn open(self: &Arc<Self>, plugin: Result<crate::plugins::mapping::Open, String>) {
         self.close();
         let stage = self.clone();
         // It waits for the process to answer.
         std::thread::spawn(move || {
             let out = stage.out.clone();
-            let opened = plugin.and_then(|(open, ..)| {
+            let opened = plugin.and_then(|open| {
                 if !cfg!(target_os = "macos") {
                     return Err("Por ahora solo en la Mac".into());
                 }
@@ -60,15 +79,15 @@ impl Stage {
                     state: open.state,
                 };
                 Window::open(&program, &open, move |kind, bytes| {
-                    let message = match kind {
-                        wire::JSON => said(&serde_json::from_slice(&bytes).unwrap_or_default()),
+                    let messages = match kind {
+                        wire::JSON => spoken(&bytes),
                         _ => {
                             let mut message = vec![kind];
                             message.extend(bytes);
-                            message.into()
+                            vec![message.into()]
                         }
                     };
-                    out.send(message).is_ok()
+                    messages.into_iter().all(|m| out.send(m).is_ok())
                 })
             });
             match opened {
@@ -78,6 +97,23 @@ impl Stage {
                 }
             }
         });
+    }
+
+    /// A part of the state that the next window opens in.
+    pub(super) fn part(&self, part: &str, first: bool) {
+        let mut parts = lock(&self.parts);
+        if first {
+            parts.clear();
+        }
+        if parts.len() + part.len() < MOST {
+            parts.push_str(part);
+        }
+    }
+
+    /// The state that came.
+    pub(super) fn sent(&self) -> Vec<u8> {
+        let parts = std::mem::take(&mut *lock(&self.parts));
+        STANDARD.decode(parts).unwrap_or_default()
     }
 
     pub(super) fn orders(&self, orders: &[Value]) {
@@ -96,6 +132,45 @@ impl Stage {
     pub(super) fn close_if_gone(&self, away: Option<Instant>) {
         if away.is_some_and(|at| at.elapsed() > GONE) {
             self.close();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What a phone puts together of messages that the relay takes.
+    fn heard(bytes: &[u8]) -> Value {
+        let mut long = String::new();
+        for message in spoken(bytes) {
+            let text = message.into_text().unwrap();
+            assert!(text.len() < 64 * 1024);
+            let stage = serde_json::from_str::<Value>(&text).unwrap()["stage"].clone();
+            match stage["part"].as_str() {
+                Some(part) => long.push_str(part),
+                None if stage["whole"] == true => return serde_json::from_str(&long).unwrap(),
+                None => return stage,
+            }
+        }
+        unreachable!()
+    }
+
+    #[test]
+    fn a_state_of_any_size_goes_and_comes() {
+        for size in [3, 300_000] {
+            let state = STANDARD.encode(vec![7u8; size]);
+            let kept = json!({ "kept": { "state": state, "params": [[1, 0.5]] } });
+            assert_eq!(heard(kept.to_string().as_bytes()), kept);
+
+            let (stage, _out) = Stage::new();
+            // One that was cut short does not go in the next.
+            stage.part("AAAA", true);
+            for (i, part) in state.as_bytes().chunks(PART).enumerate() {
+                stage.part(std::str::from_utf8(part).unwrap(), i == 0);
+            }
+            assert_eq!(stage.sent(), vec![7u8; size]);
+            assert!(stage.sent().is_empty());
         }
     }
 }

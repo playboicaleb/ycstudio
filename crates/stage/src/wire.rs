@@ -41,14 +41,24 @@ pub enum Order {
     Note(u8, f32),
     /// The newest picture the phone has: the next waits for it, so none pile up on a slow network.
     Seen(u32),
+    /// What the plugin is at now is asked for ([`Said::Kept`]).
+    Keep,
 }
 
 /// What the process says of itself, in `stage`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Said {
-    Open { name: String, instrument: bool },
+    Open {
+        name: String,
+        instrument: bool,
+    },
     Failed(String),
+    /// Its state, in base64, and what each of its params stands at, by the plugin's own id.
+    Kept {
+        state: String,
+        params: Vec<(u32, f32)>,
+    },
 }
 
 pub fn send(to: &mut impl Write, kind: u8, bytes: &[u8]) -> Result<()> {
@@ -112,6 +122,7 @@ mod tests {
         );
         assert_eq!(read(r#"{"note":[60,0.8]}"#), Order::Note(60, 0.8));
         assert_eq!(read(r#"{"seen":7}"#), Order::Seen(7));
+        assert_eq!(read(r#""keep""#), Order::Keep);
         assert_eq!(read(r#"{"text":"a"}"#), Order::Text("a".into()));
     }
 

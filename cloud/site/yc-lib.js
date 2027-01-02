@@ -432,7 +432,11 @@ const ycMac = (() => {
   const RELAY = "yc-discord.demenciaemail.workers.dev";
   const KEY = "yc-discord-room";
   let socket = null;
-  let hooks = null; // while a page wants the Mac: { here(on), said(message), replaced() }
+  // Who wants the Mac: { here(on), said(message), bytes?(message), replaced() }. One is the page's own (`open`); a
+  // plugin's window comes and goes beside it (`add`). The connection is for all, and lasts as long as any.
+  let hooks = null;
+  const users = new Set();
+  const each = (act) => { for (const user of [...users]) if (users.has(user)) act(user); };
   let here = false;
   let retry = 0;
   let pings = 0;
@@ -443,22 +447,46 @@ const ycMac = (() => {
     socket = ws;
     ws.addEventListener("message", (e) => {
       if (ws !== socket || e.data === "pong") return;
-      if (typeof e.data !== "string") return hooks.bytes?.(new Uint8Array(e.data)); // a window of its (mac-window.js)
+      if (typeof e.data !== "string") return each((u) => u.bytes?.(new Uint8Array(e.data))); // a window of its (mac-window.js)
       const message = JSON.parse(e.data);
-      if (!("mac" in message)) return hooks.said(message);
+      if (!("mac" in message)) return each((u) => u.said(message));
       here = message.mac;
-      hooks.here(here);
+      each((u) => u.here(here));
     });
     ws.addEventListener("close", (e) => {
       if (ws !== socket) return;
       socket = null;
       here = false;
-      const { replaced, here: tell } = hooks;
-      if (e.code === 4000) hooks = null;
-      else retry = setTimeout(join, 2000);
-      tell(false);
-      if (e.code === 4000) replaced();
+      if (e.code !== 4000) {
+        retry = setTimeout(join, 2000);
+        return each((u) => u.here(false));
+      }
+      const all = [...users];
+      end();
+      for (const u of all) { u.here(false); u.replaced(); }
     });
+  }
+  function enter(user) {
+    users.add(user);
+    if (users.size > 1) {
+      if (here) queueMicrotask(() => here && users.has(user) && user.here(true));
+      return;
+    }
+    // The relay closes a quiet connection.
+    pings = setInterval(() => send("ping"), 30_000);
+    join();
+  }
+  function leave(user) {
+    if (users.delete(user) && !users.size) end();
+  }
+  function end() {
+    clearTimeout(retry);
+    clearInterval(pings);
+    users.clear();
+    const ws = socket;
+    socket = hooks = null;
+    here = false;
+    ws?.close();
   }
   return {
     send,
@@ -476,23 +504,21 @@ const ycMac = (() => {
       localStorage.setItem(KEY, key);
     },
     forget() {
-      this.close();
+      end();
       localStorage.removeItem(KEY);
     },
     open(to) {
       this.close();
-      hooks = to;
-      // The relay closes a quiet connection.
-      pings = setInterval(() => send("ping"), 30_000);
-      join();
+      enter((hooks = to));
     },
     close() {
-      clearTimeout(retry);
-      clearInterval(pings);
-      const ws = socket;
-      socket = hooks = null;
-      here = false;
-      ws?.close();
+      if (hooks) leave(hooks);
+      hooks = null;
+    },
+    // Beside whoever has it open; what it returns leaves.
+    add(user) {
+      enter(user);
+      return () => leave(user);
     },
   };
 })();

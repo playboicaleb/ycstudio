@@ -320,6 +320,10 @@ globalThis.ycPanels = (() => {
       waiting.get(said.reply)?.(said);
       return waiting.delete(said.reply);
     }
+    if (said.window) {
+      const { channel, module, ...plugin } = said.window;
+      return ycMacWindow.open({ ...plugin, keep: (kept) => doIt({ do: "window", channel, module, ...kept }) });
+    }
     if (said.open) open(said.open, said, said.pick);
   }
   async function open(what, said = null, pick = null) {

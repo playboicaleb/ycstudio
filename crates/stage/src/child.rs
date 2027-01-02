@@ -1,7 +1,8 @@
 //! The plugin's process: shows its window, plays its notes and does what the phone orders until the app hangs up.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::net::{Ipv4Addr, TcpStream};
+use std::rc::Rc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -53,6 +54,8 @@ struct Show {
     link: Link,
     orders: Receiver<Order>,
     notes: std::sync::mpsc::Sender<(u8, f32)>,
+    /// Done between events, not from inside the plugin's own code.
+    keep: Rc<Cell<bool>>,
     last: Picture,
     sent: u32,
     seen: u32,
@@ -69,6 +72,7 @@ impl Show {
                 Ok(Order::Note(key, hard)) => {
                     let _ = self.notes.send((key, hard));
                 }
+                Ok(Order::Keep) => self.keep.set(true),
                 Ok(Order::Seen(number)) => self.seen = self.seen.max(number.min(self.sent)),
                 Ok(order) => {
                     self.moved = Instant::now();
@@ -80,7 +84,7 @@ impl Show {
                             stage.mouse(&Mouse::Wheel(down, right), x, y)
                         }
                         Order::Text(text) => stage.write(&text),
-                        Order::Note(..) | Order::Seen(_) => {}
+                        Order::Note(..) | Order::Seen(_) | Order::Keep => {}
                     }
                 }
                 Err(TryRecvError::Empty) => break,
@@ -167,6 +171,24 @@ fn play(plugin: &SharedPlugin, notes: &Receiver<(u8, f32)>, link: &Link) {
     }
 }
 
+fn kept(plugin: &SharedPlugin) -> Said {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let now = || {
+        let mut p = plugin.lock().ok()?;
+        p.idle();
+        let state = STANDARD.encode(p.save_state()?);
+        let params = (0..p.param_count()).filter_map(|i| {
+            let id = p.param_info(i)?.id;
+            Some((id, p.param_value(id)? as f32))
+        });
+        Some(Said::Kept {
+            state,
+            params: params.collect(),
+        })
+    };
+    now().unwrap_or_else(|| Said::Failed("El plugin no dejó guardar su sonido".into()))
+}
+
 fn serve(port: u16) -> std::io::Result<()> {
     let main = quiet();
     let mut app = TcpStream::connect((Ipv4Addr::LOCALHOST, port))?;
@@ -206,11 +228,13 @@ fn serve(port: u16) -> std::io::Result<()> {
     let (notes, noted) = channel();
     let (plugin, to) = (stage.plugin.clone(), link.clone());
     std::thread::spawn(move || play(&plugin, &noted, &to));
-    let now = Instant::now();
+    let (now, keep) = (Instant::now(), Rc::new(Cell::new(false)));
+    let to = link.clone();
     let show = RefCell::new(Show {
         link,
         orders,
         notes,
+        keep: keep.clone(),
         last: Picture::default(),
         sent: 0,
         seen: 0,
@@ -226,6 +250,9 @@ fn serve(port: u16) -> std::io::Result<()> {
     });
     loop {
         stage.run(Duration::from_millis(15));
+        if keep.take() {
+            say(&to, &kept(&stage.plugin));
+        }
         if stage.plugin.try_lock().is_ok_and(|p| p.stopped().is_some()) {
             end();
         }

@@ -28,9 +28,10 @@ const WAITING: usize = 20;
 /// What the user's browser, or the page in the Mac app, asks about the instruments of this Mac.
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::app) enum Ask {
-    /// The own window of the installed plugin `uid`, shown on the phone.
+    /// The own window of the installed plugin `uid`, shown on the phone, or of one of a song.
     Window {
         uid: String,
+        song: Option<Box<crate::song::plugin::PluginRef>>,
     },
     Plugins,
     /// What there is to choose of the plugin `uid`.
@@ -77,7 +78,19 @@ impl Ask {
                     },
                 })
             }
-            "window" => Some(Self::Window { uid: uid()? }),
+            "window" => {
+                let text = |key: &str| said[key].as_str().unwrap_or_default().to_owned();
+                let song = crate::song::plugin::PluginRef {
+                    format: text("format"),
+                    id: text("id"),
+                    name: text("name"),
+                    ..Default::default()
+                };
+                Some(Self::Window {
+                    uid: text("uid"),
+                    song: (!song.id.is_empty()).then(|| Box::new(song)),
+                })
+            }
             "one" => Some(Self::One { uid: uid()? }),
             "stop-recording" => Some(Self::Stop),
             _ => None,

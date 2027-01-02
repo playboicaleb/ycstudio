@@ -661,9 +661,16 @@ impl HoneydewApp {
             if ask == Ask::Plugins {
                 self.discord.told = None;
             }
-            if let Ask::Window { uid } = &ask {
+            if let Ask::Window { uid, song } = ask {
                 if let Some(bridge) = &self.discord.bridge {
-                    bridge.stage.open(crate::plugins::opening(uid));
+                    let plugin = match song {
+                        Some(mut song) => {
+                            song.state = bridge.stage.sent().into();
+                            crate::plugins::elsewhere(&song)
+                        }
+                        None => crate::plugins::opening(&uid).map(|(open, ..)| open),
+                    };
+                    bridge.stage.open(plugin);
                 }
                 continue;
             }

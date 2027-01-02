@@ -219,6 +219,9 @@ async fn serve(
                         if let Some(orders) = said["window"].as_array() {
                             stage.orders(orders);
                         }
+                        if let Some(part) = said["part"].as_str() {
+                            stage.part(part, said["first"] == true);
+                        }
                         if let Some(order) = said["do"].as_str() {
                             guest.away = None;
                             match Ask::read(&said) {

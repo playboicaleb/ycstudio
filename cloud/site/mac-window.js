@@ -11,6 +11,7 @@ globalThis.ycMacWindow = (() => {
     #mw button { font: inherit; color: inherit; border: 0; border-radius: 22px; background: #232730; min-width: 44px; height: 44px; display: grid; place-items: center; padding: 0 11px; }
     #mw .view { flex: 1; min-height: 0; position: relative; overflow: hidden; background: #050608; display: grid; place-items: center; } #mw canvas { transform-origin: 0 0; position: absolute; left: 0; top: 0; }
     #mw .view p { color: #9aa3b2; padding: 24px; text-align: center; margin: 0; }
+    #mw form { display: grid; gap: 12px; padding: 24px; width: min(340px, 100%); box-sizing: border-box; } #mw form p { padding: 0; } #mw form input { position: static; opacity: 1; width: 100%; height: 50px; box-sizing: border-box; border-radius: 12px; border: 1px solid #3a404c; background: #16181d; color: #fff; text-align: center; font: 600 20px/1 ui-monospace, monospace; letter-spacing: .12em; text-transform: uppercase; } #mw form button { background: #e0294a; height: 50px; }
     #mw .keys { height: 120px; display: flex; position: relative; margin: 10px 14px 12px; } #mw .keys i { flex: 1; margin: 0 1px; background: #f2f4f7; border-radius: 0 0 6px 6px; } #mw .keys i.black { position: absolute; top: 0; height: 62%; background: #16181d; margin: 0; } #mw .keys i.on { background: #ff8da0; }
     #mw input { position: absolute; opacity: 0; left: 0; top: 0; width: 1px; height: 1px; font-size: 16px; }
     @media (orientation: landscape) and (max-height: 500px) { #mw { flex-direction: row; } #mw header { flex-direction: column; padding: 10px; } #mw header div { display: none; } #mw .keys { display: none; } }`;
@@ -43,7 +44,14 @@ globalThis.ycMacWindow = (() => {
     };
   }
 
-  // `plugin`: { uid, name }. To be called from a touch, or an iPhone plays nothing.
+  const PART = 40 * 1024; // the relay takes no message over 64 KB
+  // How long it must be left alone before what was done in it goes to the song, and how long the Mac has to say it.
+  const QUIET = 2500, KEEPING = 6000;
+  // The Mac closes the window of a phone that is gone for 30 s (src/app/discord/stage.rs).
+  const GONE = 25_000;
+
+  // `plugin`: { uid, name }, or one of a song: { format, id, name, state, keep({ state, params }) }, its state in base64,
+  // and `keep` is told what it is left at.
   function open(plugin, mac = ycMac) {
     close();
     if (!document.getElementById("mw-css")) document.head.append(Object.assign(document.createElement("style"), { id: "mw-css", textContent: CSS }));
@@ -58,11 +66,24 @@ globalThis.ycMacWindow = (() => {
     const view = $(".view"), canvas = document.createElement("canvas"), pen = canvas.getContext("2d");
     $("b").textContent = plugin.name;
     const sound = player();
-    let waiting = 0, asked = false, ended = false, shown = 0, partly = null;
+    let waiting = 0, asked = false, ended = false, shown = 0, partly = null, away = 0;
+    let state = plugin.state ?? "", long = "", touched = false, quiet = 0, closing = 0, leave = () => {};
     let zoom = 1, left = 0, top = 0; // of the picture, over the size at which it fits
     const tell = (text, on = false) => { $("small").textContent = text; $("small").className = on ? "on" : ""; };
     const words = (text) => { const p = $(".view p"); if (p) p.textContent = text; tell(text); };
-    const order = (...orders) => mac.send({ window: orders });
+    const order = (...orders) => {
+      mac.send({ window: orders });
+      if (!plugin.keep || !orders.some((o) => o.up || o.text || o.wheel)) return;
+      touched = true;
+      clearTimeout(quiet);
+      quiet = setTimeout(keep, QUIET);
+    };
+    // Not while a finger holds a knob.
+    const keep = () => { if (pressed?.down) quiet = setTimeout(keep, QUIET); else { touched = false; mac.send({ window: ["keep"] }); } };
+    function ask() {
+      for (let i = 0; i < state.length; i += PART) mac.send({ part: state.slice(i, i + PART), first: i === 0 });
+      mac.send(plugin.id ? { do: "window", format: plugin.format, id: plugin.id, name: plugin.name } : { do: "window", uid: plugin.uid });
+    }
 
     const fit = () => Math.min(view.clientWidth / canvas.width, view.clientHeight / canvas.height) || 1;
     function place() {
@@ -119,9 +140,9 @@ globalThis.ycMacWindow = (() => {
     };
     const press = () => { if (pressed && !pressed.down) { pressed.down = true; order({ down: pressed.at }); } };
     view.addEventListener("pointerdown", (e) => {
+      if (!shown) return;
       e.preventDefault();
-      sound.wake();
-      if (!shown || fingers.size > 1) return;
+      if (fingers.size > 1) return;
       view.setPointerCapture(e.pointerId);
       fingers.set(e.pointerId, e);
       if (fingers.size === 2) {
@@ -209,46 +230,74 @@ globalThis.ycMacWindow = (() => {
     input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); order({ text: "\n" }); } });
     here.addEventListener("click", (e) => {
       const what = e.target.closest("[data-do]")?.dataset.do;
-      if (what === "close") close();
+      if (what === "close") leaving();
       if (what === "whole") { zoom = 1; place(); }
       if (what === "type") input.focus();
     });
 
+    // An iPhone lets sound start only from a finished touch.
+    for (const type of ["pointerdown", "pointerup", "click"]) here.addEventListener(type, () => sound.wake(), true);
+
+    // What was done in it goes to the song first.
+    function leaving() {
+      if (closing || !plugin.keep || !shown || !touched || !mac.here) return close();
+      closing = setTimeout(close, KEEPING);
+      clearTimeout(quiet);
+      tell("Guardando en la canción…");
+      mac.send({ window: ["keep"] });
+    }
     const late = (ms, text) => { clearTimeout(waiting); waiting = setTimeout(() => words(text), ms); };
     close = () => {
       if (ended) return;
       ended = true;
       clearTimeout(waiting);
       clearTimeout(tick);
+      clearTimeout(quiet);
+      clearTimeout(closing);
       resized.disconnect();
       mac.send({ do: "window-close" });
-      mac.close();
+      leave();
       sound.end();
       here.remove();
       if (root === here) root = null;
     };
-    words("Buscando tu Mac…");
-    late(8000, "Tu Mac no aparece. Tiene que estar prendida, con YC Studio abierto.");
-    mac.open({
+    function said(stage) {
+      // Too long for one message: in parts, and then that it is whole.
+      if (stage.part != null) return void (long += stage.part);
+      if (stage.whole) { const whole = long; long = ""; return said(JSON.parse(whole)); }
+      if (stage.kept) {
+        state = stage.kept.state;
+        plugin.keep?.(stage.kept);
+        if (closing) close();
+      } else if (stage.failed != null) {
+        if (closing) return close();
+        shown = 0;
+        canvas.remove();
+        if (!$(".view p")) view.append(document.createElement("p"));
+        words(stage.failed || "La Mac no pudo abrir ese plugin.");
+      } else if (stage.open) keys.hidden = !stage.open.instrument;
+    }
+    const hooks = {
       here(on) {
         if (ended) return;
-        if (!on) return shown ? tell("Se perdió la conexión. Volviendo…") : undefined;
+        if (!on) {
+          away ||= Date.now();
+          long = "";
+          return shown ? tell("Se perdió la conexión. Volviendo…") : undefined;
+        }
+        const gone = away ? Date.now() - away : 0;
+        away = 0;
         // Back from another network: the window is still there.
-        if (asked && shown) return tell("Desde tu Mac, en vivo", true);
+        if (asked && shown && gone < GONE) return tell("Desde tu Mac, en vivo", true);
         asked = true;
         words(`Abriendo ${plugin.name} en tu Mac…`);
         late(25_000, "Está tardando mucho. Actualiza YC Studio en la Mac y prueba otra vez.");
-        mac.send({ do: "window", uid: plugin.uid });
+        ask();
       },
       said(message) {
         if (ended || !message.stage) return;
         clearTimeout(waiting);
-        if (message.stage.failed != null) {
-          shown = 0;
-          canvas.remove();
-          if (!$(".view p")) view.append(document.createElement("p"));
-          words(message.stage.failed || "La Mac no pudo abrir ese plugin.");
-        } else if (message.stage.open) keys.hidden = !message.stage.open.instrument;
+        said(message.stage);
       },
       bytes(message) {
         if (ended) return;
@@ -256,7 +305,26 @@ globalThis.ycMacWindow = (() => {
         else if (message[0] === SOUND) sound.play(message.subarray(1));
       },
       replaced() { if (!ended) { close(); globalThis.ycMacWindow.replaced?.(); } },
+    };
+    function begin() {
+      words("Buscando tu Mac…");
+      late(8000, "Tu Mac no aparece. Tiene que estar prendida, con YC Studio abierto.");
+      leave = mac.add(hooks);
+    }
+    if (mac.paired) return begin();
+    // The first time in this browser.
+    const form = document.createElement("form");
+    form.innerHTML = `<p>Para abrir su ventana hace falta tu Mac. Solo la primera vez: en la Mac, abre YC Studio, toca Conectar a Discord y luego Usar desde el navegador. Escribe aquí el código que sale.</p><input placeholder="Código" maxlength="9" autocapitalize="characters" autocomplete="off" aria-label="Código de la Mac"><button>Unir con mi Mac</button>`;
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      try {
+        await mac.pair(form.querySelector("input").value);
+        if (ended) return;
+        form.replaceWith(document.createElement("p"));
+        begin();
+      } catch (err) { form.querySelector("p").textContent = err.message; }
     });
+    $(".view p").replaceWith(form);
   }
   return { open, close: () => close(), get isOpen() { return !!root; } };
 })();

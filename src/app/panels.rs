@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use super::{HoneydewApp, SongEdit, Step};
 use crate::song::plugin::intern;
-use crate::song::{Channel, ChannelKind, Event, PPQ, SynthKind};
+use crate::song::{Channel, ChannelKind, Event, ModuleInstance, PPQ, SynthKind};
 use crate::ui::modules_browser::InsertAt;
 use crate::ui::views::rack::voice_presets as voice;
 
@@ -48,6 +48,9 @@ thread_local! {
     static INTO: RefCell<Option<(Place, String)>> = const { RefCell::new(None) };
     /// Where among the tracks the new one goes, when it is not the end.
     static AT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    /// The plugin module whose window is to open: its channel's id and its own.
+    #[cfg(target_arch = "wasm32")]
+    static WINDOW: std::cell::Cell<Option<(i32, i32)>> = const { std::cell::Cell::new(None) };
     /// The voice preset that the voice's panel opens with: its id, or `new`.
     static PICK: RefCell<Option<String>> = const { RefCell::new(None) };
     /// Whether the Mac app has its page: signed in, and it opened.
@@ -86,6 +89,12 @@ pub(crate) fn into(place: Place, plugin: &str) -> bool {
 pub(super) fn voice(pick: String) {
     PICK.set(Some(pick));
     ASKED.set(Some((Panel::Voice, 0)));
+}
+
+/// Opens the own window of plugin module `module` on channel `channel` from the user's Mac (`cloud/site/mac-window.js`).
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn window(channel: i32, module: i32) {
+    WINDOW.set(Some((channel, module)));
 }
 
 /// Opens the new track's panel, for the end of the song or above track `at`, as [`ask`].
@@ -143,6 +152,10 @@ struct Ask {
     channel: i32,
     name: String,
     modules: Vec<String>,
+    /// `window`: what the module `module` was left at in its own window, as `honeydew_stage::wire::Said::Kept`.
+    module: i32,
+    state: String,
+    params: Vec<(u32, f32)>,
     /// 0 = C, and whether it is minor.
     key: usize,
     minor: bool,
@@ -219,6 +232,18 @@ impl HoneydewApp {
                 Err(err) => eprintln!("panels: {err}"),
             }
             ctx.request_repaint();
+        }
+        #[cfg(target_arch = "wasm32")]
+        if let Some((channel, module)) = WINDOW.take()
+            && let Some(plugin) = (self.song.channels.iter().find(|c| c.id == channel))
+                .and_then(|c| c.rack.modules.iter().find(|m| m.instance_id == module))
+                .and_then(|m| m.file.plugin.as_deref())
+        {
+            use base64::{Engine as _, engine::general_purpose::STANDARD};
+            self.tell_panel(&json!({ "window": {
+                "channel": channel, "module": module, "format": plugin.format, "id": plugin.id,
+                "name": plugin.name, "state": STANDARD.encode(&plugin.state),
+            } }));
         }
         if let Some((panel, channel)) = ASKED.take() {
             let mut state = self.panel_state(channel);
@@ -341,6 +366,7 @@ impl HoneydewApp {
                     None => self.add_channel(kind, tick),
                 }
             }
+            "window" => self.panel_window(&ask, tick)?,
             "beats" => self.slots.channel_rack.beats = true,
             "plugin" => self.panel_plugin(&ask, tick)?,
             "voice" | "try" => {
@@ -430,6 +456,22 @@ impl HoneydewApp {
         Ok(json!({}))
     }
 
+    /// What a plugin was left at in its own window is the song's.
+    fn panel_window(&mut self, ask: &Ask, tick: u64) -> Result<(), String> {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        let state = STANDARD.decode(&ask.state).map_err(|e| e.to_string())?;
+        let index = self.channel_of(ask.channel)?;
+        let modules = &mut self.song.channels[index].rack.modules;
+        let module = (modules.iter_mut())
+            .find(|m| m.instance_id == ask.module)
+            .ok_or("Ese plugin ya no está en la canción")?;
+        if left_at(module, state, &ask.params) {
+            self.song_edited(SongEdit::Final, tick);
+            self.files.save_now = true;
+        }
+        Ok(())
+    }
+
     /// A plugin for the song: where the panel was opened for, on the channel said, or on a new one.
     fn panel_plugin(&mut self, ask: &Ask, tick: u64) -> Result<(), String> {
         let place = self.plugin_place(ask.channel);
@@ -463,4 +505,56 @@ pub(crate) fn attach() -> Result<(), wasm_bindgen::JsValue> {
     let act = Closure::<dyn Fn(String)>::new(act).into_js_value();
     Reflect::set(&page, &"act".into(), &act)?;
     Reflect::set(&global(), &"ycStudio".into(), &page).map(drop)
+}
+
+/// Puts the plugin of `module` at `state`, with its params by the plugin's own ids. False when it is there already.
+fn left_at(module: &mut ModuleInstance, state: Vec<u8>, params: &[(u32, f32)]) -> bool {
+    let Some(plugin) = module.file.plugin.as_deref_mut() else {
+        return false;
+    };
+    if state.is_empty() || *plugin.state == state[..] {
+        return false;
+    }
+    plugin.state = state.into();
+    for (i, param) in plugin.params.iter().enumerate() {
+        let now = params.iter().find(|(id, _)| *id == param.id);
+        if let (Some((_, value)), Some(at)) = (now, module.params.get_mut(1 + i)) {
+            *at = value.clamp(0.0, 1.0);
+        }
+    }
+    // Its preset is another now, which the plugin does not name.
+    module.file.preset_name.clear();
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::song::plugin::{PluginParam, PluginRef};
+
+    #[test]
+    fn what_a_plugin_is_left_at_is_the_songs() {
+        let param = |id| PluginParam {
+            id,
+            ..Default::default()
+        };
+        let mut module = ModuleInstance::new(crate::song::plugin::PLUGIN_INSTRUMENT, 1);
+        module.params = vec![1.0, 0.1, 0.2];
+        module.file.preset_name = "Before".into();
+        module.file.plugin = Some(Box::new(PluginRef {
+            params: vec![param(40), param(7)],
+            ..Default::default()
+        }));
+        // In the plugin's order, not the song's, and one that the song does not know.
+        assert!(left_at(
+            &mut module,
+            vec![1, 2],
+            &[(7, 0.9), (3, 0.5), (40, 0.4)]
+        ));
+        assert_eq!(module.params, [1.0, 0.4, 0.9]);
+        assert!(module.file.preset_name.is_empty());
+        assert!(!left_at(&mut module, vec![1, 2], &[]));
+        assert!(!left_at(&mut module, vec![], &[]));
+        assert_eq!(*module.file.plugin.unwrap().state, [1, 2]);
+    }
 }

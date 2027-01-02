@@ -2916,6 +2916,7 @@ dependencies = [
 name = "honeydew-stage"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "honeydew-mapper",
  "jpeg-encoder",
  "objc2 0.6.5",

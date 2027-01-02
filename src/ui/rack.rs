@@ -2356,6 +2356,9 @@ impl RackPanel {
             {
                 Some(info.editor_open)
             }
+            // In the browser, from the user's Mac.
+            #[cfg(target_arch = "wasm32")]
+            _ if plugin && lemon.is_none() && module.file.plugin.is_some() => Some(false),
             _ => None,
         };
         // Issue #68: a Lemon card showing its editor has the full screen button in that cell.
@@ -2499,7 +2502,10 @@ impl RackPanel {
             };
             if widgets::button(ui, cx, &b, open).clicked() {
                 // A failure is kept by the host (`Info::editor_failed`) and shown on the card.
+                #[cfg(not(target_arch = "wasm32"))]
                 let _ = crate::plugins::show_editor(self.channel_id, id, true);
+                #[cfg(target_arch = "wasm32")]
+                crate::app::panels::window(self.channel_id, id);
             }
             crate::ui::tooltip::tip(ui, popout, "Open editor", None);
         }
