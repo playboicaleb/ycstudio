@@ -274,6 +274,7 @@ async fn serve(
                             None => {}
                         }
                         if let Some(orders) = said["window"].as_array() {
+                            stage.orders(&[json!({ "near": false })]);
                             stage.orders(orders);
                         }
                         // Not a friend's: each end learns the other's address.
@@ -335,6 +336,7 @@ async fn serve(
                 guest.away = None;
                 let said: Value = serde_json::from_str(&text).unwrap_or_default();
                 if let Some(orders) = said["window"].as_array() {
+                    stage.orders(&[json!({ "near": true })]);
                     stage.orders(orders);
                 }
             }
