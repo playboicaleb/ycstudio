@@ -1,0 +1,47 @@
+# Whether a plugin's window can be seen and touched from elsewhere with nothing of it on the Mac's screen
+# (crates/stage), with open-source plugins. It publishes nothing but its pictures, as an artifact.
+name: Stage check
+on:
+  push:
+    branches: [mac-desde-el-celular]
+    paths: ["crates/stage/**", ".github/workflows/stage-check.yml"]
+permissions:
+  contents: read
+concurrency:
+  group: stage-check
+  cancel-in-progress: true
+jobs:
+  check:
+    strategy: { fail-fast: false, matrix: { os: [macos-15, macos-26] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: { cache-on-failure: true }
+      - run: cargo build --release -p honeydew-stage --bin ycstage
+      - name: Plugins
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          mkdir -p plugins && cd plugins
+          gh release download -R asb2m10/dexed -p '*mac*' -p '*macos*' -p '*osx*' --clobber || true
+          gh release download -R surge-synthesizer/releases-xt -p '*macos*pluginsonly*.zip' --clobber || gh release view -R surge-synthesizer/releases-xt --json assets --jq '.assets[].name' || true
+          ls -la
+          for z in *.zip; do [ -f "$z" ] && ditto -x -k "$z" "x-${z%.zip}"; done
+          for d in *.dmg; do [ -f "$d" ] && hdiutil attach -nobrowse -readonly -mountpoint "m-${d%.dmg}" "$d" || true; done
+          find . -name '*.pkg' -maxdepth 4 -exec sh -c 'pkgutil --expand-full "$1" "p-$(basename "$1")"' _ {} \;
+          find . \( -name '*.vst3' -o -name '*.clap' \) -prune -print
+      - name: Windows
+        shell: bash
+        run: |
+          mkdir -p shots
+          screencapture -x shots/0-before.png
+          find plugins \( -name 'Dexed.vst3' -o -name 'Surge XT.vst3' \) -prune -print | sort -u | while read -r p; do
+            n=$(basename "$p" .vst3 | tr ' ' '-'); mkdir -p "shots/$n"
+            xattr -cr "$p" 2>/dev/null || true
+            (/usr/bin/time -l target/release/ycstage "$p" "shots/$n" 0.5 0.03 0.5 0.03 0.3 0.5 0.3 0.4 0.1 0.97 0.1 0.97 2>&1 & pid=$!; (sleep 60; kill $pid 2>/dev/null) & wait $pid) < /dev/null | tee "shots/$n/log.txt" | head -60
+          done
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: "shots-${{ matrix.os }}", path: shots }
