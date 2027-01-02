@@ -6,7 +6,7 @@ license = "MIT"
 publish = false
 description = "What a phone downloads to its computer: torrents, what a download holds, and its installation"
 
-[dependencies]
+[target.'cfg(unix)'.dependencies]
 bytes = "1"
 # librqbit brings a second cryptography with it, and rustls then asks which one (`start`).
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }

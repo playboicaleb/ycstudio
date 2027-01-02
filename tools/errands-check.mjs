@@ -91,6 +91,11 @@ if (found) {
   shot("installer-2", 1);
   const before = pictures[1]?.count ?? 0;
   if (before < 3) { bad++; console.log("FAILED to press the installer's button"); }
+  // On the next step, Return is Install's, which asks for the password.
+  send({ window: [{ text: "\n" }] });
+  await later(4000);
+  shot("installer-3", 1);
+  if ((pictures[1]?.count ?? 0) <= before) { bad++; console.log("FAILED to type in the installer"); }
   send({ do: "window-close" });
   await later(2500);
 

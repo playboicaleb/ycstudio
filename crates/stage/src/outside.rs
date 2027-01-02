@@ -103,7 +103,8 @@ struct Shown {
     layer: i64,
 }
 
-/// Every window on the screen, the front ones first.
+/// Every window on the screen, the front ones first. Not the Dock's, which is as large as the screen and lets touches
+/// through.
 fn windows() -> Vec<Shown> {
     autoreleasepool(|_| unsafe {
         // kCGWindowListOptionOnScreenOnly and ExcludeDesktopElements
@@ -137,10 +138,11 @@ fn windows() -> Vec<Shown> {
             } else {
                 msg_send![alpha, doubleValue]
             };
-            if alpha > 0.05 {
+            let pid = number("kCGWindowOwnerPID") as i32;
+            if alpha > 0.05 && !program(pid).ends_with("Dock.app/Contents/MacOS/Dock") {
                 windows.push(Shown {
                     id: number("kCGWindowNumber") as u32,
-                    pid: number("kCGWindowOwnerPID") as i32,
+                    pid,
                     at,
                     layer: number("kCGWindowLayer"),
                 });
