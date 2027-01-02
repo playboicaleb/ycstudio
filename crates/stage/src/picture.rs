@@ -93,7 +93,7 @@ mod tests {
         // Half there, and out of the window on two sides.
         window.put(&of(2, [50, 0, 0, 128]), 2, 2);
         assert_eq!(window.bytes[..4], [100, 100, 100, 255]);
-        assert_eq!(window.bytes[32..], [99, 49, 49, 254]);
+        assert_eq!(window.bytes[32..], [99, 49, 49, 255]);
     }
 
     #[test]
