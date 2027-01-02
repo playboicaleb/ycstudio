@@ -4,7 +4,7 @@ name: Background check
 on:
   push:
     branches: [mac-desde-el-celular]
-    paths: ["src/app/background.rs", "src/app/discord/**", ".github/workflows/background-check.yml", "tools/phone-check.mjs"]
+    paths: ["src/main.rs", "src/app/background.rs", "src/app/discord/**", ".github/workflows/background-check.yml", "tools/phone-check.mjs"]
 permissions:
   contents: write
 concurrency:

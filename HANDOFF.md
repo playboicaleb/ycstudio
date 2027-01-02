@@ -430,8 +430,25 @@ The Mac from the phone, first part (branch `mac-desde-el-celular`, NOT PUBLISHED
    - Checks on GitHub's Macs with open-source plugins: "Stage check" (pictures on `stage-shots-*`) and "Background check"
      (`tools/phone-check.mjs`, pictures on `background-shots`). To confirm on the owner's Mac: Purity, and whether macOS
      asks for the screen recording permission.
-   - With it: A cuts at the playhead and Delete deletes (`EditKey::Slice`), with buttons beside − and +; the library
-     player's side buttons go to the start and the end.
+   - With it: A cuts at the playhead and Delete deletes (`EditKey::Slice`); the library player's side buttons go to the
+     start and the end. A tapped clip has a bar of icons under it (`FloatingRow::show_bar`, `ClipOp`): delete, copy,
+     paste, cut, duplicate, snap, edit, and `...` apart. What floats over the playlist steps aside for it (`row.over`), and
+     a short clip under it does not take its touches (`row.beside`: egui prefers thin widgets).
+   - To see a phone in Chromium at two pixels a point: `--force-device-scale-factor=2 --window-size=390,844` and no
+     viewport of Playwright's, whose `deviceScaleFactor: 2` draws the canvas wrong and misplaces every tap.
+The Mac from the phone, second part (same branch, NOT PUBLISHED): downloads and installs, for the user's own phone only.
+   - `crates/browser`: the user's Chrome, hidden (`--headless=new`), with a profile of its own, over DevTools' pipe.
+     Extensions of the store are fetched, unpacked and loaded (Chrome's own "add" does nothing there).
+   - `crates/downloads`: torrents (librqbit; they do NOT go through the browser's VPN extension, and the page says so), what a
+     zip, dmg or pkg holds and who signed it, plugins copied into place, packages installed with `sudo -S`. `start()` picks
+     the cryptography of every rustls connection: call it first in any new program, or they panic.
+   - `crates/stage/src/outside.rs`: an installer's or macOS's password window, on the Mac's screen, seen and touched from the
+     phone. It needs Screen Recording and Accessibility (`missing()`); the ad-hoc signature changes with each build, so
+     macOS may ask again after an update.
+   - `src/app/discord/errands.rs`: the thread that does it, `{browse}` and `{shelf}` messages; `None` for a friend's key. The
+     password passes through the relay, encrypted on the way as all of it, and is neither kept nor logged.
+   - Page: `cloud/site/mac-browser.js`, opened from the library's Mac panel ("Descargar e instalar en tu Mac").
+   - Checks: "Errands check" (`tools/errands-check.mjs`, pictures on `errands-shots`), "Browser check".
 
 ## Task details
 
