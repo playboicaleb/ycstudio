@@ -164,6 +164,9 @@ async function route(request, env, path, user, later) {
     if (id === "state" && !sub && method === "PUT") return sameRecording(request, env, user);
     if (id === "pc" && !sub && method === "PUT") return putPcPlugins(request, env, user);
     if (id === "pc" && sub && method === "GET") return pcPlugins(env, user, sub);
+    if (id === "shares" && !sub && method === "GET") return pluginShares(request, env, user);
+    if (id === "shares" && !sub && method === "POST") return sharePlugin(request, env, user);
+    if (id === "shares" && !sub && method === "DELETE") return unsharePlugin(request, env, user);
     if (id === "viewers" && !sub && method === "POST") return addPcViewer(request, env, user);
     if (id === "viewers" && sub && method === "DELETE") return removePcViewer(env, user, sub);
     if (id === "requests" && !sub && method === "POST") return requestPlugin(request, env, user);
@@ -961,6 +964,12 @@ async function requestedName(env, r) {
   }
   if (r.item_type === "beat") return (await sharedBeat(env, r.from_id, r.item_id))?.name ?? null;
   if (r.item_type === "voice") return (await voiceOf(env, r.from_id, r.item_id))?.name ?? null;
+  if (r.item_type === "plugin") {
+    const { sources, categories } = JSON.parse(r.item_id);
+    const { results } = await env.DB.prepare(`SELECT DISTINCT p.source FROM sound_folders f JOIN plugins p ON p.folder_id = f.id WHERE f.owner_id = ?1 AND p.source IN (SELECT value FROM json_each(?2))
+      AND (?3 = '[]' OR ${TOP_CATEGORY} IN (SELECT value FROM json_each(?3)))`).bind(r.from_id, JSON.stringify(sources), JSON.stringify(categories)).all();
+    return results.length ? [sources[0], categories.join(", ")].filter(Boolean).join(": ") : null;
+  }
   const row = await env.DB.prepare(`SELECT name FROM ${SHARED_TABLES[r.item_type]} WHERE id = ? AND owner_id = ?`).bind(r.item_id, r.from_id).first();
   return row?.name ?? null;
 }
@@ -998,6 +1007,10 @@ async function acceptRequest(env, user, id, later) {
     ]);
     return json({ ok: true });
   }
+  if (!gone && r.item_type === "plugin") {
+    await env.DB.batch([...pluginShareRows(env, r.from_id, user.id, JSON.parse(r.item_id)), env.DB.prepare("DELETE FROM share_requests WHERE id = ?").bind(id)]);
+    return json({ ok: true });
+  }
   await env.DB.batch([
     ...(gone
       ? []
@@ -1028,7 +1041,7 @@ async function give(env, user, from, beats, later) {
 // the one that plays a beat's rack is looked for (`copyOf` in beats.js).
 async function ownPresets(env, id) {
   const { results } = await env.DB.prepare(
-    `SELECT f.id, f.name, f.color, p.source, p.percent, p.measured, p.identity, p.category, json_group_array(json_object('name', s.name, 'hash', s.hash)) AS files
+    `SELECT f.id, f.name, f.color, p.source, p.percent, p.measured, p.identity, p.category, p.track, json_group_array(json_object('name', s.name, 'hash', s.hash)) AS files
      FROM plugins p JOIN sound_folders f ON f.id = p.folder_id JOIN sounds s ON s.folder_id = f.id WHERE f.owner_id = ? GROUP BY f.id ORDER BY p.created`,
   ).bind(id).all();
   const list = results.map((p) => ({ ...p, files: JSON.parse(p.files) })).map((p) => ({ ...p, mapped: p.files.some((f) => /\.flmpst$/i.test(f.name)) }));
@@ -1057,7 +1070,7 @@ async function givePlugins(env, user, from, beats) {
     if (plugin == null) continue;
     // The Knobs say no plugin, only the preset.
     const of = has.filter((p) => (plugin ? samePlugin(p.source, plugin) : p.mapped));
-    const exact = names.map((n) => of.find((p) => named(p.name, n))).find(Boolean);
+    const exact = names.map((n) => of.find((p) => named(p.name, n)) ?? of.find((p) => p.track && named(p.track, n))).find(Boolean);
     const one = exact ?? (plugin ? of[0] : null);
     if (!one) continue;
     wanted.add(one);
@@ -1077,7 +1090,7 @@ async function givePlugins(env, user, from, beats) {
     const [id, t] = [newId(), now()];
     statements.push(
       env.DB.prepare("INSERT INTO sound_folders (id, owner_id, parent_id, name, color, created, updated) VALUES (?, ?, NULL, ?, ?, ?, ?)").bind(id, user.id, p.name, p.color, t, t),
-      env.DB.prepare("INSERT INTO plugins (folder_id, source, percent, measured, identity, category, created) VALUES (?, ?, ?, ?, ?, ?, ?)").bind(id, source, p.percent, p.measured, p.identity, p.category, t),
+      env.DB.prepare("INSERT INTO plugins (folder_id, source, percent, measured, identity, category, track, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").bind(id, source, p.percent, p.measured, p.identity, p.category, p.track, t),
       env.DB.prepare(
         `INSERT INTO sounds (id, owner_id, folder_id, name, hash, size, created, updated)
          SELECT lower(hex(randomblob(16))), ?1, ?2, name, hash, size, ?3, ?3 FROM sounds WHERE folder_id = ?4`,
@@ -1870,6 +1883,94 @@ const MEASURED = ["setting", "knobs", "recording"];
 // The file that is the plugin: an SFZ, a SoundFont someone installed, or our Autotune's preset fitted to another one.
 const MAIN = /^[^/]+\.(sfz|sf2|flmpst)$/i;
 
+// A preset's outermost category: "Synth / Pads" is in "Synth".
+const TOP_CATEGORY = "trim(substr(replace(p.category, '\\', '/') || '/', 1, instr(replace(p.category, '\\', '/') || '/', '/') - 1))";
+// The presets that ?1 has by a share of their whole plugin, or of a category of it: the ones recorded later too.
+const BY_PLUGIN = `SELECT f.id FROM plugin_shares ps JOIN sound_folders f ON f.owner_id = ps.owner_id JOIN plugins p ON p.folder_id = f.id
+  WHERE ps.user_id = ?1 AND p.source = ps.source AND (ps.category = '' OR ps.category = ${TOP_CATEGORY})`;
+const SHARED_PRESETS = `SELECT item_id FROM shares WHERE item_type = 'sound_folder' AND user_id = ?1 UNION ALL ${BY_PLUGIN}`;
+
+// ---- A whole plugin shared, or categories of it ----
+
+// The user's plugin as the page names it: under each of the names it has in `plugins.source`.
+async function ownSources(env, user, said) {
+  if (!Array.isArray(said) || !said.length || said.length > 50) fail(400, "Datos no válidos");
+  const { results } = await env.DB.prepare("SELECT DISTINCT p.source FROM sound_folders f JOIN plugins p ON p.folder_id = f.id WHERE f.owner_id = ? AND p.source IN (SELECT value FROM json_each(?))")
+    .bind(user.id, JSON.stringify(said.map(String))).all();
+  if (!results.length) fail(404, "No existe ese plugin");
+  const has = new Set(results.map((r) => r.source));
+  return said.map(String).filter((s) => has.has(s));
+}
+
+// What `to` has of `from`'s plugin becomes this.
+function pluginShareRows(env, from, to, { sources, categories }) {
+  const rows = sources.flatMap((source) => (categories.length ? categories : [""]).map((category) => ({ source, category })));
+  return [
+    env.DB.prepare("DELETE FROM plugin_shares WHERE owner_id = ? AND user_id = ? AND source IN (SELECT value FROM json_each(?))").bind(from, to, JSON.stringify(sources)),
+    env.DB.prepare("INSERT OR IGNORE INTO plugin_shares (owner_id, user_id, source, category, created) SELECT ?1, ?2, value ->> 'source', value ->> 'category', ?3 FROM json_each(?4)")
+      .bind(from, to, now(), JSON.stringify(rows)),
+  ];
+}
+
+// The user's requests to share any of `sources` that nobody answered: { id, to_id, username, categories }.
+async function waitingPlugins(env, user, sources) {
+  const { results } = await env.DB.prepare("SELECT r.id, r.to_id, r.item_id, users.username FROM share_requests r JOIN users ON users.id = r.to_id WHERE r.from_id = ? AND r.item_type = 'plugin'").bind(user.id).all();
+  return results.map((r) => ({ ...r, ...JSON.parse(r.item_id) })).filter((r) => r.sources.some((s) => sources.includes(s)));
+}
+
+// Who has the plugin, and `people`: whom the user shared any plugin with, to pick from.
+async function pluginShares(request, env, user) {
+  let said;
+  try { said = JSON.parse(new URL(request.url).searchParams.get("sources")); } catch { fail(400, "Datos no válidos"); }
+  const sources = await ownSources(env, user, said);
+  const { results } = await env.DB.prepare("SELECT ps.source, ps.category, users.username FROM plugin_shares ps JOIN users ON users.id = ps.user_id WHERE ps.owner_id = ? ORDER BY ps.created").bind(user.id).all();
+  const has = new Map();
+  for (const r of results) if (sources.includes(r.source)) has.set(r.username, new Set([...(has.get(r.username) ?? []), r.category]));
+  const shares = [...has].map(([username, of]) => ({ username, categories: of.has("") ? [] : [...of] }));
+  const waiting = (await waitingPlugins(env, user, sources)).map((r) => ({ username: r.username, categories: r.categories, waiting: true }));
+  return json({ shares: [...shares, ...waiting], people: [...new Set(results.map((r) => r.username))] });
+}
+
+async function sharePlugin(request, env, user) {
+  const { sources: said, categories = [], username } = await body(request);
+  const sources = await ownSources(env, user, said);
+  if (!Array.isArray(categories) || categories.length > 200) fail(400, "Datos no válidos");
+  const item = { sources, categories: [...new Set(categories.map((c) => cleanCategory(c)))].sort() };
+  const other = await env.DB.prepare("SELECT id FROM users WHERE username = ?").bind(String(username ?? "").trim()).first();
+  if (!other) fail(404, "Ese usuario no existe");
+  if (other.id === user.id) fail(400, "Ya es tuyo");
+  // Already accepted: only what of it they have changes.
+  const has = await env.DB.prepare("SELECT 1 FROM plugin_shares WHERE owner_id = ? AND user_id = ? AND source IN (SELECT value FROM json_each(?))").bind(user.id, other.id, JSON.stringify(sources)).first();
+  if (has) {
+    await env.DB.batch(pluginShareRows(env, user.id, other.id, item));
+    return json({ ok: true, waiting: false }, 201);
+  }
+  const before = (await waitingPlugins(env, user, sources)).filter((r) => r.to_id === other.id);
+  if (before.length) await env.DB.batch(before.map((r) => env.DB.prepare("DELETE FROM share_requests WHERE id = ?").bind(r.id)));
+  await requestShare(env, user, other.id, "plugin", JSON.stringify(item), 0);
+  return json({ ok: true, waiting: true }, 201);
+}
+
+// `username`: taken back from them. `from`: the user leaves what that one shared.
+async function unsharePlugin(request, env, user) {
+  const { sources, username, from } = await body(request);
+  if (!Array.isArray(sources) || sources.length > 50) fail(400, "Datos no válidos");
+  const other = await env.DB.prepare("SELECT id FROM users WHERE username = ?").bind(String(username ?? from ?? "")).first();
+  if (!other) fail(404, "Ese usuario no existe");
+  const [owner, to] = from ? [other.id, user.id] : [user.id, other.id];
+  const list = JSON.stringify(sources.map(String));
+  const statements = [env.DB.prepare("DELETE FROM plugin_shares WHERE owner_id = ? AND user_id = ? AND source IN (SELECT value FROM json_each(?))").bind(owner, to, list)];
+  if (from) {
+    // And its presets that came one by one.
+    statements.push(env.DB.prepare(`DELETE FROM shares WHERE user_id = ?1 AND item_type = 'sound_folder'
+      AND item_id IN (SELECT f.id FROM sound_folders f JOIN plugins p ON p.folder_id = f.id WHERE f.owner_id = ?2 AND p.source IN (SELECT value FROM json_each(?3)))`).bind(to, owner, list));
+  } else for (const r of await waitingPlugins(env, user, sources.map(String))) {
+    if (r.to_id === to) statements.push(env.DB.prepare("DELETE FROM share_requests WHERE id = ?").bind(r.id));
+  }
+  await env.DB.batch(statements);
+  return json({ ok: true });
+}
+
 // The user's own, then what is shared with them.
 // All of `plugins`, not by name: the live database may get a column later than this code.
 async function pluginRows(env, user) {
@@ -1881,7 +1982,7 @@ async function pluginRows(env, user) {
        (SELECT COUNT(*) FROM shares WHERE item_type = 'sound_folder' AND item_id = sound_folders.id) AS shared
      FROM plugins JOIN sound_folders ON sound_folders.id = plugins.folder_id JOIN users ON users.id = sound_folders.owner_id
      WHERE sound_folders.owner_id = ?1
-       OR sound_folders.id IN (SELECT item_id FROM shares WHERE item_type = 'sound_folder' AND user_id = ?1)
+       OR sound_folders.id IN (${SHARED_PRESETS})
      ORDER BY sound_folders.owner_id != ?1, plugins.created`,
   ).bind(user.id).all();
   // Each one's own folder name for the editor, in its plugin's folder: two with one name there are told apart.
@@ -1929,8 +2030,8 @@ async function pluginFiles(env, user) {
 async function onePluginFiles(env, user, id) {
   const rows = await env.DB.prepare(
     `SELECT sounds.name, sounds.hash FROM plugins JOIN sound_folders f ON f.id = plugins.folder_id JOIN sounds ON sounds.folder_id = f.id
-     WHERE f.id = ?1 AND (f.owner_id = ?2 OR EXISTS (SELECT 1 FROM shares WHERE item_type = 'sound_folder' AND item_id = f.id AND user_id = ?2))`,
-  ).bind(id, user.id).all();
+     WHERE f.id = ?2 AND (f.owner_id = ?1 OR f.id IN (${SHARED_PRESETS}))`,
+  ).bind(user.id, id).all();
   const files = rows.results.map((f) => ({ path: f.name.replaceAll(":", "/"), hash: f.hash }));
   files.sort((a, b) => MAIN.test(b.path) - MAIN.test(a.path));
   if (!files.length || !MAIN.test(files[0].path)) fail(404, "No existe ese plugin");
@@ -1972,12 +2073,16 @@ async function createPlugin(request, env, user) {
   const again = mapped ? old : old?.id ?? null;
   const id = again ?? newId();
   const t = now();
+  // Its plugin does not say the preset's name (`UNTOLD` in src/app/capture.rs).
+  const untold = itself && !again ? /^Sonido( \+ .*)?$/.exec(cleanName(name)) : null;
+  const called = untold ? `Sonido ${await nextSound(env, user, of)}${untold[1] ?? ""}` : cleanName(name);
+  const main = files.find((f) => MAIN.test(f.path)).path.replace(/\.[^.]+$/, "");
   const statements = again ? [
     env.DB.prepare("DELETE FROM sounds WHERE folder_id = ? AND owner_id = ?").bind(id, user.id),
     env.DB.prepare("UPDATE plugins SET percent = ? WHERE folder_id = ?").bind(percent, id),
   ] : [
     env.DB.prepare("INSERT INTO sound_folders (id, owner_id, parent_id, name, color, created, updated) VALUES (?, ?, NULL, ?, ?, ?, ?)").bind(
-      id, user.id, cleanName(name), crypto.getRandomValues(new Uint8Array(1))[0] % 8, t, t,
+      id, user.id, called, crypto.getRandomValues(new Uint8Array(1))[0] % 8, t, t,
     ),
     env.DB.prepare("INSERT INTO plugins (folder_id, source, percent, category, created) VALUES (?, ?, ?, ?, ?)").bind(id, of, percent, category ? cleanCategory(category) : null, t),
   ];
@@ -1999,9 +2104,16 @@ async function createPlugin(request, env, user) {
   // By itself: a database without the column yet still keeps the plugin, and its percent reads as not measured.
   await env.DB.prepare("UPDATE plugins SET measured = ? WHERE folder_id = ?").bind(measured, id).run().catch(() => {});
   if (identity) await env.DB.prepare("UPDATE plugins SET identity = ? WHERE folder_id = ?").bind(identity, id).run().catch(() => {});
+  if (untold) await env.DB.prepare("UPDATE plugins SET track = ? WHERE folder_id = ?").bind(main, id).run().catch(() => {});
   if (itself) await env.DB.prepare("UPDATE plugins SET in_song = 1 WHERE folder_id = ?").bind(id).run().catch(() => {});
   if (state) await addState(env, id, state);
   return json({ plugin: { id } }, 201);
+}
+
+// The number of the plugin's next recording without a name of its own.
+async function nextSound(env, user, source) {
+  const { results } = await env.DB.prepare("SELECT f.name FROM plugins p JOIN sound_folders f ON f.id = p.folder_id WHERE f.owner_id = ? AND p.source = ? AND f.name LIKE 'Sonido %'").bind(user.id, source).all();
+  return 1 + Math.max(0, ...results.map((r) => Number(/^Sonido (\d{1,6})\b/.exec(r.name)?.[1] ?? 0)));
 }
 
 // The recording `id` is the sound of `state` too (`plugins.states`), the last 40 of them.
@@ -2157,7 +2269,7 @@ async function setPluginStar(request, env, user) {
   await (on
     ? env.DB.prepare(
         `INSERT OR IGNORE INTO plugin_stars (user_id, folder_id, created) SELECT ?1, f.id, ?3 FROM plugins JOIN sound_folders f ON f.id = plugins.folder_id
-         WHERE f.id = ?2 AND (f.owner_id = ?1 OR EXISTS (SELECT 1 FROM shares WHERE item_type = 'sound_folder' AND item_id = f.id AND user_id = ?1))`,
+         WHERE f.id = ?2 AND (f.owner_id = ?1 OR f.id IN (${SHARED_PRESETS}))`,
       ).bind(user.id, id, now())
     : env.DB.prepare("DELETE FROM plugin_stars WHERE user_id = ? AND folder_id = ?").bind(user.id, id)
   ).run();

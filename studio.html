@@ -837,7 +837,7 @@ globalThis.ycBeats = (() => {
     const mine = (await api("plugins")).plugins.filter((p) => samePlugin(p.source, plugin));
     // A recording of a preset is nearer to it than its knobs (its file is a .flmpst, told by presetHash).
     mine.sort((a, b) => !!a.presetHash - !!b.presetHash);
-    const exact = names.map((n) => mine.find((p) => words(p.name).join(" ") === words(n).join(" "))).find(Boolean);
+    const exact = names.map((n) => mine.find((p) => words(p.name).join(" ") === words(n).join(" ")) ?? mine.find((p) => p.track && words(p.track).join(" ") === words(n).join(" "))).find(Boolean);
     const copy = exact ?? mine[0];
     if (!copy) return null;
     const { files } = await api(`plugins/${enc(copy.id)}/files`);
@@ -3952,6 +3952,7 @@ globalThis.ycPlugins = (() => {
     back: '<svg width="24" height="24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg>',
     plus: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
     bin: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13"/></svg>',
+    share: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V4M8 7.5l4-4 4 4M6 11v8h12v-8"/></svg>',
     prev: '<svg width="30" height="30" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><path d="M19 5L9 15l10 10"/></svg>',
     next: '<svg width="30" height="30" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5l10 10-10 10"/></svg>',
     heart: '<svg width="22" height="22" viewBox="0 0 24 24"><path d="M12 21C5 15.5 2 12 2 8a5 5 0 0 1 10-2 5 5 0 0 1 10 2c0 4-3 7.5-10 13z" fill="currentColor"/></svg>',
@@ -3971,12 +3972,14 @@ globalThis.ycPlugins = (() => {
   // A module preset's type (its HEAD) and, for a plugin's, the plugin's format and identifier (its PLUG), past the map.
   function about(bytes) {
     const at = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
-    const out = { type: 0, id: null };
+    const out = { type: 0, id: null, sets: [] };
     for (let i = 0; i + 8 <= bytes.length;) {
       const end = i + 8 + at.getUint32(i + 4, true);
       if (end > bytes.length) break;
       const tag = at.getUint32(i);
       if (tag === 0x48454144) out.type = at.getUint32(i + 8, true); // HEAD
+      // PRMS, PLUG and PSTA: where its knobs stand and the plugin's own state.
+      if ([0x50524d53, 0x504c5547, 0x50535441].includes(tag)) out.sets.push(bytes.subarray(i, end));
       if (tag === 0x504c5547) { // PLUG
         let pos = i + 8;
         const read = () => {
@@ -3987,7 +3990,6 @@ globalThis.ycPlugins = (() => {
         };
         const format = read(), id = read();
         if (format && id) out.id = `${format} ${id}`;
-        break;
       }
       i = end;
     }
@@ -3996,11 +3998,17 @@ globalThis.ycPlugins = (() => {
   const EFFECTS = [1001, 1009]; // a third-party effect's module, our Autotune
   async function identify(presets) {
     await ycLib.each(presets.filter((p) => p.presetHash), 3, async (p) => {
-      const key = `ycPreset:${p.presetHash}`;
+      const key = `ycPreset2:${p.presetHash}`;
       try {
-        const known = JSON.parse(kept(key)) ?? about(await blob(p.presetHash));
-        keep(key, JSON.stringify(known));
+        let known = JSON.parse(kept(key));
+        if (!known) {
+          const { type, id, sets } = about(await blob(p.presetHash));
+          const sum = sets.length ? new Uint8Array(await crypto.subtle.digest("SHA-256", await new Blob(sets).arrayBuffer())) : [];
+          known = { type, id, sound: [...sum.slice(0, 12)].map((b) => b.toString(16).padStart(2, "0")).join("") };
+          keep(key, JSON.stringify(known));
+        }
         p.identity = known.id;
+        p.sound = known.sound;
         p.fx = EFFECTS.includes(known.type);
       } catch { /* stays with the instruments of its source */ }
     });
@@ -4037,7 +4045,19 @@ globalThis.ycPlugins = (() => {
       const says = g.fx && { tune: "Afina la voz", eq: "Ecualiza la voz", level: "Controla la voz" }[look?.[1]];
       for (const p of g.presets) p.kind = p.category?.replace(/\s*[/\\]\s*/g, " › ") || (g.fx ? "" : guessed(p.name));
       g.presets.sort((a, b) => (b.name === "General") - (a.name === "General") || (a.kind === "Otros") - (b.kind === "Otros") || a.kind.localeCompare(b.kind) || a.name.localeCompare(b.name, "es", { numeric: true }));
-      g.presets.forEach((p, i) => Object.assign(p, { i, group: g }));
+      // What is on the list twice: a map's own sound under two names, and the map of a preset that is recorded. Nothing is
+      // deleted: the recording's knobs are the map's.
+      g.all = g.presets;
+      if (!g.fx) for (const p of g.all.filter((p) => p.presetHash && !p.starred)) {
+        const twin = (o) => o !== p && !o.out && o.owner_id === p.owner_id;
+        const recorded = g.all.find((o) => twin(o) && !o.presetHash && plain(o.name) === plain(p.name));
+        const same = p.sound && g.all.find((o) => twin(o) && o.presetHash && o.sound === p.sound && (p.name === "General" || o.name === p.name));
+        if (recorded) recorded.map = p;
+        p.out = !!(recorded || same);
+      }
+      g.presets = g.all.filter((p) => !p.out);
+      g.all.forEach((p) => (p.group = g));
+      g.presets.forEach((p, i) => (p.i = i));
       return Object.assign(g, { name, says, look: look?.[1] ?? (g.fx ? "level" : "keys"), color: COLORS[look?.[2] ?? hue], skipped: left.get(g.source.trim().toLowerCase()), kinds: [...new Set(g.presets.map((p) => p.kind))] });
     }).sort((a, b) => a.fx - b.fx || b.presets.length - a.presets.length || a.name.localeCompare(b.name));
   }
@@ -4070,7 +4090,7 @@ globalThis.ycPlugins = (() => {
   }
   // The files of a mapped preset, then the presets of its plugin that may hold the map it only refers to.
   async function mappedFiles(p) {
-    const others = p.group.presets.filter((o) => o !== p && o.presetHash && o.owner_id === p.owner_id);
+    const others = p.group.all.filter((o) => o !== p && o.presetHash && o.owner_id === p.owner_id);
     const first = others.filter((o) => o.name === "General");
     const own = await bytesOf(p);
     if (!shares(own[0].bytes)) return own;
@@ -4318,13 +4338,13 @@ globalThis.ycPlugins = (() => {
     const has = tops(g);
     return has.length > 3 ? `${num(has.length)} categorías ${where}` : has.length ? new Intl.ListFormat("es").format(has) : presetsSay(g);
   };
-  const mine = (g) => g.presets.filter((p) => p.owner_id === tools.user().id);
+  const mine = (g) => g.all.filter((p) => p.owner_id === tools.user().id);
   const pluginRow = (g) => `<li class="yp-plug"><button class="yp-t" data-yp="open" data-key="${esc(g.key)}">${tile(g)}<div><span>${esc(g.name)}</span><small>${esc(says(g))}</small></div></button><button class="yp-plus" data-yp="about" data-key="${esc(g.key)}" aria-label="Más de ${esc(g.name)}">${icon.more}</button></li>`;
   let shelf = "Todos";
   function draw() {
     const last = presetOf(kept("ycPluginLast"));
     const stars = all().filter((p) => p.starred);
-    const shared = groups.filter((g) => mine(g).length < g.presets.length);
+    const shared = groups.filter((g) => mine(g).length < g.all.length);
     const [play, voice] = [groups.filter((g) => !g.fx), groups.filter((g) => g.fx)];
     const shelves = ["Todos", play.length && "Instrumentos", voice.length && "Voz", stars.length && "Favoritos", shared.length && "De amigos"].filter(Boolean);
     if (!shelves.includes(shelf)) shelf = "Todos";
@@ -4408,12 +4428,12 @@ globalThis.ycPlugins = (() => {
   }
   function bar() {
     const { preset } = view;
-    return `<div class="yp-bar"><button class="yp-ic" data-yp="leave" aria-label="Volver">${icon.back}</button><span></span>${preset.presetHash && !tools.pane ? '<button class="yp-pill" data-yp="knobs">Perillas</button>' : ""}<button class="yp-ic" data-yp="menu" aria-label="Más">${icon.more}</button></div>`;
+    return `<div class="yp-bar"><button class="yp-ic" data-yp="leave" aria-label="Volver">${icon.back}</button><span></span>${(preset.map ?? preset).presetHash && !tools.pane ? '<button class="yp-pill" data-yp="knobs">Perillas</button>' : ""}<button class="yp-ic" data-yp="menu" aria-label="Más">${icon.more}</button></div>`;
   }
   function head() {
     const { g } = view;
     return `<div class="yp-head">${tile(g)}<div><h1>${esc(g.name)}</h1><small>${esc(says(g, "en tu nube"))}</small></div></div>
-      <div class="yp-do"><button class="yp-main" data-yp="use">Usar en una canción</button>${mine(g).length ? `<button class="yp-ic yp-bin" data-yp="remove" aria-label="Borrar ${esc(g.name)}">${icon.bin}</button>` : ""}</div>`;
+      <div class="yp-do"><button class="yp-main" data-yp="use">Usar en una canción</button>${mine(g).length ? `<button class="yp-ic yp-bin yp-give" data-yp="share" aria-label="Compartir ${esc(g.name)}">${icon.share}</button><button class="yp-ic yp-bin" data-yp="remove" aria-label="Borrar ${esc(g.name)}">${icon.bin}</button>` : ""}</div>`;
   }
   const nowBox = () => `<div class="yp-now"><button data-yp="prev" aria-label="Preset anterior">${icon.prev}</button><div aria-live="polite"><h2></h2><p></p><small></small></div><button data-yp="next" aria-label="Preset siguiente">${icon.next}</button></div>`;
   // The categories to pick from, and those in the one that is picked.
@@ -5041,6 +5061,8 @@ globalThis.ycPlugins = (() => {
       if (!g.fx) tools.item(box, "Agregar más categorías", () => { close(); ycMacPlugins.open(g.source); });
       if (!g.fx && tools.one?.()) tools.item(box, "Mapear un preset individual", () => { close(); ycMacPlugins.open(g.source, true); });
       if (preset && !g.fx) tools.item(box, `Al cambiar de preset suena: ${auto().toLowerCase()}`, () => { close(); sounds(); });
+      if (mine(g).length) tools.item(box, `Compartir ${g.name}`, () => { close(); share(g).catch((err) => tools.toast(err.message)); });
+      for (const who of new Set(g.all.filter((p) => p.owner_id !== tools.user().id).map((p) => p.owner))) tools.item(box, `Quitar lo que me compartió @${who}`, () => { close(); leaveShare(g, who); });
       if (preset) tools.item(box, `Compartir, renombrar o borrar "${preset.name}"`, () => { close(); tools.menu(preset); });
       if (window.caches) {
         if (stars.length) tools.item(box, `Guardar tus favoritos en este aparato (${num(stars.length)})`, () => { close(); save(stars); });
@@ -5059,6 +5081,71 @@ globalThis.ycPlugins = (() => {
         else phrase(view.preset, how);
       });
       tools.item(box, "Cancelar", close);
+    });
+  }
+  // The names the plugin has in the account, of the presets that `own` says.
+  const sourcesOf = (g, own) => [g.source, ...new Set(g.all.filter(own).map((p) => p.source))].filter((s, i, all) => all.indexOf(s) === i);
+  function leaveShare(g, who) {
+    tools.confirm(`¿Quitar los presets de ${g.name} que te compartió @${who}? Las canciones que ya los usan no cambian.`, "Quitar", async () => {
+      await tools.api("plugins/shares", { method: "DELETE", json: { sources: sourcesOf(g, (p) => p.owner === who), from: who } });
+      if (view) leave();
+      tools.reload();
+    });
+  }
+  // The whole plugin, or categories of it, for a friend: with what is recorded later.
+  async function share(g = view.g) {
+    const isMine = (p) => p.owner_id === tools.user().id;
+    const sources = sourcesOf(g, isMine);
+    const { shares, people } = await tools.api(`plugins/shares?sources=${enc(JSON.stringify(sources))}`);
+    // A preset's own category, never one guessed by its name.
+    const counts = new Map();
+    for (const p of g.presets.filter((p) => isMine(p) && p.category)) counts.set(topOf(p.kind), (counts.get(topOf(p.kind)) ?? 0) + 1);
+    const picked = new Set();
+    tools.sheet(`Compartir ${g.name}`, (box, close) => {
+      const body = document.createElement("form");
+      body.className = "body yp-share";
+      const chips = [...counts].sort((a, b) => a[0].localeCompare(b[0]));
+      const total = g.presets.filter(isMine).length;
+      body.innerHTML = `<p class="note">Tu amigo lo acepta una vez. También le llega lo que grabes después. Oye tus grabaciones, no usa tu Mac.</p>
+        ${shares.map((s) => `<div class="share-row"><span>@${esc(s.username)} · ${esc([s.categories.join(", ") || "todo", s.waiting && "falta que acepte"].filter(Boolean).join(" · "))}</span><button type="button" data-out="${esc(s.username)}">Quitar</button></div>`).join("")}
+        <div class="yp-chips"><button type="button" class="yp-pill" data-cat="">Todo (${num(total)})</button>${chips.map(([c, n]) => `<button type="button" class="yp-pill" data-cat="${esc(c)}">${esc(c)} (${num(n)})</button>`).join("")}</div>
+        <input class="field" placeholder="Usuario de tu amigo" autocapitalize="none" autocorrect="off" spellcheck="false">
+        ${people.length ? `<div class="yp-chips">${people.map((u) => `<button type="button" class="yp-pill" data-who="${esc(u)}">@${esc(u)}</button>`).join("")}</div>` : ""}
+        <div class="err"></div><button class="btn"></button>`;
+      const field = body.querySelector("input"), err = body.querySelector(".err"), go = body.querySelector(".btn");
+      const mark = () => {
+        for (const b of body.querySelectorAll("[data-cat]")) b.classList.toggle("on", b.dataset.cat ? picked.has(b.dataset.cat) : !picked.size);
+        go.textContent = picked.size ? `Compartir ${picked.size === 1 ? [...picked][0] : `${picked.size} categorías`}` : `Compartir todo ${g.name}`;
+      };
+      body.addEventListener("click", async (e) => {
+        const b = e.target.closest("button[type=button]");
+        if (!b) return;
+        if (b.dataset.who) field.value = b.dataset.who;
+        else if (b.dataset.out) {
+          b.disabled = true;
+          try {
+            await tools.api("plugins/shares", { method: "DELETE", json: { sources, username: b.dataset.out } });
+            close();
+            share(g);
+          } catch (er) { b.disabled = false; err.textContent = er.message; }
+        } else {
+          const c = b.dataset.cat;
+          if (!c) picked.clear();
+          else if (!picked.delete(c)) picked.add(c);
+          mark();
+        }
+      });
+      body.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        go.disabled = true;
+        try {
+          const { waiting } = await tools.api("plugins/shares", { json: { sources, categories: [...picked], username: field.value.trim().replace(/^@/, "") } });
+          close();
+          tools.toast(waiting ? "Enviado ✓ Le llegó a Solicitudes" : "Listo ✓ Ya lo tiene", 4000);
+        } catch (er) { go.disabled = false; err.textContent = er.message; }
+      });
+      mark();
+      box.append(body);
     });
   }
   // The whole plugin, out of the account.
@@ -5098,6 +5185,7 @@ globalThis.ycPlugins = (() => {
     menu: () => menu(),
     about: (b) => menu(groups.find((g) => g.key === b.dataset.key)),
     remove: () => remove(view.g),
+    share: () => share().catch((err) => tools.toast(err.message)),
     fromMac: () => ycMacPlugins.open(view?.g.source),
     oneFromMac: () => ycMacPlugins.open(view.g.source, true),
     shelf(b) { shelf = b.dataset.shelf; draw(); },
@@ -5114,7 +5202,7 @@ globalThis.ycPlugins = (() => {
     },
     up: () => { view.octave = Math.min(6, view.octave + 1); keyboard(); },
     down: () => { view.octave = Math.max(1, view.octave - 1); keyboard(); },
-    knobs: () => { location.href = `studio.html?plugin=${enc(view.preset.id)}`; },
+    knobs: () => { location.href = `studio.html?plugin=${enc((view.preset.map ?? view.preset).id)}`; },
     sing: () => { if (!round && !view.working) return voicePlay(); voiceStop(); view.working = false; effect(); },
     dry: () => side(false),
     wet: () => side(true),
@@ -7269,8 +7357,8 @@ globalThis.ycMacWindow = (() => {
     <!-- wasm-opt off here: tools/web-dist.sh runs `wasm-opt -O3` itself after Trunk, as OpenPlayground's build does. -->
     
 <script type="module">
-import init, * as bindings from './honeydew-c48854e24e19593d.js';
-const wasm = await init({ module_or_path: './honeydew-c48854e24e19593d_bg.wasm' });
+import init, * as bindings from './honeydew-62d40367a6412cdd.js';
+const wasm = await init({ module_or_path: './honeydew-62d40367a6412cdd_bg.wasm' });
 
 
 window.wasmBindings = bindings;
@@ -7393,7 +7481,7 @@ dispatchEvent(new CustomEvent("TrunkApplicationStarted", {detail: {wasm}}));
         display: none;
       }
     </style>
-  <link rel="modulepreload" href="./honeydew-c48854e24e19593d.js" crossorigin="anonymous"><link rel="preload" href="./honeydew-c48854e24e19593d_bg.wasm.gz" as="fetch" crossorigin="anonymous"></head>
+  <link rel="modulepreload" href="./honeydew-62d40367a6412cdd.js" crossorigin="anonymous"><link rel="preload" href="./honeydew-62d40367a6412cdd_bg.wasm.gz" as="fetch" crossorigin="anonymous"></head>
   <body>
     <canvas id="the_canvas_id"></canvas>
     <p id="unsupported">YC Studio needs a newer browser: Chrome 96, Firefox 113 or Safari 16.4, or later.</p>
