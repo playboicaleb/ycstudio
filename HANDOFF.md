@@ -437,6 +437,11 @@ The Mac from the phone, first part (published 2027-01-02 with the owner's yes):
    - To see a phone in Chromium at two pixels a point: `--force-device-scale-factor=2 --window-size=390,844` and no
      viewport of Playwright's, whose `deviceScaleFactor: 2` draws the canvas wrong and misplaces every tap.
 The Mac from the phone, second part (published with it): downloads and installs, for the user's own phone only.
+The straight connection (2027-01-02, `crates/direct`): WebRTC between the phone and the Mac for a plugin's window, its sound and
+its touches; the relay carries the offer and the answer (`{direct}`) and goes on with all where the two do not reach each
+other, and for friends (each end learns the other's address). In the same Wi-Fi macOS asks for "local network". Tried
+against Chromium (`a_page_gets_it`, ignored), and through the bridge; not on a real phone.
+
 Whole plugins shared, and presets twice on the list (2027-01-02). `plugin_shares`: a plugin (each of its `source` names), or an
 outermost category of it, for a friend who accepts once (`share_requests`, type `plugin`); what is recorded later is theirs
 too (`BY_PLUGIN` in the API). `share()` in plugins.js. The list leaves out a map's own sound under two names (the same PRMS,

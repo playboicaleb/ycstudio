@@ -251,6 +251,8 @@ async fn serve(
     let (mut sounds, mut rest) = (VecDeque::new(), VecDeque::new());
     // The short way to the phone, while there is one, for what a window shows and plays.
     let mut direct: Option<Direct> = None;
+    // A picture's parts all go the same way.
+    let mut picture_direct = false;
     let (found, mut finds) = tokio::sync::mpsc::unbounded_channel();
     let (say, mut heard_direct) = tokio::sync::mpsc::unbounded_channel::<String>();
     let (mut pinged, mut heard) = (Instant::now(), Instant::now());
@@ -347,9 +349,19 @@ async fn serve(
                     sounds.clear();
                     rest.clear();
                 } else if let Some(next) = sounds.pop_front().or_else(|| rest.pop_front()) {
+                    use honeydew_stage::wire::{PICTURE, SOUND};
                     match (direct.as_ref().filter(|d| d.open()), next) {
-                        (Some(direct), Message::Binary(b)) if of_a_window(&b) => {
-                            direct.send(b[0] == honeydew_stage::wire::SOUND, b.into());
+                        (Some(direct), Message::Binary(b)) if b.first() == Some(&SOUND) => {
+                            direct.send(true, b.into());
+                        }
+                        (line, Message::Binary(b)) if b.first() == Some(&PICTURE) => {
+                            if b.get(5) == Some(&0) {
+                                picture_direct = line.is_some();
+                            }
+                            match line.filter(|_| picture_direct) {
+                                Some(direct) => direct.send(false, b.into()),
+                                None => send.send(Message::Binary(b)).await?,
+                            }
                         }
                         (_, next) => send.send(next).await?,
                     }
@@ -384,12 +396,6 @@ async fn serve(
             }
         }
     }
-}
-
-/// What a plugin's or an installer's window shows or plays.
-fn of_a_window(message: &[u8]) -> bool {
-    use honeydew_stage::wire::{PICTURE, SOUND};
-    matches!(message.first(), Some(&(PICTURE | SOUND)))
 }
 
 fn line_up(message: Message, sounds: &mut VecDeque<Message>, rest: &mut VecDeque<Message>) {
