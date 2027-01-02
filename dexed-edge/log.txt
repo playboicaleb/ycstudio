@@ -1,0 +1,207 @@
+far: opens
+[os-vst3] Dexed active at 48000 Hz (latency 0, ins [], outs [2])
+  says {"open":{"name":"Dexed","instrument":true}} after 111.066ms
+[os-vst3] Dexed restart flags 0x4
+event NSEventType(13) of 35
+  21 pictures, 217 KB, 0 blocks of sound, loudest 0, first after Some(152.959625ms)
+far: nobody touches it
+  0 pictures, 0 KB, 0 blocks of sound, loudest 0, first after None
+far: a finger over it
+mouse NSEventType(1) at CGPoint { x: 259.79999999999995, y: 337.0 } of 35: Some("JUCEView_6b949635bb2809f8")
+mouse NSEventType(6) at CGPoint { x: 259.79999999999995, y: 337.0 } of 35: Some("JUCEView_6b949635bb2809f8")
+event NSEventType(5) of 35
+event NSEventType(1) of 35
+event NSEventType(6) of 35
+mouse NSEventType(6) at CGPoint { x: 259.79999999999995, y: 340.37 } of 35: Some("JUCEView_6b949635bb2809f8")
+event NSEventType(6) of 35
+mouse NSEventType(6) at CGPoint { x: 259.79999999999995, y: 343.74 } of 35: Some("JUCEView_6b949635bb2809f8")
+event NSEventType(6) of 35
+mouse NSEventType(6) at CGPoint { x: 259.79999999999995, y: 347.11 } of 35: Some("JUCEView_6b949635bb2809f8")
+event NSEventType(6) of 35
+mouse NSEventType(6) at CGPoint { x: 259.79999999999995, y: 350.48 } of 35: Some("JUCEView_6b949635bb2809f8")
+event NSEventType(6) of 35
+mouse NSEventType(6) at CGPoint { x: 259.79999999999995, y: 353.85 } of 35: Some("JUCEView_6b949635bb2809f8")
+event NSEventType(6) of 35
+mouse NSEventType(6) at CGPoint { x: 259.79999999999995, y: 357.22 } of 35: Some("JUCEView_6b949635bb2809f8")
+event NSEventType(6) of 35
+mouse NSEventType(6) at CGPoint { x: 259.79999999999995, y: 360.5899999999999 } of 35: Some("JUCEView_6b949635bb2809f8")
+mouse NSEventType(6) at CGPoint { x: 259.79999999999995, y: 363.96000000000004 } of 35: Some("JUCEView_6b949635bb2809f8")
+mouse NSEventType(6) at CGPoint { x: 259.79999999999995, y: 367.3299999999999 } of 35: Some("JUCEView_6b949635bb2809f8")
+event NSEventType(6) of 35
+event NSEventType(6) of 35
+event NSEventType(6) of 35
+mouse NSEventType(6) at CGPoint { x: 259.79999999999995, y: 370.70000000000005 } of 35: Some("JUCEView_6b949635bb2809f8")
+event NSEventType(6) of 35
+mouse NSEventType(6) at CGPoint { x: 259.79999999999995, y: 374.06999999999994 } of 35: Some("JUCEView_6b949635bb2809f8")
+event NSEventType(6) of 35
+mouse NSEventType(6) at CGPoint { x: 259.79999999999995, y: 377.44000000000005 } of 35: Some("JUCEView_6b949635bb2809f8")
+event NSEventType(6) of 35
+mouse NSEventType(6) at CGPoint { x: 259.79999999999995, y: 380.80999999999995 } of 35: Some("JUCEView_6b949635bb2809f8")
+event NSEventType(6) of 35
+mouse NSEventType(6) at CGPoint { x: 259.79999999999995, y: 384.18000000000006 } of 35: Some("JUCEView_6b949635bb2809f8")
+mouse NSEventType(6) at CGPoint { x: 259.79999999999995, y: 387.54999999999995 } of 35: Some("JUCEView_6b949635bb2809f8")
+event NSEventType(6) of 35
+event NSEventType(6) of 35
+mouse NSEventType(6) at CGPoint { x: 259.79999999999995, y: 390.9200000000001 } of 35: Some("JUCEView_6b949635bb2809f8")
+event NSEventType(6) of 35
+mouse NSEventType(6) at CGPoint { x: 259.79999999999995, y: 394.28999999999996 } of 35: Some("JUCEView_6b949635bb2809f8")
+event NSEventType(6) of 35
+mouse NSEventType(6) at CGPoint { x: 259.79999999999995, y: 397.6600000000001 } of 35: Some("JUCEView_6b949635bb2809f8")
+event NSEventType(6) of 35
+mouse NSEventType(6) at CGPoint { x: 259.79999999999995, y: 401.03 } of 35: Some("JUCEView_6b949635bb2809f8")
+event NSEventType(6) of 35
+mouse NSEventType(6) at CGPoint { x: 259.79999999999995, y: 404.4 } of 35: Some("JUCEView_6b949635bb2809f8")
+event NSEventType(6) of 35
+mouse NSEventType(6) at CGPoint { x: 259.79999999999995, y: 407.77 } of 35: Some("JUCEView_6b949635bb2809f8")
+event NSEventType(6) of 35
+mouse NSEventType(6) at CGPoint { x: 259.79999999999995, y: 411.14 } of 35: Some("JUCEView_6b949635bb2809f8")
+event NSEventType(6) of 35
+mouse NSEventType(6) at CGPoint { x: 259.79999999999995, y: 414.51 } of 35: Some("JUCEView_6b949635bb2809f8")
+event NSEventType(6) of 35
+mouse NSEventType(6) at CGPoint { x: 259.79999999999995, y: 417.88 } of 35: Some("JUCEView_6b949635bb2809f8")
+event NSEventType(6) of 35
+mouse NSEventType(6) at CGPoint { x: 259.79999999999995, y: 421.25 } of 35: Some("JUCEView_6b949635bb2809f8")
+event NSEventType(6) of 35
+mouse NSEventType(6) at CGPoint { x: 259.79999999999995, y: 424.62 } of 35: Some("JUCEView_6b949635bb2809f8")
+event NSEventType(6) of 35
+mouse NSEventType(6) at CGPoint { x: 259.79999999999995, y: 427.99 } of 35: Some("JUCEView_6b949635bb2809f8")
+event NSEventType(6) of 35
+mouse NSEventType(6) at CGPoint { x: 259.79999999999995, y: 431.36 } of 35: Some("JUCEView_6b949635bb2809f8")
+event NSEventType(6) of 35
+mouse NSEventType(6) at CGPoint { x: 259.79999999999995, y: 434.73 } of 35: Some("JUCEView_6b949635bb2809f8")
+event NSEventType(6) of 35
+mouse NSEventType(2) at CGPoint { x: 259.79999999999995, y: 438.1 } of 35: Some("JUCEView_6b949635bb2809f8")
+event NSEventType(2) of 35
+  8 pictures, 40 KB, 0 blocks of sound, loudest 0, first after Some(0ns)
+far: a note
+  22 pictures, 236 KB, 49 blocks of sound, loudest 4315, first after Some(32.551167ms)
+[os-vst3] Dexed peak 0.132
+  13 pictures, 133 KB, 25 blocks of sound, loudest 1871, first after Some(29.123167ms)
+     _                   _ 
+  __| | _____  _____  __| |
+ / _` |/ _ \ \/ / _ \/ _` |
+| (_| |  __/>  <  __/ (_| |
+ \__,_|\___/_/\_\___|\__,_|
+VERSION 1.1.1
+SUCCESS: Cartridge sysex found with matching checksum
+[os-vst3] Dexed active at 48000 Hz (latency 0, ins [], outs [2])
+[os-vst3] Dexed restart flags 0x4
+event NSEventType(13) of 36
+permission true: YCStageWindow level -2147483624 866x674 at -865,200 shown at -865,200
+1-open: 866x674, 128 KB
+mouse NSEventType(1) at CGPoint { x: 25.980000000000018, y: 633.56 } of 36: Some("JUCEView_215e5fcd4cfa1b79")
+event NSEventType(5) of 36
+event NSEventType(1) of 36
+mouse NSEventType(6) at CGPoint { x: 25.980000000000018, y: 636.93 } of 36: Some("JUCEView_215e5fcd4cfa1b79")
+event NSEventType(6) of 36
+mouse NSEventType(6) at CGPoint { x: 25.980000000000018, y: 640.3 } of 36: Some("JUCEView_215e5fcd4cfa1b79")
+event NSEventType(6) of 36
+mouse NSEventType(6) at CGPoint { x: 25.980000000000018, y: 643.67 } of 36: Some("JUCEView_215e5fcd4cfa1b79")
+event NSEventType(6) of 36
+Sending sysex message: CHL=1 SUBSTATUS=1 (PARAMETER CHANGE) FORMAT=0 (VOICE PARAMETER)
+mouse NSEventType(6) at CGPoint { x: 25.980000000000018, y: 647.04 } of 36: Some("JUCEView_215e5fcd4cfa1b79")
+event NSEventType(6) of 36
+mouse NSEventType(6) at CGPoint { x: 25.980000000000018, y: 650.41 } of 36: Some("JUCEView_215e5fcd4cfa1b79")
+event NSEventType(6) of 36
+mouse NSEventType(6) at CGPoint { x: 25.980000000000018, y: 653.78 } of 36: Some("JUCEView_215e5fcd4cfa1b79")
+event NSEventType(6) of 36
+mouse NSEventType(6) at CGPoint { x: 25.980000000000018, y: 657.15 } of 36: Some("JUCEView_215e5fcd4cfa1b79")
+event NSEventType(6) of 36
+mouse NSEventType(6) at CGPoint { x: 25.980000000000018, y: 660.52 } of 36: Some("JUCEView_215e5fcd4cfa1b79")
+event NSEventType(6) of 36
+Sending sysex message: CHL=1 SUBSTATUS=1 (PARAMETER CHANGE) FORMAT=0 (VOICE PARAMETER)
+mouse NSEventType(6) at CGPoint { x: 25.980000000000018, y: 663.89 } of 36: Some("JUCEView_215e5fcd4cfa1b79")
+event NSEventType(6) of 36
+mouse NSEventType(6) at CGPoint { x: 25.980000000000018, y: 667.26 } of 36: Some("JUCEView_215e5fcd4cfa1b79")
+event NSEventType(6) of 36
+mouse NSEventType(2) at CGPoint { x: 25.980000000000018, y: 667.26 } of 36: Some("JUCEView_215e5fcd4cfa1b79")
+event NSEventType(2) of 36
+finger 0: changed Some([22, 11, 91, 524]); permission true: YCStageWindow level -2147483624 866x674 at -865,200 shown at -865,200
+2-finger: 866x674, 128 KB
+mouse NSEventType(1) at CGPoint { x: 60.620000000000005, y: 633.56 } of 36: Some("JUCEView_215e5fcd4cfa1b79")
+event NSEventType(5) of 36
+event NSEventType(1) of 36
+mouse NSEventType(6) at CGPoint { x: 60.620000000000005, y: 657.824 } of 36: Some("JUCEView_215e5fcd4cfa1b79")
+event NSEventType(6) of 36
+Sending sysex message: CHL=1 SUBSTATUS=1 (PARAMETER CHANGE) FORMAT=0 (VOICE PARAMETER)
+mouse NSEventType(6) at CGPoint { x: 60.620000000000005, y: 682.088 } of 36: None
+event NSEventType(6) of 36
+Sending sysex message: CHL=1 SUBSTATUS=1 (PARAMETER CHANGE) FORMAT=0 (VOICE PARAMETER)
+mouse NSEventType(6) at CGPoint { x: 60.620000000000005, y: 706.352 } of 36: None
+event NSEventType(6) of 36
+Sending sysex message: CHL=1 SUBSTATUS=1 (PARAMETER CHANGE) FORMAT=0 (VOICE PARAMETER)
+mouse NSEventType(6) at CGPoint { x: 60.620000000000005, y: 730.6160000000001 } of 36: None
+event NSEventType(6) of 36
+Sending sysex message: CHL=1 SUBSTATUS=1 (PARAMETER CHANGE) FORMAT=0 (VOICE PARAMETER)
+mouse NSEventType(6) at CGPoint { x: 60.620000000000005, y: 754.8800000000001 } of 36: None
+event NSEventType(6) of 36
+Sending sysex message: CHL=1 SUBSTATUS=1 (PARAMETER CHANGE) FORMAT=0 (VOICE PARAMETER)
+mouse NSEventType(6) at CGPoint { x: 60.620000000000005, y: 779.1439999999999 } of 36: None
+event NSEventType(6) of 36
+Sending sysex message: CHL=1 SUBSTATUS=1 (PARAMETER CHANGE) FORMAT=0 (VOICE PARAMETER)
+mouse NSEventType(6) at CGPoint { x: 60.620000000000005, y: 803.408 } of 36: None
+event NSEventType(6) of 36
+Sending sysex message: CHL=1 SUBSTATUS=1 (PARAMETER CHANGE) FORMAT=0 (VOICE PARAMETER)
+mouse NSEventType(6) at CGPoint { x: 60.620000000000005, y: 827.672 } of 36: None
+event NSEventType(6) of 36
+Sending sysex message: CHL=1 SUBSTATUS=1 (PARAMETER CHANGE) FORMAT=0 (VOICE PARAMETER)
+mouse NSEventType(6) at CGPoint { x: 60.620000000000005, y: 851.9360000000001 } of 36: None
+event NSEventType(6) of 36
+Sending sysex message: CHL=1 SUBSTATUS=1 (PARAMETER CHANGE) FORMAT=0 (VOICE PARAMETER)
+mouse NSEventType(6) at CGPoint { x: 60.620000000000005, y: 876.2 } of 36: None
+event NSEventType(6) of 36
+Sending sysex message: CHL=1 SUBSTATUS=1 (PARAMETER CHANGE) FORMAT=0 (VOICE PARAMETER)
+mouse NSEventType(2) at CGPoint { x: 60.620000000000005, y: 876.2 } of 36: None
+event NSEventType(2) of 36
+finger 1: changed Some([15, 11, 125, 525]); permission true: YCStageWindow level -2147483624 866x674 at -865,200 shown at -865,200
+3-finger: 866x674, 129 KB
+mouse NSEventType(1) at CGPoint { x: 216.5, y: 114.58000000000004 } of 36: Some("JUCEView_215e5fcd4cfa1b79")
+event NSEventType(5) of 36
+event NSEventType(1) of 36
+mouse NSEventType(6) at CGPoint { x: 216.5, y: 114.58000000000004 } of 36: Some("JUCEView_215e5fcd4cfa1b79")
+event NSEventType(6) of 36
+mouse NSEventType(6) at CGPoint { x: 216.5, y: 114.58000000000004 } of 36: Some("JUCEView_215e5fcd4cfa1b79")
+event NSEventType(6) of 36
+event NSEventType(13) of 38
+mouse NSEventType(6) at CGPoint { x: 216.5, y: 114.58000000000004 } of 36: Some("JUCEView_215e5fcd4cfa1b79")
+event NSEventType(6) of 36
+mouse NSEventType(6) at CGPoint { x: 216.5, y: 114.58000000000004 } of 36: Some("JUCEView_215e5fcd4cfa1b79")
+event NSEventType(6) of 36
+mouse NSEventType(6) at CGPoint { x: 216.5, y: 114.58000000000004 } of 36: Some("JUCEView_215e5fcd4cfa1b79")
+event NSEventType(6) of 36
+mouse NSEventType(6) at CGPoint { x: 216.5, y: 114.58000000000004 } of 36: Some("JUCEView_215e5fcd4cfa1b79")
+event NSEventType(6) of 36
+mouse NSEventType(6) at CGPoint { x: 216.5, y: 114.58000000000004 } of 36: Some("JUCEView_215e5fcd4cfa1b79")
+event NSEventType(6) of 36
+mouse NSEventType(6) at CGPoint { x: 216.5, y: 114.58000000000004 } of 36: Some("JUCEView_215e5fcd4cfa1b79")
+event NSEventType(6) of 36
+mouse NSEventType(6) at CGPoint { x: 216.5, y: 114.58000000000004 } of 36: Some("JUCEView_215e5fcd4cfa1b79")
+event NSEventType(6) of 36
+mouse NSEventType(6) at CGPoint { x: 216.5, y: 114.58000000000004 } of 36: Some("JUCEView_215e5fcd4cfa1b79")
+event NSEventType(6) of 36
+mouse NSEventType(2) at CGPoint { x: 216.5, y: 114.58000000000004 } of 36: Some("JUCEView_215e5fcd4cfa1b79")
+event NSEventType(2) of 36
+finger 2: changed Some([0, 0, 978, 812]); permission true: JUCEWindow_b8f94dc750773044 level -2147483624 112x263 at 1,62 shown at 1,62; YCStageWindow level -2147483624 866x674 at -865,200 shown at -865,200
+4-finger: 978x812, 140 KB
+menu-1: permission true: NSPopupMenuWindow level -2147483624 79x186 at 6,319 shown at 6,319; YCStageWindow level -2147483624 866x674 at -865,200 shown at -865,200; JUCEWindow_b8f94dc750773044 level -2147483624 112x263 at 1,62 shown at 1,62
+mouse NSEventType(1) at CGPoint { x: 39.5, y: 93.0 } of 39: Some("NSContextMenuItemView")
+mouse NSEventType(2) at CGPoint { x: 39.5, y: 93.0 } of 39: Some("NSContextMenuItemView")
+menu: picked true
+menu-2: permission true: YCStageWindow level -2147483624 866x674 at -865,200 shown at -865,200
+a picture takes 9.391181ms; 20 of them, 116 KB
+       24.65 real         2.20 user         0.75 sys
+           102940672  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+               37787  page reclaims
+                  35  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                 239  messages sent
+                 478  messages received
+                   0  signals received
+                 180  voluntary context switches
+               22008  involuntary context switches
+            61343424  peak memory footprint
