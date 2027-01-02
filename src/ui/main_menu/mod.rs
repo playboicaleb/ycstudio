@@ -186,10 +186,13 @@ pub enum MainMenuAction {
 
 /// The Help menu's links, after `What's new`: the project's own pages.
 pub const HELP_LINKS: [(&str, &str); 2] = [
-    ("User manual", "https://github.com/daijro/honeydew#readme"),
+    (
+        "User manual",
+        "https://github.com/playboicaleb/ycstudio#readme",
+    ),
     (
         "Report a problem",
-        "https://github.com/daijro/honeydew/issues",
+        "https://github.com/playboicaleb/ycstudio/issues",
     ),
 ];
 

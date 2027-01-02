@@ -14,9 +14,9 @@ use crate::APP_NAME;
 use crate::content::bundle::Credit;
 use crate::content::{Bundle, web};
 
-/// The logo's credit, as the README gives it.
-pub const LOGO: &str = "The icon is a derivative of \"Melon\" by afitrose. It is licensed as Free for commercial use \
-                        WITH ATTRIBUTION.";
+/// The app this one is based on, its licence and the source.
+pub const BASED_ON: &str = "Based on Honeydew by daijro and its contributors, https://github.com/daijro/honeydew. Free \
+                            software under the GPL-3.0-or-later; source: https://github.com/playboicaleb/ycstudio";
 /// The plugin hosting's credit (the desktop's; `vendor/lemon-studio`).
 const PLUGIN_HOSTS: &str = "VST3, VST2 and CLAP plugin hosting: Lemon Studio by ItsAlphaNeon (GPL-3.0-or-later), \
                             https://github.com/ItsAlphaNeon/Lemon-Studio";
@@ -77,7 +77,7 @@ fn lines(bundle: Option<&Bundle>, loading: &mut bool) -> Vec<String> {
         "Sound credits",
         "",
         &format!("{APP_NAME}:"),
-        LOGO,
+        BASED_ON,
         &effects(),
         THIRD_PARTY,
         "",
@@ -223,7 +223,7 @@ mod tests {
     fn the_screen_lists_each_source_with_its_licence_and_link_then_the_full_notices() {
         let text = rendered(Some(INDEX), "credits-listed");
         for want in [
-            LOGO,
+            BASED_ON,
             "License MIT:",
             "MuseScore_General by S. Christian Collins",
             "Full notice in CREDITS.txt",
@@ -242,7 +242,10 @@ mod tests {
     #[test]
     fn the_screen_never_names_the_original_and_without_a_bundle_shows_the_app_credits_alone() {
         let none = rendered(None, "credits-none");
-        assert!(none.contains(LOGO) && none.contains(NO_BUNDLE), "{none}");
+        assert!(
+            none.contains(BASED_ON) && none.contains(NO_BUNDLE),
+            "{none}"
+        );
         for text in [none, rendered(Some(INDEX), "credits-names")] {
             for banned in ["Image-Line", "FL Studio", "FL "] {
                 assert!(!text.contains(banned), "{banned}: {text}");

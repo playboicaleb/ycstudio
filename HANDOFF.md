@@ -405,6 +405,10 @@ Songs in the user's Drive too (2026-12-28): `cloud/functions/_songs.js`, `api/aw
 6y17. DONE Covers no longer blink (`dress` keeps the one that shows, and loaded pictures), the whole player's times are apart
     from its bar, and its line says which version plays (2027-01-01). Site only.
 
+6y18. DONE The logo is Caleb's strawberry (`assets/branding/README.md`; Mac `AppIcon.icns`, web, home screen, in-app glyph in
+colour) and what people see says "YC Studio" (`APP_NAME`). Data folders keep the name `FOLDER_NAME` = "Honeydew": never change
+it. Honeydew's credit and licence stay in the sound credits screen, the README and the notices.
+
 ## Task details
 
 ### 5. "Canción desde un beat"

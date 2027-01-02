@@ -2073,13 +2073,10 @@ fn opening_the_chord_editor_moves_the_focus_to_its_first_button_and_closing_it_g
 }
 
 #[test]
-fn the_floating_logo_and_the_menu_header_logo_are_text() {
-    // The silhouette is white (`text`) on the floating logo's `moduleFill` disc and beside the app name on the menu's
-    // gray header.
+fn the_floating_logo_and_the_menu_header_logo_keep_their_colours() {
+    // Neither is tinted: the logo has its own colours.
     let mut rig = Rig::with_synth();
     rig.frame(vec![]);
-    let colors = &rig.app.theme.colors;
-    let text = colors.text.to_color32();
     let rect = |rig: &Rig, id: egui::Id| rig.ctx.read_response(id).unwrap().rect;
     // Its icon sits 0.125 U left of the disc's centre, a little past the touch area's left edge.
     let corner = rig.image_tint_in(rect(&rig, egui::Id::new("app_logo")).expand(4.0));
@@ -2090,8 +2087,8 @@ fn the_floating_logo_and_the_menu_header_logo_are_text() {
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1170.0, 540.0));
     let m = crate::metrics::Metrics::from_pixels_per_point(1.0, crate::metrics::DEFAULT_UI_SCALE);
     let header = rig.image_tint_in(crate::ui::main_menu::shell_layout(screen, &m).header);
-    assert_eq!(corner, Some(text));
-    assert_eq!(header, Some(text));
+    assert_eq!(corner, Some(egui::Color32::WHITE));
+    assert_eq!(header, Some(egui::Color32::WHITE));
 }
 
 /// #114: with the keyboard panel hidden, a drag of the rack tab down past the screen's bottom stops it 0.25 U clear of

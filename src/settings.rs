@@ -719,7 +719,7 @@ fn open_storage(dir: &std::path::Path) -> Box<dyn eframe::Storage> {
         Some(name) => dir.join(name),
         None => crate::migrate_legacy_dir_once(
             &dir.join(crate::LEGACY_APP_NAME),
-            &dir.join(crate::APP_NAME),
+            &dir.join(crate::FOLDER_NAME),
         ),
     };
     let mut storage = FileStorage::open(app.join(SETTINGS_FILE));

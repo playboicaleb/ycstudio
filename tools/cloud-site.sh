@@ -7,7 +7,7 @@ set -eu
 cd "$(dirname "$0")/.."
 dist=$1 site=$2
 mkdir -p "$site"
-find "$site" -maxdepth 1 -type f \( -name 'honeydew-*' -o -name '*.html' -o -name '*.html.gz' \) -delete
+find "$site" -maxdepth 1 -type f \( -name 'honeydew-*' -o -name 'yc-logo-*' -o -name '*.html' -o -name '*.html.gz' \) -delete
 rm -rf "$site/snippets" "$site/functions"
 for f in "$dist"/*; do
     case $(basename "$f") in
@@ -24,7 +24,6 @@ done)
 map="<script type=\"importmap\">{\"imports\":{${imports%,}}}</script>"
 # The editor: the cloud hook inline, right after the charset, (deploy/_headers caches every .js for good) before the build's own scripts.
 awk -v lib=cloud/site/yc-lib.js -v beats=cloud/site/beats.js -v bar=cloud/site/studio-bar.js -v plugins=cloud/site/plugins.js -v panels=cloud/site/panels.js -v hook=cloud/site/studio-cloud.js -v discord=cloud/site/discord.js -v map="$map" '
-    { sub(/<title>Honeydew<\/title>/, "<title>YC Studio</title>") }
     /<meta charset/ && !done {
         print; print "    " map; print "    <script>"
         while ((getline line < lib) > 0) print line

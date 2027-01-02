@@ -645,7 +645,7 @@ fn android_main(app: AndroidApp) {
         ..Default::default()
     };
     if let Err(err) = eframe::run_native(
-        crate::APP_NAME,
+        crate::FOLDER_NAME,
         options,
         Box::new(|cc| Ok(Box::new(crate::app::HoneydewApp::new(cc)))),
     ) {

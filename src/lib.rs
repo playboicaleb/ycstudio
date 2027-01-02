@@ -39,8 +39,11 @@ pub mod zip;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod update;
 
-/// Display name, used for the window title, and the name of the app's data and settings folders.
-pub const APP_NAME: &str = "Honeydew";
+/// Display name: what the person sees.
+pub const APP_NAME: &str = "YC Studio";
+
+/// The name of the app's data and settings folders: the engine's, kept so that songs and settings stay where they are.
+pub const FOLDER_NAME: &str = "Honeydew";
 
 /// The app's former name: its data and settings folders, and its web storage keys, were named after it.
 pub const LEGACY_APP_NAME: &str = "Studio";

@@ -841,12 +841,12 @@ fn move_files(
 /// folder is unknown or not an absolute path.
 #[cfg(target_os = "android")]
 pub fn app_data_dir() -> Option<PathBuf> {
-    Some(crate::android::data_dir()?.join(crate::APP_NAME))
+    Some(crate::android::data_dir()?.join(crate::FOLDER_NAME))
 }
 
 #[cfg(target_os = "ios")]
 pub fn app_data_dir() -> Option<PathBuf> {
-    Some(crate::ios::data_dir()?.join(crate::APP_NAME))
+    Some(crate::ios::data_dir()?.join(crate::FOLDER_NAME))
 }
 
 #[cfg(all(not(target_arch = "wasm32"), not(mobile)))]
@@ -884,7 +884,7 @@ fn app_data_dir_from(
             data.join(app.to_lowercase())
         }
     };
-    let app = migrate(&named(crate::LEGACY_APP_NAME), &named(crate::APP_NAME));
+    let app = migrate(&named(crate::LEGACY_APP_NAME), &named(crate::FOLDER_NAME));
     Some(if cfg!(windows) { app.join("data") } else { app })
 }
 
@@ -2426,7 +2426,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(base);
         let (old, new) = (
             base.join("old"),
-            base.join("Documents").join(crate::APP_NAME),
+            base.join("Documents").join(crate::FOLDER_NAME),
         );
         for (path, bytes) in [
             ("My Songs/A.flm", &b"song"[..]),
@@ -2528,7 +2528,7 @@ mod tests {
         use crate::settings::{FileStorage, SETTINGS_FILE};
         let base = Temp::new("settings-userdir");
         let (old, new) = (
-            base.0.join("files").join(crate::APP_NAME),
+            base.0.join("files").join(crate::FOLDER_NAME),
             base.0.join("external"),
         );
         let other_disk = |_: &Path, _: &Path| Err(io::ErrorKind::CrossesDevices.into());

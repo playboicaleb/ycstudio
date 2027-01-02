@@ -6,6 +6,7 @@
   <key>CFBundleName</key><string>YC Studio</string>
   <key>CFBundleDisplayName</key><string>YC Studio</string>
   <key>CFBundleExecutable</key><string>honeydew-native</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSMicrophoneUsageDescription</key><string>YC Studio uses audio input to record your tracks.</string>

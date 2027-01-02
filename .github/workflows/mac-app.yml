@@ -36,7 +36,7 @@ jobs:
           plutil -insert CFBundleShortVersionString -string "$version" "$app/Contents/Info.plist"
           plutil -insert CFBundleVersion -string "$GITHUB_RUN_NUMBER" "$app/Contents/Info.plist"
           cp target/aarch64-apple-darwin/release/{honeydew-native,honeydew-import} "$app/Contents/MacOS/"
-          cp LICENSE THIRD_PARTY_NOTICES.md "$app/Contents/Resources/"
+          cp LICENSE THIRD_PARTY_NOTICES.md assets/macos/AppIcon.icns "$app/Contents/Resources/"
           codesign --force --sign - "$app/Contents/MacOS/honeydew-import"
           codesign --force --sign - "$app/Contents/MacOS/honeydew-native"
           codesign --force --deep --sign - "$app"
