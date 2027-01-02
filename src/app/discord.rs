@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
 mod bridge;
+mod friends;
 mod stage;
 use super::cloud::Ask;
 
@@ -147,6 +148,7 @@ struct Bot {
 pub(super) struct Discord {
     bot: Arc<Bot>,
     bridge: Option<bridge::Bridge>,
+    friends: friends::Friends,
     /// How far a recording was when the browser was last told.
     told: Option<Option<serde_json::Value>>,
     pub(super) open: bool,
@@ -268,6 +270,7 @@ impl Discord {
     /// At quit.
     pub(super) fn stop(&mut self) {
         self.bridge = None;
+        self.friends.stop();
         self.bot.stop();
     }
 
@@ -283,7 +286,21 @@ impl Discord {
         if pressed {
             self.press(ui.ctx());
         }
+        if ui.button("Compartir mi Mac").clicked() {
+            self.share();
+            return true;
+        }
         pressed
+    }
+
+    /// `Compartir mi Mac`.
+    pub(super) fn share(&mut self) {
+        self.friends.open = true;
+    }
+
+    /// Whether one of its sheets is over the app.
+    pub(super) fn over(&self) -> bool {
+        self.open || self.friends.open
     }
 
     pub(super) fn press(&mut self, ctx: &egui::Context) {
@@ -652,6 +669,15 @@ impl MediaSource for Live {
 impl HoneydewApp {
     /// Each frame: what the user's browser asks of this Mac's plugins, and how far a recording is.
     fn browser_asks(&mut self, ctx: &egui::Context) {
+        for bridge in self.discord.friends.bridges() {
+            for ask in bridge.asked() {
+                match ask {
+                    Ask::Window { uid, song } => bridge.window(&uid, song),
+                    Ask::Plugins => bridge.answer(crate::app::cloud::bank::listed()),
+                    _ => {}
+                }
+            }
+        }
         let Some(bridge) = &self.discord.bridge else {
             return;
         };
@@ -663,14 +689,7 @@ impl HoneydewApp {
             }
             if let Ask::Window { uid, song } = ask {
                 if let Some(bridge) = &self.discord.bridge {
-                    let plugin = match song {
-                        Some(mut song) => {
-                            song.state = bridge.stage.sent().into();
-                            crate::plugins::elsewhere(&song)
-                        }
-                        None => crate::plugins::opening(&uid).map(|(open, ..)| open),
-                    };
-                    bridge.stage.open(plugin);
+                    bridge.window(&uid, song);
                 }
                 continue;
             }
@@ -696,9 +715,21 @@ impl HoneydewApp {
         if discord.bridge.is_none() {
             discord.bridge = bridge::Bridge::resume(ctx, &discord.bot);
         }
+        discord.friends.resume(ctx, &discord.bot);
         if (lock(&discord.bot.worker).take_if(|w| w.thread.is_finished())).is_some() {
             // It ended by itself: say why.
             discord.open |= matches!(discord.bot.status(), Status::Failed(_));
+        }
+        if discord.friends.open {
+            let sheet = egui::Modal::new("share the Mac".into()).show(ctx, |ui| {
+                ui.set_width(380.);
+                ui.heading("Compartir mi Mac");
+                ui.add_space(8.);
+                discord.friends.sheet(ui, &discord.bot);
+                ui.add_space(12.);
+                ui.button("Cerrar").clicked()
+            });
+            discord.friends.open = !(sheet.inner || sheet.should_close());
         }
         if !discord.open {
             return;

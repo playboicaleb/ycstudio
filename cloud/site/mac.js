@@ -20,7 +20,9 @@ globalThis.ycMacPlugins = (() => {
   // window, where one preset is picked.
   function open(at = null, one = false) {
     if (!document.getElementById("mc-css")) document.head.append(Object.assign(document.createElement("style"), { id: "mc-css", textContent: CSS }));
-    const mac = side ?? ycMac;
+    // Theirs first; the one a friend shares has only windows to open.
+    let mac = side ?? (ycMac.paired || !ycFriendMac.paired ? ycMac : ycFriendMac);
+    const shared = () => mac === ycFriendMac;
     let list = null, recording = null, begun = false, says = "", query = "", asked = null, lone = null, cats = null, late = 0, again = 0;
     const picked = new Set(), opened = new Set();
     const s = sheet("Plugins de tu Mac", { tall: true, closed() {
@@ -79,6 +81,11 @@ globalThis.ycMacPlugins = (() => {
       mac.send({ do: "one", uid: p.uid });
       s.close();
     }
+    function windowOf(p) {
+      s.close();
+      ycMacWindow.replaced = () => tools.toast("Se conectó desde otra pestaña u otro teléfono.");
+      ycMacWindow.open(p, mac);
+    }
     const alone = (p) => (side && p && tools.one?.() ? `<button class="pn-side grow" data-do="single" data-uid="${esc(p.uid)}">Mapear un preset individual</button>` : "");
     // Its own window, on the phone (mac-window.js); in the Mac app it is a click away.
     const windowed = (p) => (side ? "" : `<button class="pn-side grow" data-do="window" data-uid="${esc(p.uid)}">Abrir su ventana</button>`);
@@ -102,15 +109,19 @@ globalThis.ycMacPlugins = (() => {
     function draw() {
       if (!s.root.isConnected) return;
       s.foot("");
-      title("Plugins de tu Mac");
+      title(shared() ? "Plugins de la Mac de tu amigo" : "Plugins de tu Mac");
       if (!mac.paired) return pairing();
       const told = says ? note(says) : "";
-      if (!mac.here) { s.body.innerHTML = told + note("Buscando tu Mac… Tiene que estar prendida, con YC Studio abierto."); return; }
+      if (!mac.here) {
+        s.body.innerHTML = told + note(shared() ? "Buscando la Mac de tu amigo… Tiene que estar prendida, con YC Studio abierto." : "Buscando tu Mac… Tiene que estar prendida, con YC Studio abierto.");
+        if (!side && (shared() || ycFriendMac.paired)) s.foot(`<button class="pn-side grow" data-do="other">${shared() ? "Usar mi Mac" : "Usar la Mac de mi amigo"}</button>`);
+        return;
+      }
       if (recording) return under(told);
       if (asked) return cats ? categories() : void (s.body.innerHTML = note(`Abriendo «${asked.name}» en la Mac para ver sus categorías…`), s.foot(windowed(asked)));
       if (!list) { s.body.innerHTML = told + note("Pidiendo la lista…"); return; }
       if (!list.length) { s.body.innerHTML = told + note("Tu Mac no tiene instrumentos, o todavía los está buscando."); return; }
-      s.body.innerHTML = `${told}${lone ? `<p>${alone(lone)}</p>` : ""}${find("Buscar plugin")}<div class="rows"></div>`;
+      s.body.innerHTML = `${told}${lone ? `<p>${alone(lone)}</p>` : ""}${side ? "" : `<p><button class="pn-side grow" data-do="other">${shared() ? (ycMac.paired ? "Ver los de mi Mac" : "Unir con mi Mac") : ycFriendMac.paired ? "Ver los de la Mac de mi amigo" : "Tengo el código de un amigo"}</button></p>`}${find("Buscar plugin")}<div class="rows"></div>`;
       typed(() => {
         const hits = list.filter((p) => plain(`${p.name} ${p.vendor}`).includes(plain(query)));
         s.body.querySelector(".rows").innerHTML = hits.map((p) => `<button class="pn-row" data-do="look" data-uid="${esc(p.uid)}">${ICON.instrument}${say(p.name, [p.vendor, p.format].filter(Boolean).join(" · "))}${ICON.on}</button>`).join("") || note("Ninguno se llama así.");
@@ -170,13 +181,16 @@ globalThis.ycMacPlugins = (() => {
       else rows();
     }
     function pairing() {
-      s.body.innerHTML = `${note("Solo la primera vez: en la Mac abre YC Studio, toca Conectar a Discord y luego Usar desde el navegador. Escribe aquí el código que sale.")}<form><input class="pn-in" placeholder="Código" maxlength="9" autocomplete="off" aria-label="Código"><p class="pn-dim err"></p><button class="pn-main">Unir con mi Mac</button></form>`;
+      s.body.innerHTML = `${note("Solo la primera vez: en la Mac abre YC Studio, toca Conectar a Discord y luego Usar desde el navegador. Si un amigo te comparte la suya, pídele su código. Escríbelo aquí.")}<form><input class="pn-in" placeholder="Código" maxlength="9" autocomplete="off" aria-label="Código"><p class="pn-dim err"></p><button class="pn-main">Unir con mi Mac</button></form>`;
       s.body.querySelector("form").addEventListener("submit", async (e) => {
         e.preventDefault();
         const go = s.body.querySelector("form button");
         go.disabled = true;
         try {
+          const own = ycMac.paired;
           await mac.pair(s.body.querySelector("input").value);
+          // The code says whose Mac it is of.
+          if (!side) mac = ycMac.paired && !own ? ycMac : ycFriendMac.paired ? ycFriendMac : ycMac;
           connect();
         } catch (why) {
           s.body.querySelector(".err").textContent = why.message;
@@ -187,13 +201,20 @@ globalThis.ycMacPlugins = (() => {
 
     s.on = (what, b) => {
       const id = b.dataset.id;
-      if (what === "look") return look(list.find((p) => p.uid === b.dataset.uid));
+      if (what === "other") {
+        mac.close();
+        clearTimeout(late);
+        [list, recording, asked, cats, says, query] = [null, null, null, null, "", ""];
+        mac = shared() ? ycMac : ycFriendMac;
+        return mac.paired ? connect() : draw();
+      }
+      if (what === "look") {
+        const p = list.find((x) => x.uid === b.dataset.uid);
+        return shared() ? windowOf(p) : look(p);
+      }
       if (what === "single") return single(list.find((p) => p.uid === b.dataset.uid));
       if (what === "window") {
-        const p = list.find((x) => x.uid === b.dataset.uid);
-        s.close();
-        ycMacWindow.replaced = () => tools.toast("Se conectó desde otra pestaña u otro teléfono.");
-        return ycMacWindow.open(p);
+        return windowOf(list.find((x) => x.uid === b.dataset.uid));
       }
       if (what === "stop") return mac.send({ do: "stop-recording" });
       if (what === "record") {

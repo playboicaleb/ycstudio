@@ -52,7 +52,7 @@ globalThis.ycMacWindow = (() => {
 
   // `plugin`: { uid, name }, or one of a song: { format, id, name, state, keep({ state, params }) }, its state in base64,
   // and `keep` is told what it is left at.
-  function open(plugin, mac = ycMac) {
+  function open(plugin, mac = null) {
     close();
     if (!document.getElementById("mw-css")) document.head.append(Object.assign(document.createElement("style"), { id: "mw-css", textContent: CSS }));
     root = document.createElement("div");
@@ -240,7 +240,7 @@ globalThis.ycMacWindow = (() => {
 
     // What was done in it goes to the song first.
     function leaving() {
-      if (closing || !plugin.keep || !shown || !touched || !mac.here) return close();
+      if (closing || !plugin.keep || !shown || !touched || !mac?.here) return close();
       closing = setTimeout(close, KEEPING);
       clearTimeout(quiet);
       tell("Guardando en la canción…");
@@ -255,7 +255,7 @@ globalThis.ycMacWindow = (() => {
       clearTimeout(quiet);
       clearTimeout(closing);
       resized.disconnect();
-      mac.send({ do: "window-close" });
+      mac?.send({ do: "window-close" });
       leave();
       sound.end();
       here.remove();
@@ -307,18 +307,33 @@ globalThis.ycMacWindow = (() => {
       replaced() { if (!ended) { close(); globalThis.ycMacWindow.replaced?.(); } },
     };
     function begin() {
+      // Theirs, or one that is shared with them.
+      const macs = [ycMac, ycFriendMac].filter((m) => m.paired);
+      if (!mac && macs.length > 1) return which(macs);
+      mac ??= macs[0];
       words("Buscando tu Mac…");
       late(8000, "Tu Mac no aparece. Tiene que estar prendida, con YC Studio abierto.");
       leave = mac.add(hooks);
     }
-    if (mac.paired) return begin();
+    function which(macs) {
+      const box = document.createElement("form");
+      box.innerHTML = `<p>¿En qué Mac lo abro?</p><button value="0">Mi Mac</button><button value="1">La Mac que me compartieron</button>`;
+      box.addEventListener("submit", (e) => {
+        e.preventDefault();
+        mac = macs[e.submitter.value];
+        box.replaceWith(document.createElement("p"));
+        begin();
+      });
+      $(".view p").replaceWith(box);
+    }
+    if (mac ? mac.paired : ycMac.paired || ycFriendMac.paired) return begin();
     // The first time in this browser.
     const form = document.createElement("form");
-    form.innerHTML = `<p>Para abrir su ventana hace falta tu Mac. Solo la primera vez: en la Mac, abre YC Studio, toca Conectar a Discord y luego Usar desde el navegador. Escribe aquí el código que sale.</p><input placeholder="Código" maxlength="9" autocapitalize="characters" autocomplete="off" aria-label="Código de la Mac"><button>Unir con mi Mac</button>`;
+    form.innerHTML = `<p>Para abrir su ventana hace falta tu Mac. Solo la primera vez: en la Mac, abre YC Studio, toca Conectar a Discord y luego Usar desde el navegador. Si un amigo te comparte la suya, pídele su código. Escríbelo aquí.</p><input placeholder="Código" maxlength="9" autocapitalize="characters" autocomplete="off" aria-label="Código de la Mac"><button>Unir con mi Mac</button>`;
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
       try {
-        await mac.pair(form.querySelector("input").value);
+        await (mac ?? ycMac).pair(form.querySelector("input").value);
         if (ended) return;
         form.replaceWith(document.createElement("p"));
         begin();

@@ -218,6 +218,11 @@ impl Drop for Banking {
     }
 }
 
+/// The plugins of this Mac that a browser may open.
+pub(in crate::app) fn listed() -> serde_json::Value {
+    serde_json::json!({ "plugins": instruments() })
+}
+
 impl HoneydewApp {
     /// Answers what a page asks about this Mac's instruments.
     pub(in crate::app) fn bank_asked(
@@ -227,7 +232,7 @@ impl HoneydewApp {
     ) -> Option<serde_json::Value> {
         let refused = |why: String| serde_json::json!({ "refused": why });
         match ask {
-            Ask::Plugins => Some(serde_json::json!({ "plugins": instruments() })),
+            Ask::Plugins => Some(listed()),
             Ask::Categories { uid } => {
                 if (self.cloud.looking.as_ref()).is_none_or(|l| l.uid != uid) {
                     match Looking::at(&uid, ctx) {

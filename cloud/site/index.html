@@ -2204,6 +2204,7 @@
       left: (id) => ycProjects.left(id),
       logout: () => say({ logout: true }),
       discord: () => say({ discord: true }),
+      share: () => say({ share: true }),
       create: (what) => say({ create: what }),
       restored: (id) => say({ restored: id }),
       save: async (blob, name) => say({ save: [name, await encode(blob)] }),

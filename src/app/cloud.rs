@@ -2,7 +2,7 @@
 //! folders, Sonidos, Compartido and `+ Nuevo`. A song opened from it, or made new in it, saves back to the cloud by
 //! itself a few seconds after each change. Requests run off the audio and UI threads.
 mod api;
-mod bank;
+pub(super) mod bank;
 mod hear;
 pub(super) use bank::Ask;
 mod pane;

@@ -45,6 +45,10 @@ struct Said {
     #[serde(default)]
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     discord: bool,
+    /// `Compartir mi Mac`.
+    #[serde(default)]
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    share: bool,
     /// A file to keep on this Mac: its name and its bytes in base64.
     save: Option<(String, String)>,
     /// The cloud does not answer.
@@ -304,7 +308,7 @@ impl HoneydewApp {
         let asks = match cloud.pane.over {
             true => !self.nav.overlays.is_empty(),
             false => {
-                self.discord.open
+                self.discord.over()
                     || matches!(self.nav.overlays.last(), Some(Overlay::Message { .. }))
             }
         };
@@ -429,6 +433,9 @@ impl HoneydewApp {
         }
         if said.discord {
             self.discord.press(ctx);
+        }
+        if said.share {
+            self.discord.share();
         }
         if let Some((name, data)) = said.save {
             self.keep_file(&name, &data);

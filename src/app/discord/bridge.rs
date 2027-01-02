@@ -49,14 +49,24 @@ impl Bridge {
             ctx,
             bot,
             format!("wss://{RELAY}/room/{key}?as=mac"),
+            false,
         ))
     }
 
-    fn open(ctx: &egui::Context, bot: &Arc<Bot>, url: String) -> Self {
+    /// The room of a friend of the user's, for what they may do here (`friends::allowed`).
+    pub fn friend(ctx: &egui::Context, bot: &Arc<Bot>, key: &str) -> Self {
+        Self::open(ctx, bot, format!("wss://{RELAY}/room/{key}?as=mac"), true)
+    }
+
+    fn open(ctx: &egui::Context, bot: &Arc<Bot>, url: String, friend: bool) -> Self {
         let (alive, mut ended) = oneshot::channel();
         let (ctx, bot) = (ctx.clone(), bot.clone());
         let desk = Arc::new(Mutex::new(Desk::default()));
         let window = desk.clone();
+        let mut guest = Guest {
+            friend,
+            ..Guest::default()
+        };
         let (stage, mut out) = Stage::new();
         let shown = stage.clone();
         std::thread::spawn(move || {
@@ -66,7 +76,7 @@ impl Bridge {
             let Ok(runtime) = runtime else { return };
             runtime.block_on(async {
                 tokio::select! {
-                    () = keep(&url, &ctx, &bot, &window, &shown, &mut out) => {}
+                    () = keep(&url, &ctx, &bot, &window, (&shown, &mut out), &mut guest) => {}
                     _ = &mut ended => {}
                 }
             });
@@ -83,6 +93,18 @@ impl Bridge {
         std::mem::take(&mut super::lock(&self.desk).asks)
     }
 
+    /// Opens the window of the installed plugin `uid`, or of a song's in the state that came before.
+    pub fn window(&self, uid: &str, song: Option<Box<crate::song::plugin::PluginRef>>) {
+        let plugin = match song {
+            Some(mut song) => {
+                song.state = self.stage.sent().into();
+                crate::plugins::elsewhere(&song)
+            }
+            None => crate::plugins::opening(uid).map(|(open, ..)| open),
+        };
+        self.stage.open(plugin);
+    }
+
     pub fn answer(&self, answer: Value) {
         super::lock(&self.desk).answers.push(answer);
     }
@@ -95,7 +117,7 @@ impl Bridge {
     /// Asks for a new code. The key stays the same, so browsers paired before go on.
     pub fn pair(bridge: &mut Option<Self>, ctx: &egui::Context, bot: &Arc<Bot>) {
         let key = load_secret(ROOM).or_else(|| {
-            let key: String = random::<16>()?.iter().map(|b| format!("{b:02x}")).collect();
+            let key = room_key()?;
             store_secret(ROOM, &key).ok().map(|()| key)
         });
         if bridge.is_none() {
@@ -104,13 +126,22 @@ impl Bridge {
         let (Some(key), Some(bridge)) = (key, bridge) else {
             return;
         };
-        let (shown, ctx) = (bridge.code.clone(), ctx.clone());
+        bridge.offer(ctx, &key);
+    }
+
+    /// Shows a new code for the room of `key`.
+    pub fn offer(&self, ctx: &egui::Context, key: &str) {
+        let (shown, ctx, key) = (self.code.clone(), ctx.clone(), key.to_owned());
         std::thread::spawn(move || {
             let code = offer(&key).ok_or("No hay conexión. Intenta otra vez.".to_owned());
             *super::lock(&shown) = Some(code.map(|c| format!("{} {}", &c[..4], &c[4..])));
             ctx.request_repaint();
         });
     }
+}
+
+pub(super) fn room_key() -> Option<String> {
+    Some(random::<16>()?.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 fn random<const N: usize>() -> Option<[u8; N]> {
@@ -142,16 +173,14 @@ async fn keep(
     ctx: &egui::Context,
     bot: &Arc<Bot>,
     desk: &Mutex<Desk>,
-    stage: &Stage,
-    out: &mut Out,
+    (stage, out): (&Stage, &mut Out),
+    guest: &mut Guest,
 ) {
     let mut wait = 2;
-    // Whether the bot is at the browser's sound, and since when the browser is away.
-    let mut guest = Guest::default();
     loop {
         let start = Instant::now();
         let replaced = matches!(
-            serve(url, ctx, bot, desk, (stage, &mut *out), &mut guest).await,
+            serve(url, ctx, bot, desk, (stage, &mut *out), guest).await,
             Ok(true)
         );
         guest.away.get_or_insert_with(Instant::now);
@@ -170,9 +199,14 @@ async fn keep(
     }
 }
 
+/// Who is in the browser.
 #[derive(Default)]
 struct Guest {
+    /// Not the user: a friend, who opens plugins and nothing else.
+    friend: bool,
+    /// The bot is at the browser's sound.
     playing: bool,
+    /// Since when nobody is there.
     away: Option<Instant>,
 }
 
@@ -225,10 +259,13 @@ async fn serve(
                         if let Some(order) = said["do"].as_str() {
                             guest.away = None;
                             match Ask::read(&said) {
+                                // The app says no to none of these: it is not asked.
+                                Some(ask) if guest.friend && !super::friends::allowed(&ask) => {}
                                 Some(ask) => {
                                     super::lock(desk).asks.push(ask);
                                     ctx.request_repaint();
                                 }
+                                None if guest.friend && order != "window-close" => {}
                                 None => {
                                     told = None;
                                     obey(order, &said, ctx, bot, stage, guest);
@@ -383,7 +420,7 @@ mod tests {
         BROWSER.set_on(true);
         let bot = Arc::new(Bot::default());
         let url = std::env::var("YC_RELAY_ROOM").unwrap();
-        let bridge = Bridge::open(&egui::Context::default(), &bot, url);
+        let bridge = Bridge::open(&egui::Context::default(), &bot, url, false);
         let mut reader = honeydew_audio::tap::Reader::new(&BROWSER);
         let start = std::time::Instant::now();
         let mut heard = Vec::new();

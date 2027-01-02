@@ -428,9 +428,8 @@ const ycLib = (() => {
 // The user's Mac, through a relay (cloud/discord-relay): its bot plays the studio's sound in Discord (discord.js), and it
 // records its plugins (index.html). The Mac must be on with YC Studio open. This browser is paired with it once, by a
 // code the Mac shows; the key it gives stays here. One page at a time: a newer one takes the place.
-const ycMac = (() => {
+const ycMacAt = (KEY) => {
   const RELAY = "yc-discord.demenciaemail.workers.dev";
-  const KEY = "yc-discord-room";
   let socket = null;
   // Who wants the Mac: { here(on), said(message), bytes?(message), replaced() }. One is the page's own (`open`); a
   // plugin's window comes and goes beside it (`add`). The connection is for all, and lasts as long as any.
@@ -501,7 +500,8 @@ const ycMac = (() => {
       });
       const key = await res.text();
       if (!res.ok || !/^[0-9a-f]{32}$/.test(key)) throw Error("Ese código no sirve o ya venció. Saca otro en la Mac.");
-      localStorage.setItem(KEY, key);
+      // A friend's Mac is not this user's, whatever page the code was typed in (src/app/discord/friends.rs).
+      localStorage.setItem(key.endsWith("f00d") ? FRIENDS_MAC : MY_MAC, key);
     },
     forget() {
       end();
@@ -521,4 +521,8 @@ const ycMac = (() => {
       return () => leave(user);
     },
   };
-})();
+};
+const MY_MAC = "yc-discord-room", FRIENDS_MAC = "yc-friend-mac";
+const ycMac = ycMacAt(MY_MAC);
+// One that a friend shares: its plugins' windows and nothing else.
+const ycFriendMac = ycMacAt(FRIENDS_MAC);

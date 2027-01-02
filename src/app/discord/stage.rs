@@ -99,6 +99,11 @@ impl Stage {
         });
     }
 
+    /// Whether a window is open.
+    pub(super) fn used(&self) -> bool {
+        lock(&self.window).is_some()
+    }
+
     /// A part of the state that the next window opens in.
     pub(super) fn part(&self, part: &str, first: bool) {
         let mut parts = lock(&self.parts);
