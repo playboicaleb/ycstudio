@@ -1246,7 +1246,11 @@ impl MainScreen {
         let rack_open = regions.rack.left() < area.right();
         let mut place = tab_place;
 
-        if !rack_open && !self.no_tab {
+        // Out of the way of the clips' bar, but not from under a finger that is moving it.
+        let held = Id::new("edge_tab place");
+        let covers = self.clips.row.over(rack_tab_pill(regions, place, m))
+            && ui.data(|d| d.get_temp::<f32>(held)).is_none();
+        if !rack_open && !self.no_tab && !covers {
             let pill = rack_tab_pill(regions, place, m);
             let hit = pill.with_max_x(screen.right());
             let icon = (IconId::RackTab, ink);
@@ -1254,7 +1258,6 @@ impl MainScreen {
             crate::ui::tooltip::tip(ui, hit, "Rack", Some("showRack"));
             // A drag up or down moves the tab along the edge with the finger, kept in its space; a tap still toggles
             // the rack.
-            let held = Id::new("edge_tab place");
             let travel =
                 rack_tab_pill(regions, 1.0, m).top() - rack_tab_pill(regions, 0.0, m).top();
             if tab.drag_started() {
@@ -4054,28 +4057,6 @@ mod tests {
             .collect()
     }
 
-    /// The `text` discs over the playlist grid (centre, radius, on a `background` α 0.3 rim): the handles have the rim,
-    /// the floating row's light bubbles none.
-    fn grid_discs(f: &Frame) -> Vec<(Pos2, f32, bool)> {
-        let c = theme_colors();
-        let (text, rim) = (
-            c.text.to_color32(),
-            Rgba {
-                a: 0.3,
-                ..c.background
-            }
-            .to_color32(),
-        );
-        let all = circles(f);
-        let rimmed = |p: Pos2| all.iter().any(|c| c.0 == p && c.2 == rim);
-        (all.iter())
-            .filter(|c| {
-                c.2 == text && (TOP..380.0).contains(&c.0.y) && c.0.x < 1100.0 && c.1 < 31.0
-            })
-            .map(|c| (c.0, c.1, rimmed(c.0)))
-            .collect()
-    }
-
     /// [`song_with_a_clip`] with an Audio Clip channel (3) whose one-bar clip from beat 0 does not loop: row 3, x 50 …
     /// 203.6, y 240 … 304.
     fn with_audio() -> Song {
@@ -5276,6 +5257,28 @@ mod tests {
         assert_eq!(rig.rect_of(button(0)), None);
     }
 
+    /// egui gives a thin widget the touches of a large one over it.
+    #[test]
+    fn a_short_clip_under_the_bar_leaves_its_buttons_alone() {
+        let delete = Id::new(("clip_button", 2_usize));
+        let mut song = song_with_a_clip();
+        let below = song.channels[2].clone();
+        song.channels.insert(3, below);
+        song.channels[3].lanes[0].clips[0].visible_len_beats = 0.1;
+        let mut rig = Rig::new(song);
+        rig.click(CLIP);
+        rig.frame(vec![]);
+        let at = rig.rect_of(delete).unwrap().center();
+        let tick = (at.x - GRID_X) / BEAT_PT * 128.0 - 6.0;
+        rig.song.channels[3].lanes[0].clips[0].start_tick = tick as _;
+        rig.frame(vec![]);
+        rig.frame(vec![]);
+        let clip = rig.rect_of(Id::new(("clip", 3_usize, 0_usize, 1_u32)));
+        assert!(clip.is_some_and(|c| c.width() < 16.0 && c.x_range().contains(at.x)));
+        rig.click(at);
+        assert_eq!((rig.clips(2).len(), rig.clips(3).len()), (0, 1));
+    }
+
     #[test]
     fn more_opens_the_clip_dropdown_whose_unlink_loop_edits_the_song() {
         let mut song = song_with_a_clip();
@@ -6436,7 +6439,7 @@ mod tests {
     fn a_and_the_bar_cut_at_the_playhead_and_the_bin_and_backspace_delete() {
         use egui::{Key, Modifiers};
         let button = |i: usize| Id::new(("clip_button", i));
-        let (delete, slice, paste) = (button(2), button(6), button(7));
+        let (slice, paste) = (button(6), button(7));
         let mut rig = Rig::new(song_with_a_clip());
         rig.click(CLIP);
         rig.frame(vec![]);
@@ -6625,15 +6628,6 @@ mod tests {
         let mut out = Vec::new();
         f.shapes.iter().for_each(|s| walk(&s.shape, &mut out));
         out
-    }
-
-    fn circles(f: &Frame) -> Vec<(Pos2, f32, Color32)> {
-        (f.shapes.iter())
-            .filter_map(|s| match &s.shape {
-                egui::Shape::Circle(c) => Some((c.center, c.radius, c.fill)),
-                _ => None,
-            })
-            .collect()
     }
 
     fn theme_colors() -> crate::theme::ThemeColors {

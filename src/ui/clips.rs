@@ -705,7 +705,7 @@ impl Clips {
                 }
             }
             let response = ui.interact(
-                rect.intersect(grid),
+                self.row.beside(rect.intersect(grid)),
                 Id::new(("clip", r.channel, r.lane, r.id)),
                 Sense::click_and_drag(),
             );
@@ -3559,6 +3559,24 @@ impl FloatingRow {
     /// Whether it covers any of `rect`, which is not to be touched through it.
     pub(crate) fn over(&self, rect: Rect) -> bool {
         self.drawn.is_some_and(|row| row.intersects(rect))
+    }
+
+    /// What a finger may reach of `rect`, a clip's: egui prefers a thin widget to a large one over it, and a short
+    /// clip took the touches of the button it was under. Of such a clip, the larger part out of the row.
+    fn beside(&self, rect: Rect) -> Rect {
+        let Some(row) = self.drawn.filter(|r| r.intersects(rect)) else {
+            return rect;
+        };
+        // Twice what egui calls thin.
+        if rect.width() > 32.0 {
+            return rect;
+        }
+        let over = rect.with_max_y(row.top().max(rect.top()));
+        let under = rect.with_min_y(row.bottom().min(rect.bottom()));
+        match over.height() > under.height() {
+            true => over,
+            false => under,
+        }
     }
 
     /// The row showed in its last frame.
