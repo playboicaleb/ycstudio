@@ -191,9 +191,22 @@ CREATE TABLE IF NOT EXISTS plugins (
   -- app), by which a song finds it where the plugin is not (added 2027-01-01: ALTER TABLE plugins ADD COLUMN states TEXT)
   states TEXT,
   in_song INTEGER, -- 1: the app recorded it of a song that plays it (added 2027-01-01: ALTER TABLE plugins ADD COLUMN in_song INTEGER)
+  -- The track it was recorded of, which names its files, where the plugin does not tell its preset's name: a beat finds it by
+  -- that (added 2027-01-02: ALTER TABLE plugins ADD COLUMN track TEXT)
+  track TEXT,
   created INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS sounds_folder ON sounds(folder_id);
+-- A plugin shared whole (`category` ''), or an outermost category of it: what is recorded later too (added 2027-01-02).
+CREATE TABLE IF NOT EXISTS plugin_shares (
+  owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  source TEXT NOT NULL, -- as `plugins.source`
+  category TEXT NOT NULL DEFAULT '',
+  created INTEGER NOT NULL,
+  PRIMARY KEY (user_id, owner_id, source, category)
+);
+CREATE INDEX IF NOT EXISTS plugin_shares_owner ON plugin_shares(owner_id);
 -- A user's favourite presets.
 CREATE TABLE IF NOT EXISTS plugin_stars (
   user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -239,7 +252,7 @@ CREATE TABLE IF NOT EXISTS share_requests (
   id TEXT PRIMARY KEY,
   from_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   to_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  item_type TEXT NOT NULL, -- those of `shares`, 'beat_page', 'beat' or 'voice'
+  item_type TEXT NOT NULL, -- those of `shares`, 'beat_page', 'beat', 'voice' or 'plugin' (its item_id: { sources, categories })
   item_id TEXT NOT NULL,
   can INTEGER NOT NULL DEFAULT 0, -- `can_edit` or `can` of the row it becomes
   created INTEGER NOT NULL,

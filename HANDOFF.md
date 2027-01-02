@@ -437,6 +437,14 @@ The Mac from the phone, first part (published 2027-01-02 with the owner's yes):
    - To see a phone in Chromium at two pixels a point: `--force-device-scale-factor=2 --window-size=390,844` and no
      viewport of Playwright's, whose `deviceScaleFactor: 2` draws the canvas wrong and misplaces every tap.
 The Mac from the phone, second part (published with it): downloads and installs, for the user's own phone only.
+Whole plugins shared, and presets twice on the list (2027-01-02). `plugin_shares`: a plugin (each of its `source` names), or an
+outermost category of it, for a friend who accepts once (`share_requests`, type `plugin`); what is recorded later is theirs
+too (`BY_PLUGIN` in the API). `share()` in plugins.js. The list leaves out a map's own sound under two names (the same PRMS,
+PLUG and PSTA: Hybrid's "General" was its "13 Soft Sine Pad") and the map of a preset that is recorded (`p.out`, `p.map`);
+nothing is deleted. Hybrid's state says its preset, "05 Soft Pads/13 Soft Sine Pad" (`PluginRef::preset`); Nexus 5's is
+encrypted. What a plugin does not tell the app calls "Sonido" and the account numbers, and `plugins.track` keeps the
+track's name, by which beats find it.
+
 Room (2027-01-02): what the phone brings leaves the Mac 5 GB (`downloads::KEEP`, `fits`): asked before a torrent, an upload,
    an unpacking or an installation, and watched each second while something comes (`errands.rs`, `weigh`); the phone's page
    shows what is free. Updates: macOS may refuse the app replacing itself ("App Management"), since it has no developer's

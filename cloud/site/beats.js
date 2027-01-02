@@ -303,7 +303,7 @@ globalThis.ycBeats = (() => {
     const mine = (await api("plugins")).plugins.filter((p) => samePlugin(p.source, plugin));
     // A recording of a preset is nearer to it than its knobs (its file is a .flmpst, told by presetHash).
     mine.sort((a, b) => !!a.presetHash - !!b.presetHash);
-    const exact = names.map((n) => mine.find((p) => words(p.name).join(" ") === words(n).join(" "))).find(Boolean);
+    const exact = names.map((n) => mine.find((p) => words(p.name).join(" ") === words(n).join(" ")) ?? mine.find((p) => p.track && words(p.track).join(" ") === words(n).join(" "))).find(Boolean);
     const copy = exact ?? mine[0];
     if (!copy) return null;
     const { files } = await api(`plugins/${enc(copy.id)}/files`);

@@ -501,6 +501,59 @@ test("a percent is kept only with what it was measured on", async () => {
   assert.deepEqual((await seen()).Milan, [null, null]);
 });
 
+test("a whole plugin is shared, or categories of it, with what is recorded later", async () => {
+  const [ana, beto, caro] = [await signUp("ana"), await signUp("beto"), await signUp("caro")];
+  let seed = 10;
+  const make = async (name, more = {}) => {
+    const bytes = noise(60, seed++);
+    await ok(await ana("PUT", `blobs/${sha(bytes)}`, bytes));
+    return (await ok(await ana("POST", "plugins", { name, source: "Purity", percent: 90, files: [{ path: `${more.track ?? name}.sfz`, hash: sha(bytes) }], ...more }))).plugin.id;
+  };
+  await make("Piano 1", { category: "Piano" });
+  await make("Pad 1", { category: "Synth / Pads" });
+  await make("Lead 1", { category: "Synth/Leads" });
+  await make("Otro", { source: "Nexus" });
+  const sees = async (call) => (await ok(await call("GET", "plugins"))).plugins.map((p) => p.name).sort();
+  const share = async (call, json) => ok(await call("POST", "plugins/shares", { sources: ["Purity"], ...json }));
+  const shares = async () => (await ok(await ana("GET", `plugins/shares?sources=${encodeURIComponent('["Purity"]')}`))).shares;
+
+  assert.equal((await beto("POST", "plugins/shares", { sources: ["Purity"], username: "caro" })).status, 404, "not theirs");
+  assert.deepEqual(await share(ana, { username: "beto", categories: ["Piano"] }), { ok: true, waiting: true });
+  // Said again before it was answered: one request, the last.
+  await share(ana, { username: "beto", categories: ["Synth"] });
+  const { requests } = await ok(await beto("GET", "requests"));
+  assert.deepEqual(requests.map((r) => [r.type, r.name, r.from]), [["plugin", "Purity: Synth", "ana"]]);
+  assert.deepEqual(await sees(beto), [], "not accepted yet");
+  await ok(await beto("POST", `requests/${requests[0].id}`));
+  assert.deepEqual(await sees(beto), ["Lead 1", "Pad 1"]);
+  await make("Pad 2", { category: "Synth/Pads" });
+  assert.deepEqual(await sees(beto), ["Lead 1", "Pad 1", "Pad 2"], "the later one");
+  // All of it, at once: they said yes before.
+  assert.equal((await share(ana, { username: "beto" })).waiting, false);
+  assert.deepEqual(await sees(beto), ["Lead 1", "Pad 1", "Pad 2", "Piano 1"]);
+  const [one] = (await ok(await beto("GET", "plugins"))).plugins;
+  await ok(await beto("GET", `plugins/${one.id}/files`));
+  await ok(await beto("PUT", "plugins/stars", { id: one.id, on: true }));
+  assert.equal((await ok(await beto("GET", "sounds/all"))).plugins.length, 4);
+  assert.equal((await caro("GET", `plugins/${one.id}/files`)).status, 404);
+  assert.deepEqual(await shares(), [{ username: "beto", categories: [] }]);
+  await ok(await ana("DELETE", "plugins/shares", { sources: ["Purity"], username: "beto" }));
+  assert.deepEqual([await sees(beto), await shares()], [[], []]);
+  assert.equal((await beto("GET", `plugins/${one.id}/files`)).status, 404);
+
+  // And the one it was shared with can leave it.
+  await share(ana, { username: "caro" });
+  await ok(await caro("POST", `requests/${(await ok(await caro("GET", "requests"))).requests[0].id}`));
+  assert.equal((await sees(caro)).length, 4);
+  await ok(await caro("DELETE", "plugins/shares", { sources: ["Purity"], from: "ana" }));
+  assert.deepEqual(await sees(caro), []);
+
+  // A plugin that does not say its preset's name: a number, and the track it was of.
+  for (const [track, name] of [["Canción Acordes", "Sonido"], ["Canción Bajo", "Sonido + Pro-Q 4"]]) await make(name, { source: "Nexus", track, itself: true, state: String(seed).padStart(24, "0") });
+  const nexus = (await ok(await ana("GET", "plugins"))).plugins.filter((p) => p.source === "Nexus");
+  assert.deepEqual(nexus.map((p) => [p.name, p.track]), [["Otro", null], ["Sonido 1", "Canción Acordes"], ["Sonido 2 + Pro-Q 4", "Canción Bajo"]]);
+});
+
 test("one plugin under two names stays one", async () => {
   const ana = await signUp("ana");
   const text = (s) => { const b = Buffer.alloc(2 + s.length); b.writeUInt16LE(s.length); b.write(s, 2); return b; };

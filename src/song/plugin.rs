@@ -93,6 +93,23 @@ impl PartialEq for PluginRef {
     }
 }
 
+/// The preset in a state that has it as its file is called, "05 Soft Pads/13 Soft Sine Pad" with an end of text after it.
+fn numbered(state: &[u8]) -> Option<String> {
+    let plain = |text: &[u8]| text.iter().all(|b| (32..127).contains(b) && *b != b'/');
+    let number = |text: &[u8]| matches!(text, [a, b, b' ', _, ..] if a.is_ascii_digit() && b.is_ascii_digit());
+    let slashes = (0..state.len()).filter(|i| state[*i] == b'/');
+    slashes.into_iter().find_map(|at| {
+        let after = &state[at + 1..];
+        let name = &after[..after.iter().take(64).position(|b| *b == 0)?];
+        let folder = (4..48).find_map(|n| {
+            let folder = state.get(at.checked_sub(n)?..at)?;
+            (number(folder) && plain(folder)).then_some(folder)
+        });
+        (folder.is_some() && number(name) && plain(name))
+            .then(|| String::from_utf8_lossy(name).trim().to_owned())
+    })
+}
+
 impl PluginRef {
     /// `format:id`, the identity plugin lists use.
     pub fn same_identity(&self, other: &Self) -> bool {
@@ -119,6 +136,11 @@ impl PluginRef {
     /// The name of its preset, for a plugin whose state is known to say it.
     pub fn preset(&self) -> Option<String> {
         const PURITY: &str = "4C584352";
+        // AIR's Hybrid, VST3 and VST2.
+        const HYBRID: [&str; 2] = ["97FF2B90447FA3BCC58A588BC331712B", "64726248"];
+        if HYBRID.iter().any(|id| self.id.eq_ignore_ascii_case(id)) {
+            return numbered(&self.state);
+        }
         if !self.id.eq_ignore_ascii_case(PURITY) {
             return None;
         }

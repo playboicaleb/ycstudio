@@ -39,6 +39,8 @@ const PLAYED_H: f32 = 7.0;
 /// How long a plugin has to load what its state names, before a render of a song that is not open.
 #[cfg(desktop)]
 const LOADS: std::time::Duration = std::time::Duration::from_secs(5);
+/// The account puts a number after it (`createPlugin` in cloud/functions/api).
+const UNTOLD: &str = "Sonido";
 const NOTHING: &str = "Este instrumento no suena, no hay nada que grabar";
 const FAILED: &str = "No se pudo grabar el instrumento";
 pub(super) const BUSY: &str = "Ya se está grabando otro. Espera a que termine.";
@@ -62,6 +64,9 @@ pub(super) enum Whose {
 #[derive(Clone, Debug)]
 pub(super) struct Capture {
     name: String,
+    /// What the account calls it, for a plugin that does not tell the name of its preset.
+    #[cfg(desktop)]
+    untold: Option<String>,
     /// The plugin (or our own instrument) recorded.
     #[cfg_attr(not(desktop), allow(dead_code))]
     source: String,
@@ -232,7 +237,7 @@ impl HoneydewApp {
         #[cfg(desktop)]
         #[cfg(not(desktop))]
         debug_assert!(!file, "only a computer records of a file");
-        let (name, now, identity) = {
+        let (name, now, identity, untold) = {
             // As it is now: the song only has the state of its last save.
             let mut now = source.clone();
             if !file {
@@ -242,6 +247,8 @@ impl HoneydewApp {
             // By itself it is the preset that is recorded, whatever the track is called.
             let preset = plugin.and_then(|p| p.preset()).filter(|_| quiet);
             let identity = plugin.and_then(|p| p.identity());
+            // The account numbers it: a track's name, often its song's, is no preset's.
+            let untold = (quiet && preset.is_none()).then_some(UNTOLD);
             let base: String = preset.unwrap_or(name).replace(bad, "_");
             let base: String = base.chars().take(50).collect();
             let with = if quiet {
@@ -249,14 +256,15 @@ impl HoneydewApp {
             } else {
                 String::new()
             };
-            (format!("{}{with}", base.trim()), now, identity)
+            let untold = untold.map(|name| format!("{name}{with}"));
+            (format!("{}{with}", base.trim()), now, identity, untold)
         };
         let source = match instrument {
             "" => "Instrumento".into(),
             name => name.to_owned(),
         };
         #[cfg(not(desktop))]
-        let _ = (&now, &identity);
+        let _ = (&now, &identity, &untold);
         let rate = match of.sample_rate {
             0 => self.audio.sample_rate().unwrap_or(NO_AUDIO_RATE),
             rate => rate,
@@ -280,6 +288,8 @@ impl HoneydewApp {
             asked,
             #[cfg(desktop)]
             identity,
+            #[cfg(desktop)]
+            untold,
             #[cfg(desktop)]
             sound: match file {
                 true => crate::plugins::from_file(|| capture::sound(&now)),
@@ -418,7 +428,7 @@ impl HoneydewApp {
             };
             // Here each recording has a name of its own; in the account the track's newest takes the place of the last,
             // and so does a preset's in its category.
-            let name = if itself || category.is_some() {
+            let name: std::borrow::Cow<'_, str> = if itself || category.is_some() {
                 what.name.into()
             } else {
                 name.clone()
@@ -427,7 +437,8 @@ impl HoneydewApp {
             let text = cut.text.replace(FOLDER, &name).into_bytes();
             let files = std::iter::once((format!("{name}.sfz"), text)).chain(samples);
             let uploads = self.cloud.upload_captured(Captured {
-                name: name.clone().into_owned(),
+                // The files go on by the track's name, by which a beat finds them.
+                name: what.untold.unwrap_or_else(|| name.clone().into_owned()),
                 source: what.source,
                 alike,
                 files: files.collect(),

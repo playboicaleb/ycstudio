@@ -945,6 +945,27 @@ fn in_preset(name: &str, fx: Option<&str>) -> crate::song::Channel {
 
 #[cfg(desktop)]
 #[test]
+fn hybrid_says_the_preset_it_is_in() {
+    let told = |id: &str, said: &[u8]| {
+        let plugin = crate::song::plugin::PluginRef {
+            id: id.into(),
+            state: [b"VST3/x \xff\xff".as_slice(), said, b"\0\xd9q\x0b"]
+                .concat()
+                .into(),
+            ..Default::default()
+        };
+        plugin.preset()
+    };
+    let name = Some("13 Soft Sine Pad".to_owned());
+    let said = b"05 Soft Pads/13 Soft Sine Pad";
+    assert_eq!(told("64726248", said), name);
+    assert_eq!(told("97FF2B90447FA3BCC58A588BC331712B", said), name);
+    assert_eq!(told("64726248", b"Soft Pads/Sine"), None);
+    assert_eq!(told("ABCDEF019182FAEB726546584E455855", said), None);
+}
+
+#[cfg(desktop)]
+#[test]
 fn a_recording_is_of_the_preset_with_its_effects() {
     use crate::song::capture::{effects_name, key, within};
     let plain = in_preset("Breath Bell 2", None);

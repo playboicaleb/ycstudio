@@ -1722,7 +1722,10 @@ impl HoneydewApp {
         plugins::store_copy_states(id, &mut channel.rack.modules);
         let (said, category) = (channel.rack.modules.iter())
             .filter_map(|m| m.file.plugin.as_deref())
-            .find_map(|p| plugins::mapping::bank::preset_in(&p.id, &p.state))
+            .find_map(|p| {
+                let told = plugins::mapping::bank::preset_in(&p.id, &p.state);
+                told.or_else(|| Some((p.preset()?, None)))
+            })
             .map_or((None, None), |(name, category)| (Some(name), category));
         let name = match typed.is_empty() {
             true => said.unwrap_or_default(),
