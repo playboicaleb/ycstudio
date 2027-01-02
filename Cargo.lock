@@ -3280,6 +3280,7 @@ version = "0.1.0"
 dependencies = [
  "bytes",
  "librqbit",
+ "rustls 0.23.49",
  "serde_json",
  "tokio",
 ]

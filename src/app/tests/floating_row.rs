@@ -184,14 +184,14 @@ fn a_tap_on_the_rack_is_not_the_editors(rig: &mut Rig, editor: &str, at: Pos2) {
     let rack = egui::Rect::from_min_max(pos2(530.0, 0.0), pos2(1170.0, PANEL_TOP));
     assert!(rack.contains(at), "{editor}: under the rack");
     rig.frame(vec![]);
-    assert!(row_shows(&rig), "{editor}: shown");
+    assert!(row_shows(rig), "{editor}: shown");
     zoom(rig, at);
-    assert!(!row_shows(&rig), "{editor}: hidden by the zoom");
+    assert!(!row_shows(rig), "{editor}: hidden by the zoom");
     rig.app.navigate(Nav::Open(Overlay::Rack(2)));
     rig.slide_rack();
     rig.click(at);
     rig.frame(vec![]);
-    assert!(!row_shows(&rig), "{editor}: still hidden");
+    assert!(!row_shows(rig), "{editor}: still hidden");
     rig.app.navigate(Nav::Close);
     // Sliding out, the rack resizes the editor's grid, which hides the row: the tap comes once it is out.
     rig.slide_rack();

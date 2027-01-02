@@ -23,6 +23,8 @@ fn main() -> eframe::Result {
     }
     #[cfg(target_os = "ios")]
     honeydew::ios::start();
+    #[cfg(desktop)]
+    honeydew_downloads::start();
     let icon = include_bytes!("../assets/branding/yc-logo-256.png");
     #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
     let mut options = eframe::NativeOptions {

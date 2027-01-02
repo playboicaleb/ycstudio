@@ -93,3 +93,10 @@ fn a_zip_tells_what_it_holds() {
     look::close(&shelf, "All.zip");
     std::fs::remove_dir_all(shelf.folder.parent().unwrap()).unwrap();
 }
+
+#[test]
+fn a_secure_connection_knows_its_cryptography() {
+    crate::start();
+    // Panics where nobody chose.
+    let _ = rustls::ClientConfig::builder();
+}

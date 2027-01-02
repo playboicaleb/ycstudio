@@ -45,11 +45,13 @@ jobs:
           at=https://releases.ubuntu.com/24.04/
           curl -sL "$at$(curl -sL $at | grep -o 'ubuntu[^"<>]*server[^"<>]*\.torrent' | head -1)" -o some.torrent
           magnet=$(python3 tools/magnet.py some.torrent); echo "$magnet"
-          # A Mac whose sudo asks for a password, as anybody's does.
+          # A Mac whose sudo asks for a password, as anybody's does. The runner's own is not known: root gets one.
           password=$(openssl rand -hex 8); echo "::add-mask::$password"
-          sudo sysadminctl -resetPasswordFor "$USER" -newPassword "$password"
+          sudo dscl . -passwd /Users/root "$password"
+          echo "Defaults rootpw" | sudo tee /etc/sudoers.d/rootpw >/dev/null
           sudo sh -c "sed -i '' 's/NOPASSWD://' /etc/sudoers; for f in /etc/sudoers.d/*; do sed -i '' 's/NOPASSWD://' \$f; done"
           sudo -k; sudo -n true && echo "sudo still asks for nothing"
+          echo "$password" | sudo -k -S true && echo "sudo knows the password"
           # From here and not with `open`: this shell may see the screen and touch it.
           YC_FRAMES=1 "/Applications/YC Studio.app/Contents/MacOS/honeydew-native" --background > said.txt 2>&1 &
           (for i in 1 2 3 4 5 6 7 8 9; do sleep 15; screencapture -x shots/screen-$i.png; done) &
