@@ -36,7 +36,7 @@ pub(super) struct Friends {
 
 /// What a friend may ask of this Mac.
 pub(super) fn allowed(ask: &Ask) -> bool {
-    matches!(ask, Ask::Plugins | Ask::Window { .. })
+    matches!(ask, Ask::Plugins | Ask::Window { .. } | Ask::Sound(_))
 }
 
 impl Friends {

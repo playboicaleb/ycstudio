@@ -134,6 +134,13 @@ fn plugins_of(song: &Song) -> Vec<&PluginRef> {
 }
 
 impl HoneydewApp {
+    /// A version is being made elsewhere, by the user's phone: it is looked for in `secs`.
+    pub(in crate::app) fn hear_soon(&mut self, ctx: &egui::Context, secs: f64) {
+        let hearing = &mut self.cloud.hearing;
+        hearing.at = hearing.at.min(ctx.input(|i| i.time) + secs);
+        ctx.request_repaint_after(Duration::from_secs_f64(secs));
+    }
+
     /// Each frame, after the version of the song just left.
     pub(super) fn hear_frame(&mut self, ctx: &egui::Context) {
         let cloud = &mut self.cloud;

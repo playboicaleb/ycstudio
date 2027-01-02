@@ -1,6 +1,7 @@
 //! A plugin's own window on the phone: the window's process (`crates/stage`) draws and plays, and the bridge carries it
 //! to the browser and the fingers back. One window at a time. The process ends with the page, or when the phone is gone.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -22,6 +23,11 @@ const PART: usize = 40 * 1024;
 /// No plugin's state is near it.
 const MOST: usize = 64 * 1024 * 1024;
 
+/// A part of the recording that the page asked for, beside the window's own kinds of bytes (`honeydew_stage::wire`).
+const SAMPLE: u8 = 3;
+/// Between two of them, so that a window goes on beside.
+const PACE: Duration = Duration::from_millis(25);
+
 /// What goes to the phone.
 pub(super) type Out = UnboundedReceiver<Message>;
 
@@ -30,6 +36,8 @@ pub(super) struct Stage {
     out: UnboundedSender<Message>,
     /// The state of a song's plugin, in base64, as it comes ([`PART`]).
     parts: Mutex<String>,
+    /// Ends the recording under way, which a newer one takes the place of.
+    recording: Mutex<Arc<AtomicBool>>,
 }
 
 fn said(what: &Value) -> Message {
@@ -49,6 +57,20 @@ fn spoken(bytes: &[u8]) -> Vec<Message> {
     parts.chain([said(&json!({ "whole": true }))]).collect()
 }
 
+/// Whether the Mac already slows itself down for its heat: whoever is at it has enough with that.
+fn hot() -> bool {
+    #[cfg(target_os = "macos")]
+    unsafe {
+        use objc2::{class, msg_send, rc::Retained, runtime::AnyObject};
+        let info: Retained<AnyObject> = msg_send![class!(NSProcessInfo), processInfo];
+        // NSProcessInfoThermalStateSerious, and critical
+        let state: isize = msg_send![&info, thermalState];
+        state >= 2
+    }
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
 impl Stage {
     pub(super) fn new() -> (Arc<Self>, Out) {
         let (out, go) = unbounded_channel();
@@ -56,6 +78,7 @@ impl Stage {
             window: Mutex::default(),
             out,
             parts: Mutex::default(),
+            recording: Mutex::default(),
         };
         (Arc::new(stage), go)
     }
@@ -70,6 +93,9 @@ impl Stage {
             let opened = plugin.and_then(|open| {
                 if !cfg!(target_os = "macos") {
                     return Err("Por ahora solo en la Mac".into());
+                }
+                if hot() {
+                    return Err("Tu Mac está muy caliente ahora. Déjala descansar unos minutos e intenta otra vez.".into());
                 }
                 let program = std::env::current_exe().map_err(|e| e.to_string())?;
                 let open = wire::Open {
@@ -96,6 +122,40 @@ impl Stage {
                     let _ = stage.out.send(said(&json!(Said::Failed(why))));
                 }
             }
+        });
+    }
+
+    /// Records the sound the plugin is in, in another process and as light as a bank's preset, and sends it: the page
+    /// keeps it for where the Mac is not.
+    pub(super) fn sound(self: &Arc<Self>, plugin: Result<crate::plugins::mapping::Open, String>) {
+        use crate::plugins::mapping::{Remote, bank};
+        let stop = Arc::new(AtomicBool::new(false));
+        std::mem::replace(&mut *lock(&self.recording), stop.clone()).store(true, Ordering::Relaxed);
+        let out = self.out.clone();
+        std::thread::spawn(move || {
+            let recorded = plugin.and_then(|open| {
+                let program = std::env::current_exe().map_err(|e| e.to_string())?;
+                let (mut remote, _) = Remote::open(program, open, stop.clone())?;
+                bank::sound(&mut remote)
+            });
+            if stop.load(Ordering::Relaxed) {
+                return;
+            }
+            let told = match recorded {
+                Ok((text, sample)) => {
+                    for (i, part) in sample.chunks(PART).enumerate() {
+                        let first = u8::from(i == 0);
+                        let message = [&[SAMPLE, first], part].concat();
+                        if stop.load(Ordering::Relaxed) || out.send(message.into()).is_err() {
+                            return;
+                        }
+                        std::thread::sleep(PACE);
+                    }
+                    json!({ "text": text, "folder": bank::FOLDER, "sample": bank::SAMPLE, "size": sample.len() })
+                }
+                Err(why) => json!({ "failed": why }),
+            };
+            let _ = out.send(said(&json!({ "sound": told })));
         });
     }
 
@@ -137,6 +197,7 @@ impl Stage {
     pub(super) fn close_if_gone(&self, away: Option<Instant>) {
         if away.is_some_and(|at| at.elapsed() > GONE) {
             self.close();
+            lock(&self.recording).store(true, Ordering::Relaxed);
         }
     }
 }

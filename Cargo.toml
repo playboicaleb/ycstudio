@@ -155,6 +155,8 @@ objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSGeometry", "NSString"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSGraphics", "NSResponder", "NSWindow", "NSView"] }
 # The Beats and Solicitudes sections, the cloud library's own page in the window (`app/cloud/pane.rs`).
+# How the app starts out of sight (`app/background.rs`): eframe's own.
+winit = { version = "0.30", default-features = false }
 honeydew-webpane = { path = "crates/webpane" }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

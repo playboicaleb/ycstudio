@@ -313,6 +313,15 @@ globalThis.ycPanels = (() => {
     });
   }
   const doIt = (ask) => act(ask).catch((err) => { tools.toast(err.message, 4000); return null; });
+  async function record(sound, plugin, mac) {
+    tools.toast(`Grabando el sonido de ${plugin.name} para cuando la Mac esté apagada…`);
+    try {
+      await tools.recorded(sound, await ycMacWindow.sound(plugin, mac), act);
+      tools.toast(`${plugin.name} ya suena en la canción sin la Mac ✓`);
+    } catch (err) {
+      if (err) tools.toast(`No se grabó el sonido de ${plugin.name}: ${err.message}`, 5000);
+    }
+  }
   // What the editor says: an answer, or that one of its own buttons opens a panel.
   function told(text) {
     const said = typeof text === "string" ? JSON.parse(text) : text;
@@ -322,7 +331,13 @@ globalThis.ycPanels = (() => {
     }
     if (said.window) {
       const { channel, module, ...plugin } = said.window;
-      return ycMacWindow.open({ ...plugin, keep: (kept) => doIt({ do: "window", channel, module, ...kept }) });
+      let sound = null; // what the account has no recording of yet
+      return ycMacWindow.open({
+        ...plugin,
+        keep: async (kept) => { sound = (await doIt({ do: "window", channel, module, ...kept }))?.sound ?? null; },
+        // Closed: how it was left is recorded there, for when the Mac is off.
+        left: (state, mac) => sound && record(sound, { ...plugin, state }, mac),
+      });
     }
     if (said.open) open(said.open, said, said.pick);
   }

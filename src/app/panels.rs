@@ -151,6 +151,7 @@ struct Ask {
     /// The channel, by its id.
     channel: i32,
     name: String,
+    /// The effects of a voice; `recorded`: where the library lists it.
     modules: Vec<String>,
     /// `window`: what the module `module` was left at in its own window, as `honeydew_stage::wire::Said::Kept`.
     module: i32,
@@ -366,7 +367,9 @@ impl HoneydewApp {
                     None => self.add_channel(kind, tick),
                 }
             }
-            "window" => self.panel_window(&ask, tick)?,
+            "window" => return self.panel_window(&ask, tick),
+            // What the page recorded and keeps in the account.
+            "recorded" => self.files.cloud_more(ask.modules),
             "beats" => self.slots.channel_rack.beats = true,
             "plugin" => self.panel_plugin(&ask, tick)?,
             "voice" | "try" => {
@@ -417,12 +420,7 @@ impl HoneydewApp {
             "hush" => self.hush(),
             // The studio is being left: nothing sounds, and a take ends with its clip.
             "stop" => {
-                self.hush();
-                self.main_screen.playing = false;
-                self.audio.send(honeydew_audio::device::AudioCommand::Stop);
-                self.stop_notes();
-                self.audio
-                    .send(honeydew_audio::device::AudioCommand::ResetSound);
+                self.fall_silent();
             }
             "starts" => return Ok(json!({ "starts": voice::starts() })),
             "keep" => {
@@ -456,8 +454,19 @@ impl HoneydewApp {
         Ok(json!({}))
     }
 
-    /// What a plugin was left at in its own window is the song's.
-    fn panel_window(&mut self, ask: &Ask, tick: u64) -> Result<(), String> {
+    /// Nothing plays any more.
+    pub(super) fn fall_silent(&mut self) {
+        self.hush();
+        self.main_screen.playing = false;
+        self.audio.send(honeydew_audio::device::AudioCommand::Stop);
+        self.stop_notes();
+        self.audio
+            .send(honeydew_audio::device::AudioCommand::ResetSound);
+    }
+
+    /// What a plugin was left at in its own window is the song's. What the account is to know a recording of it by is
+    /// told, when it has none.
+    fn panel_window(&mut self, ask: &Ask, tick: u64) -> Result<Value, String> {
         use base64::{Engine as _, engine::general_purpose::STANDARD};
         let state = STANDARD.decode(&ask.state).map_err(|e| e.to_string())?;
         let index = self.channel_of(ask.channel)?;
@@ -469,7 +478,26 @@ impl HoneydewApp {
             self.song_edited(SongEdit::Final, tick);
             self.files.save_now = true;
         }
-        Ok(())
+        let channel = &self.song.channels[index];
+        let whole =
+            crate::song::capture::instrument(channel).is_some_and(|m| m.instance_id == ask.module);
+        let plugin = (channel.rack.modules.iter())
+            .find(|m| m.instance_id == ask.module)
+            .and_then(|m| m.file.plugin.as_deref())
+            .filter(|_| whole && self.files.recording_of(channel).is_none());
+        Ok(plugin.map_or_else(
+            || json!({}),
+            |plugin| {
+                json!({ "sound": {
+                    "source": plugin.name,
+                    "identity": plugin.identity(),
+                    "name": plugin.preset().unwrap_or_else(|| channel.name.trim().to_owned()),
+                    "state": crate::song::capture::key(channel),
+                    // With effects after it, a recording of the plugin alone is not all of it.
+                    "effects": !crate::song::capture::effects_name(channel).is_empty(),
+                } })
+            },
+        ))
     }
 
     /// A plugin for the song: where the panel was opened for, on the channel said, or on a new one.
@@ -522,8 +550,15 @@ fn left_at(module: &mut ModuleInstance, state: Vec<u8>, params: &[(u32, f32)]) -
             *at = value.clamp(0.0, 1.0);
         }
     }
-    // Its preset is another now, which the plugin does not name.
-    module.file.preset_name.clear();
+    // Its preset is another now. Each time another name: a state is no edit ([`crate::song::plugin::PluginRef::state`]),
+    // and that of a plugin whose knobs stay where they were would go unseen, here and by who has the song open too.
+    const LEFT: &str = "Desde el celular";
+    let was = module.file.preset_name.as_str();
+    let name = plugin.preset().filter(|name| name != was);
+    module.file.preset_name = name.unwrap_or_else(|| match was.strip_prefix(LEFT) {
+        None => LEFT.into(),
+        Some(n) => format!("{LEFT} {}", n.trim().parse().unwrap_or(1) + 1),
+    });
     true
 }
 
@@ -552,7 +587,12 @@ mod tests {
             &[(7, 0.9), (3, 0.5), (40, 0.4)]
         ));
         assert_eq!(module.params, [1.0, 0.4, 0.9]);
-        assert!(module.file.preset_name.is_empty());
+        // With no knob moved it is an edit too.
+        let first = module.clone();
+        assert_ne!(first.file.preset_name, "Before");
+        assert!(left_at(&mut module, vec![3], &[]));
+        assert_ne!(first, module);
+        assert!(left_at(&mut module, vec![1, 2], &[]));
         assert!(!left_at(&mut module, vec![1, 2], &[]));
         assert!(!left_at(&mut module, vec![], &[]));
         assert_eq!(*module.file.plugin.unwrap().state, [1, 2]);

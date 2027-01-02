@@ -1,0 +1,89 @@
+# The Mac app out of sight (src/app/background.rs), used by a phone (tools/phone-check.mjs): what it answers, what the
+# screen shows and what it costs. It publishes nothing but its pictures, on the branch background-shots.
+name: Background check
+on:
+  push:
+    branches: [mac-desde-el-celular]
+    paths: ["src/app/background.rs", "src/app/discord/**", ".github/workflows/background-check.yml", "tools/phone-check.mjs"]
+permissions:
+  contents: write
+concurrency:
+  group: background-check
+  cancel-in-progress: true
+jobs:
+  check:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: { cache-on-failure: true }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: cargo build --release --locked --bin honeydew-native
+      - name: The app and a plugin
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          app="/Applications/YC Studio.app"
+          mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+          cp assets/macos/Info.plist "$app/Contents/"
+          cp assets/macos/AppIcon.icns "$app/Contents/Resources/"
+          cp target/release/honeydew-native "$app/Contents/MacOS/"
+          codesign --force --deep --sign - "$app"
+          mkdir plugins && cd plugins
+          gh release download -R asb2m10/dexed -p '*mac*' -p '*macos*' -p '*osx*' --clobber || true
+          for z in *.zip; do [ -f "$z" ] && ditto -x -k "$z" "x-${z%.zip}"; done
+          for d in *.dmg; do [ -f "$d" ] && hdiutil attach -nobrowse -readonly -mountpoint "m-${d%.dmg}" "$d" || true; done
+          find . -name '*.pkg' -maxdepth 4 -exec sh -c 'pkgutil --expand-full "$1" "p-$(basename "$1")"' _ {} \;
+          mkdir -p ~/Library/Audio/Plug-Ins/VST3
+          cp -R "$(find . -name 'Dexed.vst3' -prune -print | head -1)" ~/Library/Audio/Plug-Ins/VST3/
+          xattr -cr ~/Library/Audio/Plug-Ins/VST3
+      - name: Out of sight
+        shell: bash
+        run: |
+          set -x +e
+          mkdir shots
+          key=$(openssl rand -hex 16); echo "::add-mask::$key"
+          kept="$HOME/Library/Application Support/Honeydew"; mkdir -p "$kept"; printf %s "$key" > "$kept/discord-room"
+          cat > seen.swift <<'S'
+          import Cocoa
+          let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as! [[String: Any]]
+          for w in all where (w["kCGWindowOwnerName"] as? String ?? "").contains("oneydew") || (w["kCGWindowOwnerName"] as? String ?? "").contains("YC") { print(w["kCGWindowLayer"]!, w["kCGWindowAlpha"]!, w["kCGWindowBounds"]!) }
+          print("front:", NSWorkspace.shared.frontmostApplication?.localizedName ?? "-")
+          S
+          swiftc seen.swift -o seen
+          cost() { ps -axo pid,pcpu,cputime,rss,command | grep '[h]oneydew-native'; }
+          screencapture -x shots/0-before.png; ./seen
+          bad=0
+          open -g "/Applications/YC Studio.app" --args --background
+          for i in 1 2 3 4 5 6; do sleep 0.5; ./seen; done
+          node tools/phone-check.mjs "$key" list || bad=1
+          cat ~/Library/LaunchAgents/dev.ycstudio.desktop.login.plist
+          screencapture -x shots/1-away.png; ./seen
+          cost; sleep 30; cost
+          node tools/phone-check.mjs "$key" hold & phone=$!
+          sleep 25; screencapture -x shots/2-used.png; ./seen; cost; sleep 10; cost
+          wait $phone || bad=1
+          cost
+          osascript -e 'tell application "System Events" to tell process "honeydew-native" to click menu bar item 1 of menu bar 2' & sleep 3
+          screencapture -x shots/3-menu.png
+          node tools/phone-check.mjs "$key" paused & phone=$!
+          sleep 4
+          osascript -e 'tell application "System Events" to tell process "honeydew-native" to click menu item "Pausar" of menu 1 of menu bar item 1 of menu bar 2'
+          wait $phone || echo "not paused by the menu"
+          screencapture -x shots/4-paused.png
+          open "/Applications/YC Studio.app"; sleep 4; ./seen
+          screencapture -x shots/5-open.png
+          osascript -e 'tell application "System Events" to tell process "honeydew-native" to click button 1 of window 1'; sleep 2; ./seen
+          screencapture -x shots/6-closed.png; cost
+          ls -t ~/Library/Logs/DiagnosticReports | head
+          exit $bad
+      - if: always()
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          cd shots
+          for f in *.png; do sips -Z 1400 -s format jpeg "$f" --out "${f%.png}.jpg" >/dev/null; rm "$f"; done
+          git init -q -b background-shots && git add -A
+          git -c user.name=ci -c user.email=ci@localhost commit -qm "${{ github.sha }}"
+          git push -qf "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY" background-shots

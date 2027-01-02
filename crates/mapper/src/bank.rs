@@ -525,6 +525,50 @@ pub fn record(
     Ok(())
 }
 
+/// The sound the plugin is in as it was opened, whatever it is called: its SFZ and [`SAMPLE`], as [`Recorded`] has them.
+pub fn sound(remote: &mut Remote) -> Result<(String, Vec<u8>), String> {
+    let take = play(remote, &PLAYED)?;
+    zoned(&take, &PLAYED).ok_or_else(|| "no suena".into())
+}
+
+/// Every note in turn, of the preset the plugin is in.
+fn play(remote: &mut Remote, manner: &Manner) -> Result<[Vec<f32>; 2], &'static str> {
+    let mut out = [Vec::new(), Vec::new()];
+    for note in manner.notes() {
+        let ask = Ask {
+            state: 0,
+            feed: Feed::Voice,
+            clean: Clean::Knobs,
+            manner: automap_make::Manner::default(),
+            moved: Vec::new(),
+            key: note.key,
+            velocity: note.velocity,
+            hold: manner.hold,
+            length: manner.length,
+        };
+        let take = remote.heard(&ask).map_err(|_| "el plugin se cerró")?;
+        out.iter_mut()
+            .zip(take)
+            .for_each(|(out, side)| out.extend(side));
+    }
+    let loudest = out.iter().flatten().fold(0.0f32, |m, x| m.max(x.abs()));
+    if loudest < AUDIBLE {
+        return Err("no suena");
+    }
+    Ok(out)
+}
+
+/// What [`play`] gave as an instrument; `None` when no note of it sounds.
+fn zoned(take: &[Vec<f32>; 2], manner: &Manner) -> Option<(String, Vec<u8>)> {
+    let slots = Slots {
+        length: manner.length as f64,
+        hold: manner.hold as f64,
+        rate: RATE,
+    };
+    let zones = cut([&take[0], &take[1]], &manner.notes(), slots);
+    (!zones.is_empty()).then(|| instrument_in_one(&format!("{FOLDER}/{SAMPLE}"), &zones, RATE))
+}
+
 struct Run<'a> {
     remote: &'a mut Remote,
     known: HashSet<Named>,
@@ -575,7 +619,7 @@ impl Run<'_> {
         self.known.insert(preset.clone());
         let manner = manner(&preset.category);
         let take = if loaded {
-            self.play(&manner)
+            play(self.remote, &manner)
         } else {
             Err("no se pudo cargar")
         };
@@ -612,16 +656,9 @@ impl Run<'_> {
             }
             Some(_) => self.changes = true,
         }
-        let slots = Slots {
-            length: manner.length as f64,
-            hold: manner.hold as f64,
-            rate: RATE,
-        };
-        let zones = cut([&take[0], &take[1]], &manner.notes(), slots);
-        if zones.is_empty() {
+        let Some((text, sample)) = zoned(&take, &manner) else {
             return Ok((self.ended)(entry(Status::Failed, "no suena"), None));
-        }
-        let (text, sample) = instrument_in_one(&format!("{FOLDER}/{SAMPLE}"), &zones, RATE);
+        };
         self.recorded += 1;
         *self.each.entry(preset.category.clone()).or_default() += 1;
         let recorded = Recorded {
@@ -631,33 +668,6 @@ impl Run<'_> {
         };
         let more = (self.ended)(entry(Status::Recorded, ""), Some(recorded));
         Ok(more && !self.over())
-    }
-
-    /// Every note in turn, of the preset the plugin is in.
-    fn play(&mut self, manner: &Manner) -> Result<[Vec<f32>; 2], &'static str> {
-        let mut out = [Vec::new(), Vec::new()];
-        for note in manner.notes() {
-            let ask = Ask {
-                state: 0,
-                feed: Feed::Voice,
-                clean: Clean::Knobs,
-                manner: automap_make::Manner::default(),
-                moved: Vec::new(),
-                key: note.key,
-                velocity: note.velocity,
-                hold: manner.hold,
-                length: manner.length,
-            };
-            let take = self.remote.heard(&ask).map_err(|_| "el plugin se cerró")?;
-            out.iter_mut()
-                .zip(take)
-                .for_each(|(out, side)| out.extend(side));
-        }
-        let loudest = out.iter().flatten().fold(0.0f32, |m, x| m.max(x.abs()));
-        if loudest < AUDIBLE {
-            return Err("no suena");
-        }
-        Ok(out)
     }
 
     /// The name of the preset Purity is in after `program` of `bank`.

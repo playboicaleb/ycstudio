@@ -335,20 +335,25 @@
   const libraryHash = new Map(); // path → SHA-256
   const presetPath = new Map(); // a plugin's preset → where the editor lists it
   let usedPath = null; // the plugin's the page was opened with
+  // Recorded plugins go in the SoundFont Player's folder, each in one of its own (src/project_files, CLOUD_PLUGINS).
+  // One folder for each plugin, with its presets in it.
+  const dirOf = (p) => `\u0001plugins/${(p.source || "").replace(/[/\\:\u0000-\u001f]/g, "_").replace(/^[.\s]+/, "").trim() || "Otros"}/${p.folder}`;
+  const note = (p) => {
+    for (const f of p.files) libraryHash.set(`${dirOf(p)}/${f.path}`, f.hash);
+    presetPath.set(p.id, `${dirOf(p)}/${p.main}`);
+  };
+  const told = (p) => !p.source ? [] : [
+    // An .flp whose plugin does not run here plays the copy recorded from it (src/project_files/copies.rs).
+    `\u0001source/${p.source}${dirOf(p)}/${p.main}`,
+    // The sounds a recording is of: a song whose plugin does not run here finds its preset by them.
+    ...(p.states ? [`\u0001sounds/${p.states}${dirOf(p)}/${p.main}`] : []),
+  ];
   async function library() {
     const res = await api("sounds/all");
     const { sounds, plugins = [] } = await res.json();
     for (const s of sounds) libraryHash.set(s.path, s.hash);
-    // Recorded plugins go in the SoundFont Player's folder, each in one of its own (src/project_files, CLOUD_PLUGINS).
-    // One folder for each plugin, with its presets in it.
-    const dirOf = (p) => `\u0001plugins/${(p.source || "").replace(/[/\\:\u0000-\u001f]/g, "_").replace(/^[.\s]+/, "").trim() || "Otros"}/${p.folder}`;
-    for (const p of plugins) for (const f of p.files) libraryHash.set(`${dirOf(p)}/${f.path}`, f.hash);
-    for (const p of plugins) presetPath.set(p.id, `${dirOf(p)}/${p.main}`);
-    const list = [...libraryHash.keys()];
-    // An .flp whose plugin does not run here plays the copy recorded from it (src/project_files/copies.rs).
-    for (const p of plugins) if (p.source) list.push(`\u0001source/${p.source}${dirOf(p)}/${p.main}`);
-    // The sounds a recording is of: a song whose plugin does not run here finds its preset by them.
-    for (const p of plugins) if (p.source && p.states) list.push(`\u0001sounds/${p.states}${dirOf(p)}/${p.main}`);
+    for (const p of plugins) note(p);
+    const list = [...libraryHash.keys(), ...plugins.flatMap(told)];
     // "Usar en una canción": the editor opens a new song with it on a channel; a reload does not add it again.
     const use = plugins.find((p) => p.id === params.get("plugin"));
     if (use) {
@@ -631,6 +636,24 @@
       if (!globalThis.ycStudio) return setStatus("El editor todavía está abriendo");
       if (!songOpen) return setStatus("Tu canción todavía está abriendo");
       ycStudio.act(ask);
+    },
+    // A plugin's sound that the Mac recorded for this song (mac-window.js): in the account, and the song plays it.
+    async recorded({ source, identity, state, name, effects }, { text, folder, sample, bytes }, act) {
+      // Its full recording, with the effects, is known by the sound: this one only by its name.
+      if (effects && ycMac.paired) state = null;
+      name = name.replace(/[/\\:*?"<>|\u0000-\u001f\u007f]/g, "_").replace(/^[.\s]+/, "").slice(0, 80).trim() || "Preset";
+      // Another sound of the same name is another one.
+      const taken = (folder) => libraryHash.has(`${dirOf({ source, folder })}/${folder}.sfz`);
+      const first = name;
+      for (let n = 2; taken(name); n++) name = `${first} ${n}`;
+      const files = [{ path: `${name}.sfz`, bytes: new TextEncoder().encode(text.replaceAll(folder, name)) }, { path: `${name}/${sample}`, bytes }];
+      for (const f of files) f.hash = await ycLib.sha256(f.bytes);
+      await ycLib.uploadBlobs(files, () => {});
+      const list = files.map(({ path, hash }) => ({ path, hash }));
+      const { plugin } = await json("plugins", { json: { source, name, identity, itself: true, state, files: list } });
+      const p = { id: plugin.id, folder: name, source, states: state, main: files[0].path, files: list };
+      note(p);
+      await act({ do: "recorded", modules: [...list.map((f) => `${dirOf(p)}/${f.path}`), ...told(p)] });
     },
     async add(p, channel, act) {
       if (!presetPath.has(p.id)) throw new Error("Ese preset todavía se está bajando. Intenta otra vez.");

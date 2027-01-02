@@ -172,13 +172,18 @@ fn load_token() -> Option<String> {
     load_secret("discord-bot")
 }
 
-fn load_secret(name: &str) -> Option<String> {
+pub(super) fn load_secret(name: &str) -> Option<String> {
     let token = std::fs::read_to_string(secret_path(name)?).ok()?;
     Some(token.trim().to_owned()).filter(|t| !t.is_empty())
 }
 
+#[cfg(target_os = "macos")]
+pub(super) fn drop_secret(name: &str) -> std::io::Result<()> {
+    std::fs::remove_file(secret_path(name).ok_or(std::io::ErrorKind::NotFound)?)
+}
+
 /// Written to a file that is this user's only from the start.
-fn store_secret(name: &str, token: &str) -> std::io::Result<()> {
+pub(super) fn store_secret(name: &str, token: &str) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     let path = secret_path(name).ok_or(std::io::ErrorKind::NotFound)?;
@@ -267,6 +272,26 @@ impl Discord {
         self.bot.live()
     }
 
+    /// Whether a phone knows this Mac, the user's or a friend's.
+    #[cfg(target_os = "macos")]
+    pub(super) fn paired(&self) -> bool {
+        self.bridge.is_some() || self.friends.bridges().next().is_some()
+    }
+
+    /// The plugins' windows that phones have open.
+    #[cfg(target_os = "macos")]
+    pub(super) fn used(&self) -> usize {
+        let all = self.bridge.iter().chain(self.friends.bridges());
+        all.filter(|b| b.stage.used()).count()
+    }
+
+    /// No phone is listened to, until [`HoneydewApp::discord_ui`] goes on.
+    #[cfg(target_os = "macos")]
+    pub(super) fn pause(&mut self) {
+        self.bridge = None;
+        self.friends = friends::Friends::default();
+    }
+
     /// At quit.
     pub(super) fn stop(&mut self) {
         self.bridge = None;
@@ -299,6 +324,7 @@ impl Discord {
     }
 
     /// Whether one of its sheets is over the app.
+    #[cfg(target_os = "macos")]
     pub(super) fn over(&self) -> bool {
         self.open || self.friends.open
     }
@@ -668,11 +694,30 @@ impl MediaSource for Live {
 
 impl HoneydewApp {
     /// Each frame: what the user's browser asks of this Mac's plugins, and how far a recording is.
+    /// The plugin of a song that is open here too: a knob turned here since the song was last saved goes along.
+    fn as_it_is_here(&self, plugin: &mut crate::song::plugin::PluginRef) {
+        for channel in &self.song.channels {
+            for module in &channel.rack.modules {
+                let here = module.file.plugin.as_deref();
+                // The phone knows of nothing newer.
+                if here.is_some_and(|h| h.id == plugin.id && h.state == plugin.state) {
+                    let mut now = [module.clone()];
+                    crate::plugins::store_copy_states(channel.id, &mut now);
+                    if let Some(now) = now[0].file.plugin.take() {
+                        plugin.state = now.state;
+                    }
+                    return;
+                }
+            }
+        }
+    }
+
     fn browser_asks(&mut self, ctx: &egui::Context) {
         for bridge in self.discord.friends.bridges() {
             for ask in bridge.asked() {
                 match ask {
                     Ask::Window { uid, song } => bridge.window(&uid, song),
+                    Ask::Sound(song) => bridge.sound(&song),
                     Ask::Plugins => bridge.answer(crate::app::cloud::bank::listed()),
                     _ => {}
                 }
@@ -687,15 +732,22 @@ impl HoneydewApp {
             if ask == Ask::Plugins {
                 self.discord.told = None;
             }
-            if let Ask::Window { uid, song } = ask {
-                if let Some(bridge) = &self.discord.bridge {
+            match (ask, &self.discord.bridge) {
+                (Ask::Window { uid, mut song }, Some(bridge)) => {
+                    if let Some(song) = &mut song {
+                        self.as_it_is_here(song);
+                    }
                     bridge.window(&uid, song);
                 }
-                continue;
-            }
-            // The plugin's window is on the Mac, not where the browser is.
-            if !matches!(ask, Ask::One { .. }) {
-                answers.extend(self.bank_asked(ctx, ask));
+                (Ask::Sound(song), Some(bridge)) => {
+                    bridge.sound(&song);
+                    // Its song is saved in a moment, and has more to record than the plugin alone: its effects, and
+                    // what the library plays of it.
+                    self.hear_soon(ctx, 60.);
+                }
+                // The plugin's window is on the Mac, not where the browser is.
+                (Ask::One { .. }, _) => {}
+                (ask, _) => answers.extend(self.bank_asked(ctx, ask)),
             }
         }
         let now = self.bank_told();
@@ -711,11 +763,17 @@ impl HoneydewApp {
     /// Each frame: the Discord sheet while it is open.
     pub(super) fn discord_ui(&mut self, ctx: &egui::Context) {
         self.browser_asks(ctx);
+        #[cfg(target_os = "macos")]
+        let paused = self.background.paused();
+        #[cfg(not(target_os = "macos"))]
+        let paused = false;
         let discord = &mut self.discord;
-        if discord.bridge.is_none() {
-            discord.bridge = bridge::Bridge::resume(ctx, &discord.bot);
+        if !paused {
+            if discord.bridge.is_none() {
+                discord.bridge = bridge::Bridge::resume(ctx, &discord.bot);
+            }
+            discord.friends.resume(ctx, &discord.bot);
         }
-        discord.friends.resume(ctx, &discord.bot);
         if (lock(&discord.bot.worker).take_if(|w| w.thread.is_finished())).is_some() {
             // It ended by itself: say why.
             discord.open |= matches!(discord.bot.status(), Status::Failed(_));

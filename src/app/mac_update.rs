@@ -46,7 +46,7 @@ pub(super) struct MacUpdate {
 }
 
 /// The bundle this process runs from: `…/YC Studio.app` from `…/YC Studio.app/Contents/MacOS/<exe>`.
-fn running_bundle() -> Option<PathBuf> {
+pub(super) fn running_bundle() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
     let bundle = exe.parent()?.parent()?.parent()?.to_path_buf();
     (bundle.extension()? == "app").then_some(bundle)

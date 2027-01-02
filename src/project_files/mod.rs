@@ -891,6 +891,11 @@ impl ProjectFiles {
         self.library_changes += 1;
     }
 
+    /// The cloud library has more: what its page lists now.
+    pub(crate) fn cloud_more(&mut self, files: Vec<String>) {
+        self.cloud_library(files);
+    }
+
     /// Where the cloud library's file `path` is listed: a recorded instrument's ([`CLOUD_PLUGINS`]) in the folder the
     /// Mac keeps its own in, any other in [`Self::cloud_dir`]. `None` for a path that would leave it.
     fn cloud_target(&self, path: &str) -> Option<PathBuf> {

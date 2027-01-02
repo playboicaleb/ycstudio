@@ -33,6 +33,8 @@ pub(in crate::app) enum Ask {
         uid: String,
         song: Option<Box<crate::song::plugin::PluginRef>>,
     },
+    /// The sound of a song's plugin in the state that came before, recorded for where the Mac is not.
+    Sound(Box<crate::song::plugin::PluginRef>),
     Plugins,
     /// What there is to choose of the plugin `uid`.
     Categories {
@@ -78,7 +80,7 @@ impl Ask {
                     },
                 })
             }
-            "window" => {
+            what @ ("window" | "sound") => {
                 let text = |key: &str| said[key].as_str().unwrap_or_default().to_owned();
                 let song = crate::song::plugin::PluginRef {
                     format: text("format"),
@@ -86,10 +88,14 @@ impl Ask {
                     name: text("name"),
                     ..Default::default()
                 };
-                Some(Self::Window {
-                    uid: text("uid"),
-                    song: (!song.id.is_empty()).then(|| Box::new(song)),
-                })
+                let song = (!song.id.is_empty()).then(|| Box::new(song));
+                match what {
+                    "sound" => song.map(Self::Sound),
+                    _ => Some(Self::Window {
+                        uid: text("uid"),
+                        song,
+                    }),
+                }
             }
             "one" => Some(Self::One { uid: uid()? }),
             "stop-recording" => Some(Self::Stop),
@@ -259,7 +265,7 @@ impl HoneydewApp {
                 None
             }
             // The bridge's own (`app/discord/stage.rs`).
-            Ask::Window { .. } => None,
+            Ask::Sound(_) | Ask::Window { .. } => None,
             Ask::Stop => {
                 self.stop_bank();
                 None

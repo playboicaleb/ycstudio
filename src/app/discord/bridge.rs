@@ -80,6 +80,10 @@ impl Bridge {
                     _ = &mut ended => {}
                 }
             });
+            if guest.playing {
+                bot.stop();
+            }
+            shown.close();
         });
         Self {
             code: Code::default(),
@@ -93,16 +97,18 @@ impl Bridge {
         std::mem::take(&mut super::lock(&self.desk).asks)
     }
 
-    /// Opens the window of the installed plugin `uid`, or of a song's in the state that came before.
+    /// Opens the window of the installed plugin `uid`, or of a song's.
     pub fn window(&self, uid: &str, song: Option<Box<crate::song::plugin::PluginRef>>) {
         let plugin = match song {
-            Some(mut song) => {
-                song.state = self.stage.sent().into();
-                crate::plugins::elsewhere(&song)
-            }
+            Some(song) => crate::plugins::elsewhere(&song),
             None => crate::plugins::opening(uid).map(|(open, ..)| open),
         };
         self.stage.open(plugin);
+    }
+
+    /// Records a song's plugin.
+    pub fn sound(&self, song: &crate::song::plugin::PluginRef) {
+        self.stage.sound(crate::plugins::elsewhere(song));
     }
 
     pub fn answer(&self, answer: Value) {
@@ -261,7 +267,11 @@ async fn serve(
                             match Ask::read(&said) {
                                 // The app says no to none of these: it is not asked.
                                 Some(ask) if guest.friend && !super::friends::allowed(&ask) => {}
-                                Some(ask) => {
+                                Some(mut ask) => {
+                                    // Now: the next one's may come before the app looks.
+                                    if let Ask::Window { song: Some(song), .. } | Ask::Sound(song) = &mut ask {
+                                        song.state = stage.sent().into();
+                                    }
                                     super::lock(desk).asks.push(ask);
                                     ctx.request_repaint();
                                 }

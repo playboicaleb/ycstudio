@@ -332,8 +332,28 @@ impl HoneydewApp {
         let gone = |id: i32| before.channels.iter().any(|c| c.id == id) && !ids.contains(&id);
         self.main_screen.forget_keys_views(gone);
         self.selected_channel = self.selected_channel.min(self.song.channels.len() - 1);
+        self.load_given_states(&before);
         self.rebuild_as(tick, Handover::Undo);
         Ok(replaced)
+    }
+
+    /// The plugins that run here take the states that somebody else left them at.
+    fn load_given_states(&self, before: &Song) {
+        for channel in &self.song.channels {
+            let Some(old) = before.channels.iter().find(|c| c.id == channel.id) else {
+                continue;
+            };
+            for module in &channel.rack.modules {
+                let state = |m: &crate::song::ModuleInstance| {
+                    m.file.plugin.as_deref().map(|p| p.state.clone())
+                };
+                let mut all = old.rack.modules.iter();
+                let was = all.find(|m| m.instance_id == module.instance_id);
+                if was.is_some_and(|was| state(was) != state(module)) {
+                    crate::plugins::load_preset_state(channel.id, module);
+                }
+            }
+        }
     }
 }
 

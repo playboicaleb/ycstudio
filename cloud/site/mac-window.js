@@ -2,7 +2,7 @@
 // the fingers go back (src/app/discord/stage.rs, crates/stage/src/wire.rs). It goes over the page; the Mac's own screen
 // shows nothing of it.
 globalThis.ycMacWindow = (() => {
-  const PICTURE = 1, SOUND = 2;
+  const PICTURE = 1, SOUND = 2, SAMPLE = 3;
   const svg = (d) => `<svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
   const CSS = `#mw { position: fixed; inset: 0; z-index: 60; background: #0f1013; color: #f2f4f7; display: flex; flex-direction: column; font: 16px/1.3 Inter, system-ui, sans-serif; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
       padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
@@ -47,11 +47,62 @@ globalThis.ycMacWindow = (() => {
   const PART = 40 * 1024; // the relay takes no message over 64 KB
   // How long it must be left alone before what was done in it goes to the song, and how long the Mac has to say it.
   const QUIET = 2500, KEEPING = 6000;
+  // The longest the Mac is quiet while it records: a plugin may take a good while to load its sounds.
+  const LATE = 120_000;
   // The Mac closes the window of a phone that is gone for 30 s (src/app/discord/stage.rs).
   const GONE = 25_000;
 
+  // What opens `plugin` there, or records it: the state first, in parts.
+  function ask(mac, what, plugin, state) {
+    for (let i = 0; i < state.length; i += PART) mac.send({ part: state.slice(i, i + PART), first: i === 0 });
+    mac.send(plugin.id ? { do: what, format: plugin.format, id: plugin.id, name: plugin.name } : { do: what, uid: plugin.uid });
+  }
+
+  // The sound a song's `plugin` is in, as the Mac records it: { text, folder, sample, bytes }. Rejected with null when a
+  // newer one takes its place.
+  let recording = null;
+  function sound(plugin, mac) {
+    recording?.(null);
+    return new Promise((ok, no) => {
+      let bytes = [], asked = false, late = 0;
+      const end = (act, what) => { clearTimeout(late); leave(); if (recording === drop) recording = null; act(what); };
+      const drop = (why) => end(no, why);
+      const wait = () => { clearTimeout(late); late = setTimeout(() => drop(Error("La Mac no respondió.")), LATE); };
+      let leave = () => {};
+      recording = drop;
+      wait();
+      leave = mac.add({
+        here(on) {
+          if (!on) return void (asked = false);
+          if (asked) return;
+          asked = true;
+          bytes = [];
+          ask(mac, "sound", plugin, plugin.state);
+          wait();
+        },
+        bytes(message) {
+          if (message[0] !== SAMPLE) return;
+          if (message[1]) bytes = [];
+          bytes.push(message.subarray(2));
+          wait();
+        },
+        said({ stage }) {
+          const told = stage?.sound;
+          if (!told) return;
+          if (told.failed != null) return drop(Error(told.failed));
+          const all = new Uint8Array(bytes.reduce((n, b) => n + b.length, 0));
+          bytes.reduce((at, b) => (all.set(b, at), at + b.length), 0);
+          // Cut short on its way.
+          if (all.length !== told.size) return drop(Error("Se perdió la conexión."));
+          end(ok, { text: told.text, folder: told.folder, sample: told.sample, bytes: all });
+        },
+        replaced: () => drop(Error("Se conectó otro teléfono.")),
+      });
+    });
+  }
+
   // `plugin`: { uid, name }, or one of a song: { format, id, name, state, keep({ state, params }) }, its state in base64,
-  // and `keep` is told what it is left at.
+  // `keep` is told what it is left at, and `left` at last, with the Mac.
   function open(plugin, mac = null) {
     close();
     if (!document.getElementById("mw-css")) document.head.append(Object.assign(document.createElement("style"), { id: "mw-css", textContent: CSS }));
@@ -67,7 +118,7 @@ globalThis.ycMacWindow = (() => {
     $("b").textContent = plugin.name;
     const sound = player();
     let waiting = 0, asked = false, ended = false, shown = 0, partly = null, away = 0;
-    let state = plugin.state ?? "", long = "", touched = false, quiet = 0, closing = 0, leave = () => {};
+    let state = plugin.state ?? "", long = "", touched = false, quiet = 0, closing = 0, kept = null, leave = () => {};
     let zoom = 1, left = 0, top = 0; // of the picture, over the size at which it fits
     const tell = (text, on = false) => { $("small").textContent = text; $("small").className = on ? "on" : ""; };
     const words = (text) => { const p = $(".view p"); if (p) p.textContent = text; tell(text); };
@@ -80,11 +131,6 @@ globalThis.ycMacWindow = (() => {
     };
     // Not while a finger holds a knob.
     const keep = () => { if (pressed?.down) quiet = setTimeout(keep, QUIET); else { touched = false; mac.send({ window: ["keep"] }); } };
-    function ask() {
-      for (let i = 0; i < state.length; i += PART) mac.send({ part: state.slice(i, i + PART), first: i === 0 });
-      mac.send(plugin.id ? { do: "window", format: plugin.format, id: plugin.id, name: plugin.name } : { do: "window", uid: plugin.uid });
-    }
-
     const fit = () => Math.min(view.clientWidth / canvas.width, view.clientHeight / canvas.height) || 1;
     function place() {
       if (!canvas.width) return;
@@ -256,7 +302,9 @@ globalThis.ycMacWindow = (() => {
       clearTimeout(closing);
       resized.disconnect();
       mac?.send({ do: "window-close" });
-      leave();
+      // What is asked for then goes on in the same connection.
+      if (kept) kept.then(() => plugin.left?.(state, mac)).finally(leave);
+      else leave();
       sound.end();
       here.remove();
       if (root === here) root = null;
@@ -267,7 +315,7 @@ globalThis.ycMacWindow = (() => {
       if (stage.whole) { const whole = long; long = ""; return said(JSON.parse(whole)); }
       if (stage.kept) {
         state = stage.kept.state;
-        plugin.keep?.(stage.kept);
+        kept = Promise.resolve(plugin.keep?.(stage.kept));
         if (closing) close();
       } else if (stage.failed != null) {
         if (closing) return close();
@@ -292,7 +340,7 @@ globalThis.ycMacWindow = (() => {
         asked = true;
         words(`Abriendo ${plugin.name} en tu Mac…`);
         late(25_000, "Está tardando mucho. Actualiza YC Studio en la Mac y prueba otra vez.");
-        ask();
+        ask(mac, "window", plugin, state);
       },
       said(message) {
         if (ended || !message.stage) return;
@@ -312,7 +360,7 @@ globalThis.ycMacWindow = (() => {
       if (!mac && macs.length > 1) return which(macs);
       mac ??= macs[0];
       words("Buscando tu Mac…");
-      late(8000, "Tu Mac no aparece. Tiene que estar prendida, con YC Studio abierto.");
+      late(8000, "Tu Mac no aparece. Tiene que estar prendida, con YC Studio abierto y sin pausa.");
       leave = mac.add(hooks);
     }
     function which(macs) {
@@ -341,5 +389,5 @@ globalThis.ycMacWindow = (() => {
     });
     $(".view p").replaceWith(form);
   }
-  return { open, close: () => close(), get isOpen() { return !!root; } };
+  return { open, sound, close: () => close(), get isOpen() { return !!root; } };
 })();

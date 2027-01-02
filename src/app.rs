@@ -65,6 +65,8 @@ mod bundle_wait;
 mod cloud;
 // YC Studio's own updates on the Mac, from the `mac-latest` release.
 #[cfg(target_os = "macos")]
+pub mod background;
+#[cfg(target_os = "macos")]
 mod mac_update;
 // Live editing: a Playground session's (web only), and the studios that have one cloud song open.
 pub(crate) mod live;
@@ -221,6 +223,8 @@ pub struct HoneydewApp {
     cloud: cloud::Cloud,
     #[cfg(target_os = "macos")]
     mac_update: mac_update::MacUpdate,
+    #[cfg(target_os = "macos")]
+    background: background::Background,
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     discord: discord::Discord,
     files: ProjectFiles,
@@ -403,6 +407,8 @@ impl Default for HoneydewApp {
             auto_capture: Default::default(),
             #[cfg(target_os = "macos")]
             mac_update: Default::default(),
+            #[cfg(target_os = "macos")]
+            background: background::Background::new(),
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             discord: Default::default(),
             files: ProjectFiles::default(),
@@ -1299,17 +1305,25 @@ impl HoneydewApp {
         if let Some((QUIT_TAG, yes)) = self.nav.answer() {
             self.nav.take_answer(QUIT_TAG);
             if yes {
-                self.quitting = true;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                // The close comes in the next frame: one with no input to wait for (Android, #147).
-                ctx.request_repaint();
+                self.quit_now(ctx);
             }
         }
         if !self.quitting && ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            #[cfg(target_os = "macos")]
+            if self.stays() {
+                return self.leave_window();
+            }
             self.navigate(quit_question());
             ctx.request_repaint();
         }
+    }
+
+    fn quit_now(&mut self, ctx: &egui::Context) {
+        self.quitting = true;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        // The close comes in the next frame: one with no input to wait for (Android, #147).
+        ctx.request_repaint();
     }
 
     /// Shows the flash [`ProjectFiles`] asks for over everything, centred, in the inverted popup style, for
@@ -2206,6 +2220,8 @@ impl eframe::App for HoneydewApp {
         self.cloud_ui(ctx);
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         self.discord_ui(ctx);
+        #[cfg(target_os = "macos")]
+        self.background_ui(ctx);
         #[cfg(target_os = "macos")]
         self.pane_ui(ctx, _frame);
         #[cfg(target_os = "macos")]

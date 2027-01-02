@@ -24,7 +24,8 @@ fn main() -> eframe::Result {
     #[cfg(target_os = "ios")]
     honeydew::ios::start();
     let icon = include_bytes!("../assets/branding/yc-logo-256.png");
-    let options = eframe::NativeOptions {
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+    let mut options = eframe::NativeOptions {
         // A landscape phone shape: about 36.6 U x 16.9 U at U = 32.
         viewport: eframe::egui::ViewportBuilder::default()
             .with_inner_size([1170.0, 540.0])
@@ -37,6 +38,10 @@ fn main() -> eframe::Result {
             .with_icon(eframe::icon_data::from_png_bytes(icon).expect("our icon is a PNG")),
         ..Default::default()
     };
+    #[cfg(target_os = "macos")]
+    if honeydew::app::background::started() {
+        honeydew::app::background::quiet(&mut options);
+    }
     let result = eframe::run_native(
         honeydew::FOLDER_NAME,
         options,
