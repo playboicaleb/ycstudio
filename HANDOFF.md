@@ -440,7 +440,7 @@ The Mac from the phone, second part (published with it): downloads and installs,
 Smoother (2027-01-02): everything for the phone goes on one line, so the sound goes first (`bridge.rs`, `line_up`, a small
    send buffer, no Nagle) and pictures in small parts; while a finger moves something they are light (`Picture::light`,
    `Browser::weigh`) and sharp once still; the page plays as far ahead as the network asks (`player` in mac-window.js).
-   Names: "Conectar mi cel" (the code) and "En vivo con amigos" (the Discord bot) are apart, both in sight (`quick`,
+   Names: "Conectar mi cel" (the code) and "En vivo con amigos" (the Discord bot) are apart, both in sight in Plugins only (`quick`,
    index.html). A page's "not a robot" check knows the hidden Chrome: it is not disguised; the page says so after 12 s and
    "Pegar un link" is the main way. Possible next: real video straight to the phone, for plugins.
 - No free-space check yet: a full disk fails the download with the raw error. The owner left it for the NEXT update; begun and untested on branch `espacio-en-la-mac`.

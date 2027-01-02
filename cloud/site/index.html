@@ -1982,10 +1982,10 @@
     markTab();
     load();
   }
-  // In sight, and not inside a menu: in the browser, the user's Mac; in the Mac app, their phone and their friends.
+  // In Plugins, in sight and not inside a menu: in the browser, the user's Mac; in the Mac app, their phone and their friends.
   function quick() {
     const box = $("quick");
-    const show = !state.folder && !state.away && ["mine", "plugins"].includes(state.tab);
+    const show = !state.folder && !state.away && state.tab === "plugins";
     box.classList.toggle("hidden", !show);
     if (!show) return;
     const MAC = '<rect x="4" y="5" width="16" height="11" rx="1.500"/><path d="M2 19h20"/>', GET = '<path d="M12 4v11M7 11l5 5 5-5M5 20h14"/>';
