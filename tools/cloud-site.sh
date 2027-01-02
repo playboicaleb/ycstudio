@@ -55,4 +55,9 @@ rm -rf "$site/drums"
 cp -r cloud/site/drums "$site/drums"
 cp cloud/site/privacidad.html cloud/site/terminos.html "$site/"
 cp -r cloud/functions "$site/functions"
+# Where browsers look without being told, and the former icon's addresses, which they may still remember.
+cp cloud/site/favicon.ico "$site/favicon.ico"
+cp assets/branding/yc-logo-180.png "$site/apple-touch-icon.png"
+cp assets/branding/yc-logo-180.png "$site/apple-touch-icon-precomposed.png"
+for n in 16 32; do cp "assets/branding/yc-logo-$n.png" "$site/honeydew-$n.png"; done
 touch "$site/.nojekyll"
