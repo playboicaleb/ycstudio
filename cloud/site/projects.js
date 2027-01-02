@@ -292,10 +292,20 @@ globalThis.ycProjects = (() => {
   }
   // What the phone's lock screen shows: the song, who makes it, and its cover.
   let announced = "";
+  const makers = new Map(); // song → its people, or null while they are asked for
   function announce() {
     if (!("mediaSession" in navigator)) return;
     const { song } = P;
-    const people = open?.song?.id === song.id && open.people?.length ? open.people : [{ username: song.owner, owner: 1 }];
+    if (open?.song?.id === song.id && open.people?.length) makers.set(song.id, open.people);
+    else if (!makers.has(song.id)) {
+      // Played from elsewhere than its page: asked once.
+      makers.set(song.id, null);
+      T.api(`songs/${enc(song.id)}/people`).then(({ people }) => {
+        if (people?.length) makers.set(song.id, people);
+        if (P.song?.id === song.id) announce();
+      }).catch(() => {}); // its owner alone, then
+    }
+    const people = makers.get(song.id) ?? [{ username: song.owner, owner: 1 }];
     const artist = [...people].sort((a, b) => (b.owner ?? 0) - (a.owner ?? 0)).map((p) => p.username).filter(Boolean).join(", ");
     const now = JSON.stringify([song.id, song.name, song.cover, artist]);
     if (now === announced) return;
