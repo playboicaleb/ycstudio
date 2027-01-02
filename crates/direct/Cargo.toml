@@ -1,0 +1,11 @@
+[package]
+name = "honeydew-direct"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+str0m = { version = "0.26", default-features = false, features = ["aws-lc-rs"] }
+tokio = { version = "1", default-features = false, features = ["macros", "net", "rt", "sync", "time"] }
+getrandom = "0.3.4"

@@ -114,6 +114,8 @@ honeydew-stage = { path = "crates/stage" }
 # The user's Chrome and their downloads, from their phone (`app/discord/errands.rs`).
 honeydew-browser = { path = "crates/browser" }
 honeydew-downloads = { path = "crates/downloads" }
+# What a plugin's window shows and plays, straight to the phone (`app/discord/bridge.rs`).
+honeydew-direct = { path = "crates/direct" }
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd", target_os = "macos", target_os = "windows"))'.dependencies]
 getrandom = "0.3.4"
